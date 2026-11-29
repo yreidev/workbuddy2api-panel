@@ -36,6 +36,7 @@ import (
 
 	"github.com/yreidev/workbuddy2api-panel/internal/glob"
 	"github.com/yreidev/workbuddy2api-panel/internal/targets"
+	"github.com/yreidev/workbuddy2api-panel/internal/usage"
 )
 
 // flushInterval 用量计数的防抖落盘间隔（var 供测试缩短）。
@@ -219,6 +220,10 @@ func open(path string, legacyRecovery bool) (*Store, error) {
 		if k == nil || k.ID == "" || k.Secret == "" {
 			continue
 		}
+		k.DailyLimit.Credits = usage.NormalizeCredit(k.DailyLimit.Credits)
+		k.TotalLimit.Credits = usage.NormalizeCredit(k.TotalLimit.Credits)
+		k.Used.Credits = usage.NormalizeCredit(k.Used.Credits)
+		k.Today.Credits = usage.NormalizeCredit(k.Today.Credits)
 		s.keys = append(s.keys, k)
 		s.bySecret[digest(k.Secret)] = k
 	}
@@ -642,7 +647,8 @@ func (s *Store) AdmitTarget(id, target, model string, now time.Time) *Denied {
 
 // Record 记上一次上游回复的 token 和积分。hasCredit=false（上游没回积分）时不计积分。
 func (s *Store) Record(id string, now time.Time, tokens int64, credits float64, hasCredit bool) {
-	if tokens <= 0 && (!hasCredit || credits <= 0) {
+	c := usage.NormalizeCredit(credits)
+	if tokens <= 0 && (!hasCredit || c <= 0) {
 		return
 	}
 	s.mu.Lock()
@@ -656,9 +662,9 @@ func (s *Store) Record(id string, now time.Time, tokens int64, credits float64, 
 		k.Today.Tokens += tokens
 		k.Used.Tokens += tokens
 	}
-	if hasCredit && credits > 0 {
-		k.Today.Credits += credits
-		k.Used.Credits += credits
+	if hasCredit && c > 0 {
+		k.Today.Credits = usage.NormalizeCredit(k.Today.Credits + c)
+		k.Used.Credits = usage.NormalizeCredit(k.Used.Credits + c)
 	}
 	s.dirty = true
 }
@@ -743,6 +749,8 @@ func normalize(in Input) (Input, error) {
 			return in, errors.New("用量上限不能是负数")
 		}
 	}
+	in.DailyLimit.Credits = usage.NormalizeCredit(in.DailyLimit.Credits)
+	in.TotalLimit.Credits = usage.NormalizeCredit(in.TotalLimit.Credits)
 	var models []string
 	for _, m := range in.Models {
 		m = strings.TrimSpace(m)
@@ -840,7 +848,7 @@ func over(u Usage, l Limits) (string, bool) {
 	case l.Tokens > 0 && u.Tokens >= l.Tokens:
 		return "token " + strconv.FormatInt(l.Tokens, 10), true
 	case l.Credits > 0 && u.Credits >= l.Credits:
-		return "积分 " + strconv.FormatFloat(l.Credits, 'f', -1, 64), true
+		return "积分 " + strconv.FormatFloat(usage.NormalizeCredit(l.Credits), 'f', -1, 64), true
 	}
 	return "", false
 }

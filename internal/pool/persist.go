@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
+	"github.com/yreidev/workbuddy2api-panel/internal/usage"
 )
 
 var flushInterval = 5 * time.Second
@@ -146,6 +147,12 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 		if int64(s.ErrCount) > errTotal {
 			errTotal = int64(s.ErrCount)
 		}
+		var liveness *LivenessResult
+		if s.Liveness != nil {
+			lv := *s.Liveness
+			lv.Credit = usage.NormalizeCredit(lv.Credit)
+			liveness = &lv
+		}
 		e := &entry{
 			a:                        &auth.Auth{UID: uid}, // placeholder，Add 时会换成完整凭证
 			credits:                  s.Credits,
@@ -156,7 +163,7 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 			disabled:                 s.Disabled,
 			paused:                   s.Paused,
 			note:                     s.Note,
-			liveness:                 s.Liveness,
+			liveness:                 liveness,
 			blockedModels:            s.BlockedModels,
 			groups:                   s.Groups,
 			priority:                 s.Priority,

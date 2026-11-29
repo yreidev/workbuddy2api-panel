@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"time"
+
+	"github.com/yreidev/workbuddy2api-panel/internal/usage"
 )
 
 // LivenessResult 保存新平台最近一次单号测活，不包含回复正文或凭证。
@@ -34,6 +36,7 @@ type LivenessResponse struct {
 }
 
 func (m *Manager) RecordLiveness(id string, result LivenessResult) error {
+	result.Credit = usage.NormalizeCredit(result.Credit)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i, a := range m.data.Accounts {

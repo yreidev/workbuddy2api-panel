@@ -222,7 +222,7 @@ func Open(path string, client *http.Client) (*Manager, error) {
 				return nil, fmt.Errorf("平台账号文件版本不支持：%d", m.data.Version)
 			}
 			seen := map[string]bool{}
-			for _, a := range m.data.Accounts {
+			for i, a := range m.data.Accounts {
 				if len(a.ID) != 27 || !strings.HasPrefix(a.ID, "pa_") || strings.ContainsAny(a.ID, "/\\") || seen[a.ID] || len(a.Targets) == 0 {
 					return nil, errors.New("平台账号文件包含无效或重复账号")
 				}
@@ -234,6 +234,11 @@ func Open(path string, client *http.Client) (*Manager, error) {
 					if a.Credential.UID == "" || stableAccountID(t, a.Credential.UID) != a.ID {
 						return nil, fmt.Errorf("平台账号 %s 的身份与产品／地区不一致", a.ID)
 					}
+				}
+				if a.LastLiveness != nil {
+					lv := *a.LastLiveness
+					lv.Credit = usage.NormalizeCredit(lv.Credit)
+					m.data.Accounts[i].LastLiveness = &lv
 				}
 			}
 		}

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/logarchive"
+	"github.com/yreidev/workbuddy2api-panel/internal/usage"
 )
 
 const (
@@ -169,6 +170,7 @@ func (r *Recorder) Record(e Event) {
 	if r == nil {
 		return
 	}
+	e.Credit = usage.NormalizeCredit(e.Credit)
 	if e.Time.IsZero() {
 		e.Time = time.Now()
 	}
@@ -240,6 +242,9 @@ func (r *Recorder) ReadArchive(limit int, filter Filter) ([]Event, error) {
 		Time: func(e Event) time.Time { return e.Time },
 		Keep: filter.match,
 	})
+	for i := range rows {
+		rows[i].Credit = usage.NormalizeCredit(rows[i].Credit)
+	}
 	return rows, err
 }
 

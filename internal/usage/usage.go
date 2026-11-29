@@ -23,14 +23,31 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+// NormalizeCredit 消除 IEEE-754 二进制浮点尾差，同时保留多平台小额扣费的有效数字。
+func NormalizeCredit(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v == 0 {
+		return 0
+	}
+	if math.Trunc(v) == v && math.Abs(v) <= 1<<53 {
+		return v
+	}
+	n, err := strconv.ParseFloat(strconv.FormatFloat(v, 'g', 12, 64), 64)
+	if err != nil {
+		return v
+	}
+	return n
+}
 
 // hourlyKeep 小时桶的保留时长；超出后折叠为日桶。
 const hourlyKeep = 90 * 24 * time.Hour
@@ -230,19 +247,20 @@ func (r *Recorder) Add(now time.Time, realm, uid, model string, d Delta, ok bool
 		b.TT += d.PromptTokens + d.CompletionTokens
 	}
 	if d.HasCredit {
-		b.CR += d.Credit
+		c := NormalizeCredit(d.Credit)
+		b.CR = NormalizeCredit(b.CR + c)
 		b.CRN++
 		// 比例只使用同一次请求同时具备 credit 与 token 的样本，避免把
 		// 仅 token 的旧记录或仅 credit 的观测混进分母。
 		if d.HasTotal {
 			b.CRT += d.TotalTokens
 			if d.TotalTokens > 0 {
-				b.CRP += d.Credit
+				b.CRP = NormalizeCredit(b.CRP + c)
 			}
 		} else if d.HasPromptTokens || d.HasCompletion {
 			b.CRT += d.PromptTokens + d.CompletionTokens
 			if d.PromptTokens+d.CompletionTokens > 0 {
-				b.CRP += d.Credit
+				b.CRP = NormalizeCredit(b.CRP + c)
 			}
 		}
 	}
@@ -307,10 +325,10 @@ func (r *Recorder) Rollup(now time.Time) {
 			dst.LatN += src.LatN
 			dst.TPS += src.TPS
 			dst.TPSN += src.TPSN
-			dst.CR += src.CR
+			dst.CR = NormalizeCredit(dst.CR + src.CR)
 			dst.CRN += src.CRN
 			dst.CRT += src.CRT
-			dst.CRP += src.CRP
+			dst.CRP = NormalizeCredit(dst.CRP + src.CRP)
 			dst.CH += src.CH
 			dst.CM += src.CM
 		}
@@ -342,6 +360,8 @@ func (r *Recorder) load() error {
 			// 旧格式没有配对扣费，保留旧比例；不回填不存在的单次观测。
 			b.CRP = b.CR
 		}
+		b.CR = NormalizeCredit(b.CR)
+		b.CRP = NormalizeCredit(b.CRP)
 		r.buckets[bucketKey(b.Scope, b.Realm, b.UID, b.Model, b.Rate, b.Key)] = &b
 	}
 	log.Printf("[usage] 已恢复 %d 个用量桶（%s）", len(r.buckets), r.path)
@@ -520,10 +540,10 @@ func (g *aggAcc) add(b *bucket) {
 	g.PromptTokens += b.PT
 	g.CompletionTok += b.CT
 	g.TotalTokens += b.TT
-	g.Credits += b.CR
+	g.Credits = NormalizeCredit(g.Credits + b.CR)
 	g.CreditSamples += b.CRN
 	g.CreditTokens += b.CRT
-	g.creditPaired += b.CRP
+	g.creditPaired = NormalizeCredit(g.creditPaired + b.CRP)
 	if b.CRN > 0 {
 		if g.units == nil {
 			g.units = map[string]*creditAcc{}
@@ -544,6 +564,7 @@ func (g *aggAcc) add(b *bucket) {
 
 func (g *aggAcc) finish() Agg {
 	a := g.Agg
+	a.Credits = NormalizeCredit(a.Credits)
 	if g.latSamples > 0 {
 		a.AvgLatencyMs = float64(g.latSum) / float64(g.latSamples)
 	}
@@ -551,7 +572,7 @@ func (g *aggAcc) finish() Agg {
 		a.AvgTPS = g.tpsSum / float64(g.tpsSamples)
 	}
 	if g.CreditTokens > 0 {
-		a.CreditsPer1MTokens = g.creditPaired / float64(g.CreditTokens) * 1_000_000
+		a.CreditsPer1MTokens = NormalizeCredit(g.creditPaired / float64(g.CreditTokens) * 1_000_000)
 	}
 	a.CreditByUnit = creditKeyed(g.units)
 	if len(a.CreditByUnit) == 1 {
@@ -614,18 +635,19 @@ func creditUnit(realm string) string {
 
 func (a *creditAcc) add(b *bucket) {
 	a.Requests += b.Req
-	a.Credits += b.CR
+	a.Credits = NormalizeCredit(a.Credits + b.CR)
 	a.CreditSamples += b.CRN
 	a.CreditTokens += b.CRT
-	a.paired += b.CRP
+	a.paired = NormalizeCredit(a.paired + b.CRP)
 	a.CacheHitTokens += b.CH
 	a.CacheMissTokens += b.CM
 }
 
 func (a *creditAcc) finish() CreditAgg {
 	out := a.CreditAgg
+	out.Credits = NormalizeCredit(out.Credits)
 	if a.CreditTokens > 0 {
-		out.CreditsPer1MTokens = a.paired / float64(a.CreditTokens) * 1_000_000
+		out.CreditsPer1MTokens = NormalizeCredit(a.paired / float64(a.CreditTokens) * 1_000_000)
 	}
 	if total := a.CacheHitTokens + a.CacheMissTokens; total > 0 {
 		out.CacheHitRate = float64(a.CacheHitTokens) / float64(total) * 100

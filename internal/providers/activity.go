@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/yreidev/workbuddy2api-panel/internal/usage"
 )
 
 // 每次确认只写近期尝试。累计到一批才将汇总及绑定写成快照。
@@ -89,6 +91,11 @@ func (m *Manager) openActivity() error {
 		}
 	}
 	m.data.Usage, m.data.Bindings, a.sequence = snap.Usage, maps.Clone(snap.Bindings), snap.Sequence
+	if m.data.Version != 1 {
+		for i := range m.data.Usage {
+			m.data.Usage[i].Charge = usage.NormalizeCredit(m.data.Usage[i].Charge)
+		}
+	}
 	for i, u := range m.data.Usage {
 		k := usageKey(u)
 		if _, ok := a.index[k]; ok {
@@ -124,6 +131,9 @@ func (m *Manager) openActivity() error {
 	if m.data.Version == 1 {
 		if err := m.writeInitialActivity(snap); err != nil {
 			return err
+		}
+		for i := range m.data.Usage {
+			m.data.Usage[i].Charge = usage.NormalizeCredit(m.data.Usage[i].Charge)
 		}
 		return m.saveLocked()
 	}
@@ -170,6 +180,7 @@ func readActivity(path string, dst any) error {
 
 func (m *Manager) applyAttempt(e attemptRecord) {
 	d := e.Delta
+	d.Charge = usage.NormalizeCredit(d.Charge)
 	key := usageKey(d)
 	if i, ok := m.activity.index[key]; ok {
 		u := &m.data.Usage[i]
@@ -178,7 +189,7 @@ func (m *Manager) applyAttempt(e attemptRecord) {
 		u.PromptTokens += d.PromptTokens
 		u.CompletionTokens += d.CompletionTokens
 		u.TokensKnown += d.TokensKnown
-		u.Charge += d.Charge
+		u.Charge = usage.NormalizeCredit(u.Charge + d.Charge)
 		u.ChargeKnown += d.ChargeKnown
 		if d.ChargeKnown != 0 {
 			u.Unit = d.Unit
@@ -193,6 +204,7 @@ func (m *Manager) applyAttempt(e attemptRecord) {
 }
 
 func (m *Manager) recordAttempt(e attemptRecord) error {
+	e.Delta.Charge = usage.NormalizeCredit(e.Delta.Charge)
 	a := &m.activity
 	a.mu.Lock()
 	defer a.mu.Unlock()

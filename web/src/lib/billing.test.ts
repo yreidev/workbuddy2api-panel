@@ -31,3 +31,30 @@ it('累计费用保留已知样本覆盖率，平台单位不能合并', () => {
   expect(creditUnitName('traework:cn:credits')).toBe('TraeWork 国内 credits')
   expect(creditUnitName('workbuddy:credits')).toBe('WorkBuddy credit')
 })
+
+it('消除二进制浮点尾差且极小扣费不输出科学计数法或抹零', () => {
+  expect(chargeText(181.52000000000004)).toBe('181.52')
+  expect(chargeText(0.1 + 0.2)).toBe('0.3')
+  expect(chargeText(0.6 + 0.7)).toBe('1.3')
+  expect(chargeText(1000000 + 0.1 + 0.2)).toBe('1000000.3')
+
+  expect(chargeText(0.000012345)).toBe('0.000012345')
+  expect(chargeText(1e-7)).toBe('0.0000001')
+  expect(chargeText(1e-8)).toBe('0.00000001')
+  expect(chargeText(1e-12)).toBe('0.000000000001')
+
+  expect(chargeText(0)).toBe('0')
+  expect(chargeText(-0)).toBe('0')
+  expect(chargeText(9007199254740991)).toBe('9007199254740991')
+  expect(chargeText(-0.001)).toBe('未知')
+  expect(chargeText(Number.NaN)).toBe('未知')
+  expect(chargeText(Number.POSITIVE_INFINITY)).toBe('未知')
+  expect(chargeText(Number.NEGATIVE_INFINITY)).toBe('未知')
+
+  expect(providerChargeText({ charge: 181.52000000000004, charge_known: 10, requests: 10, unit: 'credits' } as ProviderUsage)).toBe('181.52 credits（10/10 次已知）')
+  expect(providerChargeText({ charge: 1e-7, charge_known: 1, requests: 1, unit: 'credits' } as ProviderUsage)).toBe('0.0000001 credits（1/1 次已知）')
+  expect(requestCredit({ target: 'qoder:cn', credit_known: true, credit_unit: 'credits', credit: 181.52000000000004 } as RequestEvent)).toBe('181.52 credits')
+  expect(requestCreditCell({ credit_known: true, credit: 181.52000000000004 } as RequestEvent)).toBe('181.52')
+  expect(requestCredit({ target: 'qoder:cn', credit_known: true, credit_unit: 'credits', credit: 1e-7 } as RequestEvent)).toBe('0.0000001 credits')
+  expect(requestCreditCell({ target: 'qoder:cn', credit_known: true, credit_unit: 'credits', credit: 1e-7 } as RequestEvent)).toBe('0.0000001 credits')
+})

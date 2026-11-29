@@ -1847,16 +1847,16 @@ func promptTooLongMessage(body string) string {
 // usageCreditTotal 从聚合响应取 usage.credit 与 total_tokens（成本台账非流式入口）。
 // 任一字段缺失/非法 → ok=false（不记录）。
 func usageCreditTotal(resp map[string]any) (credit float64, total int, ok bool) {
-	usage, _ := resp["usage"].(map[string]any)
-	if usage == nil {
+	u, _ := resp["usage"].(map[string]any)
+	if u == nil {
 		return 0, 0, false
 	}
-	c, _ := usage["credit"].(float64)
-	t, _ := usage["total_tokens"].(float64)
+	c, _ := u["credit"].(float64)
+	t, _ := u["total_tokens"].(float64)
 	if t <= 0 {
 		return 0, 0, false
 	}
-	return c, int(t), true
+	return usage.NormalizeCredit(c), int(t), true
 }
 
 // rotateBackoff 轮转间指数退避 + 抖动（WAF 403 修复 P0-2）：第 i 次轮转失败

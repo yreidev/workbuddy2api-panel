@@ -9,6 +9,7 @@ import { Alert, Button, Description, Label, ListBox, Modal, Select, Surface } fr
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { accountName, livenessModels } from '../../lib/accounts'
 import { acct, post } from '../../lib/api'
+import { chargeText } from '../../lib/billing'
 import { formatLatency } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
 import { qk, useModels } from '../../lib/queries'
@@ -99,7 +100,7 @@ export function LivenessResultView({ data: { result: r, reply } }: { data: Liven
         {r.model && <Line label="模型">{r.model}</Line>}
         {!!r.status && <Line label="状态码">{r.status}</Line>}
         <Line label="耗时">首字 {formatLatency(r.ttfb_ms)} · 共 {formatLatency(r.duration_ms)}</Line>
-        {(r.credit_known !== undefined || r.credit != null) && <Line label="扣积分">{r.credit_known === false ? '未知' : `${r.credit ?? 0} ${r.credit_unit || 'credit'}`}</Line>}
+        {(r.credit_known !== undefined || r.credit != null) && <Line label="扣积分">{r.credit_known === false ? '未知' : `${chargeText(r.credit ?? 0)} ${r.credit_unit || 'credit'}`}</Line>}
         {r.tokens_known !== undefined && <Line label="token">{r.tokens_known ? `输入 ${r.prompt_tokens} · 输出 ${r.completion_tokens}` : '上游未返回，未知'}</Line>}
       </div>
       {reply && (

@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -321,4 +322,57 @@ func TestTraeWorkPreStreamFailureDoesNotStartOrEmitBillingFrame(t *testing.T) {
 	if snap.Totals.Credits != 0.25 || snap.Totals.CreditSamples != 1 || len(snap.ByAccount) != 1 || snap.ByAccount[0].Key != id {
 		t.Fatalf("账本未记入前置失败扣费或出现重复扣费: %+v", snap)
 	}
+}
+
+func TestBillingFloatNormalizationAndLegacyLedger(t *testing.T) {
+	t.Run("多次小数累加消尾差且保留小额扣费", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "providers.json")
+		m, f := testManager(t, path)
+		importFake(t, m, "qoder:cn", "fixture")
+		charges := []float64{0.1, 0.2, 0.000012345}
+		idx := 0
+		f.chat = func(_ context.Context, _ string, _ Credential, _ string, emit func(map[string]any) error) error {
+			c := charges[idx]
+			idx++
+			return emit(chunk("model", map[string]any{}, "stop", map[string]any{"prompt_tokens": 1.0, "completion_tokens": 1.0, "credits": c, "billable": true}))
+		}
+		for _, keyID := range []string{"sum", "sum", "micro"} {
+			if _, err := m.Execute(t.Context(), Request{Target: "qoder:cn", Model: "model", KeyID: keyID, Body: []byte(plainChat)}, discardFrame); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reopened, err := Open(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rows := range [][]Usage{m.Usage(), reopened.Usage()} {
+			if len(rows) != 2 || rows[0].Charge != 0.3 || rows[1].Charge != 0.000012345 {
+				t.Fatalf("平台累计扣费精度异常: %+v", rows)
+			}
+		}
+	})
+
+	t.Run("已落盘快照与尝试流水含浮点尾差读取即干净", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "providers.json")
+		m, _ := testManager(t, path)
+		id := importFake(t, m, "qoder:cn", "fixture")
+
+		actRaw := fmt.Sprintf(`{"version":1,"sequence":1,"usage":[{"target":"qoder:cn","account_id":%q,"model":"model","requests":10,"failed":0,"prompt_tokens":10,"completion_tokens":10,"tokens_known":10,"charge":181.52000000000004,"charge_known":10,"unit":"credits"}],"bindings":{}}`, id)
+		attRaw := fmt.Sprintf(`[{"sequence":2,"request_id":"req-legacy","attempt":1,"usage":{"target":"qoder:cn","account_id":%q,"model":"model","requests":1,"failed":0,"prompt_tokens":1,"completion_tokens":1,"tokens_known":1,"charge":0.30000000000000004,"charge_known":1,"unit":"credits"}}]`, id)
+		if err := os.WriteFile(path+".activity.json", []byte(actRaw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path+".attempts.json", []byte(attRaw), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		reopened, err := Open(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := reopened.Usage()
+		if len(rows) != 1 || rows[0].Charge != 181.82 || rows[0].ChargeKnown != 11 {
+			t.Fatalf("历史快照与流水重放后仍残留尾差: %+v", rows)
+		}
+	})
 }

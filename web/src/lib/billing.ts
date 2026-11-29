@@ -5,8 +5,15 @@
 import { targetName } from './targets'
 import type { ProviderUsage } from './types'
 
-/** 保留上游数值精度，小额扣费不能四舍五入成免费。 */
-export const chargeText = (value: number) => Number.isFinite(value) && value >= 0 ? String(value) : '未知'
+const chargeFormat = new Intl.NumberFormat('en-US', { useGrouping: false, maximumSignificantDigits: 12 })
+
+/** 保留上游数值精度，小额扣费不能四舍五入成免费，同时消除二进制浮点尾差与科学计数法。 */
+export function chargeText(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return '未知'
+  if (value === 0) return '0'
+  if (Number.isSafeInteger(value)) return String(value)
+  return chargeFormat.format(value)
+}
 
 export function creditUnitName(unit?: string) {
   if (!unit || unit === 'workbuddy:credits') return 'WorkBuddy credit'

@@ -11,6 +11,8 @@ package pool
 import (
 	"sort"
 	"time"
+
+	"github.com/yreidev/workbuddy2api-panel/internal/usage"
 )
 
 // LivenessResult 一次测活的结果，账号卡片上的「上次测活」。存进 state.json，重启不丢。
@@ -32,6 +34,7 @@ type LivenessResult struct {
 
 // RecordLiveness 记下这个号最近一次测活的结果；uid 不存在返回 false。
 func (p *Pool) RecordLiveness(uid string, r LivenessResult) bool {
+	r.Credit = usage.NormalizeCredit(r.Credit)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e, ok := p.byUID[uid]

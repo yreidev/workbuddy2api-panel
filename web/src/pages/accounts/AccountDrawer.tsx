@@ -12,6 +12,7 @@ import {
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { activeRateLimits, creditsText, livenessSummary, NOTE_MAX, rateLimitInfo, type Health } from '../../lib/accounts'
 import { acct, post } from '../../lib/api'
+import { chargeText } from '../../lib/billing'
 import { ago, dateTime, formatLatency, formatRate, formatTokenCount, fmtTok, timeMs, until } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
 import { qk, useGroups } from '../../lib/queries'
@@ -319,7 +320,7 @@ function Body({ a, health, proxy, now, busy, run, onBind }: {
           ) : (
             costs.map((c) => (
               <Row key={c.model} label={<span className="break-all">{c.model}</span>}>
-                {c.cost_per_1k <= 0 ? <span className="text-success">免费</span> : c.cost_per_1k + ' credits/1K'}
+                {c.cost_per_1k <= 0 ? <span className="text-success">免费</span> : chargeText(Number(c.cost_per_1k.toPrecision(4))) + ' credits/1K'}
                 <span className="block text-xs text-muted">{c.samples ? c.samples + ' 次样本 · ' : ''}{ago(c.last_seen, now)}</span>
               </Row>
             ))
@@ -344,7 +345,7 @@ function Body({ a, health, proxy, now, busy, run, onBind }: {
               <Row label="结果"><span className={`break-all ${lv.ok ? 'text-success' : 'text-danger'}`}>{livenessSummary(lv)}</span></Row>
               <Row label="时间">{when(lv.at)}（{lv.scheduled ? '定时测活' : '手动测活'}）</Row>
               {lv.model && <Row label="模型"><span className="break-all">{lv.model}</span></Row>}
-              {!!lv.credit && <Row label="扣积分">{lv.credit}</Row>}
+              {!!lv.credit && <Row label="扣积分">{chargeText(lv.credit)}</Row>}
               {lv.recovered && <Row label="恢复">测通后解除了冷却、熔断或网关自动加的禁用</Row>}
             </>
           ) : (

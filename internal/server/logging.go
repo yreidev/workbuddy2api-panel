@@ -24,6 +24,7 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/reqlog"
 	"github.com/yreidev/workbuddy2api-panel/internal/targets"
 	"github.com/yreidev/workbuddy2api-panel/internal/upstream"
+	"github.com/yreidev/workbuddy2api-panel/internal/usage"
 )
 
 // maxUserAgentLen 归档与面板展示保留的 UA 字节上限。UA 是客户端完全可控的
@@ -195,30 +196,30 @@ func (s *chatStatsReader) parseSSELine(line string) {
 	if len(chunk.Usage) == 0 || string(chunk.Usage) == "null" {
 		return
 	}
-	var usage struct {
+	var u struct {
 		PromptTokens     *int     `json:"prompt_tokens"`
 		CompletionTokens *int     `json:"completion_tokens"`
 		TotalTokens      *int     `json:"total_tokens"`
 		Credit           *float64 `json:"credit"`
 	}
-	if json.Unmarshal(chunk.Usage, &usage) != nil {
+	if json.Unmarshal(chunk.Usage, &u) != nil {
 		return
 	}
-	if usage.PromptTokens != nil {
+	if u.PromptTokens != nil {
 		s.hasPromptTokens = true
-		s.promptTokens = *usage.PromptTokens
+		s.promptTokens = *u.PromptTokens
 	}
-	if usage.CompletionTokens != nil {
+	if u.CompletionTokens != nil {
 		s.hasCompletionTokens = true
-		s.completionTokens = *usage.CompletionTokens
+		s.completionTokens = *u.CompletionTokens
 	}
-	if usage.TotalTokens != nil {
+	if u.TotalTokens != nil {
 		s.hasTotalTokens = true
-		s.totalTokens = *usage.TotalTokens
+		s.totalTokens = *u.TotalTokens
 	}
-	if usage.Credit != nil {
+	if u.Credit != nil {
 		s.hasCredit = true
-		s.credit = *usage.Credit
+		s.credit = usage.NormalizeCredit(*u.Credit)
 	}
 	// 缓存字段各家写法不一（prompt_cache_hit_tokens、prompt_tokens_details.cached_tokens 等），
 	// 和非流式共用一套别名口径。

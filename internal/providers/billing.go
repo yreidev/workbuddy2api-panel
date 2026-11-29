@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
+
+	"github.com/yreidev/workbuddy2api-panel/internal/usage"
 )
 
 // requestMeter 合并同一次上游调用的累计计费帧；不把原价、余额或会话累计当作单次扣费。
@@ -28,6 +30,7 @@ func (m *requestMeter) observe(u map[string]any) error {
 			if !ok || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 				return fmt.Errorf("usage.credit 必须为有限非负数")
 			}
+			v = usage.NormalizeCredit(v)
 			m.credits = &v
 		}
 		return nil
@@ -49,6 +52,7 @@ func (m *requestMeter) observe(u map[string]any) error {
 		if !ok || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 			return fmt.Errorf("usage.credits 必须为有限非负数")
 		}
+		v = usage.NormalizeCredit(v)
 		m.credits = &v
 	}
 	return nil
