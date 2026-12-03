@@ -76,6 +76,7 @@ type Account struct {
 	Disabled      bool            `json:"disabled"`
 	Credential    Credential      `json:"credential"`
 	LastLiveness  *LivenessResult `json:"last_liveness,omitempty"`
+	LastCheckin   *CheckinStatus  `json:"last_checkin,omitempty"`
 	Quota         *QuotaSnapshot  `json:"quota,omitempty"`
 }
 
@@ -97,6 +98,7 @@ type AccountView struct {
 	Models         []Model         `json:"models"`
 	Validated      bool            `json:"validated"`
 	LastLiveness   *LivenessResult `json:"last_liveness,omitempty"`
+	LastCheckin    *CheckinStatus  `json:"last_checkin,omitempty"`
 	Quota          *QuotaStatus    `json:"quota,omitempty"`
 }
 
@@ -148,6 +150,7 @@ type runtime struct {
 	lastError      string
 	quotaFlight    *quotaFlight
 	quotaStatus    *QuotaStatus
+	checkinFlight  *checkinFlight
 }
 
 // quotaFlight 合并同账号并发额度查询；发起者取消时由仍在等待的调用者接手，不污染缓存。
@@ -239,6 +242,9 @@ func Open(path string, client *http.Client) (*Manager, error) {
 					lv := *a.LastLiveness
 					lv.Credit = usage.NormalizeCredit(lv.Credit)
 					m.data.Accounts[i].LastLiveness = &lv
+				}
+				if a.LastCheckin != nil {
+					m.data.Accounts[i].LastCheckin = normalizeCheckinStatus(a.LastCheckin)
 				}
 			}
 		}
@@ -342,7 +348,12 @@ func (m *Manager) List() []AccountView {
 				models = append(models, md)
 			}
 		}
-		out = append(out, AccountView{ID: a.ID, ManualDisabled: a.Disabled, Paused: a.Paused, BlockedModels: slices.Clone(a.BlockedModels), LivenessModel: a.LivenessModel, ProxyID: a.ProxyID, Targets: slices.Clone(a.Targets), Name: a.Name, Groups: append([]string{}, a.Groups...), Priority: a.Priority, Disabled: a.Disabled || rt.blocked, InFlight: rt.inFlight, CoolUntil: rt.coolUntil, Error: rt.lastError, Models: models, LastLiveness: a.LastLiveness, Quota: quotaStatus(a, rt)})
+		var lastCheckin *CheckinStatus
+		if a.LastCheckin != nil {
+			copied := cloneCheckinStatus(*a.LastCheckin)
+			lastCheckin = &copied
+		}
+		out = append(out, AccountView{ID: a.ID, ManualDisabled: a.Disabled, Paused: a.Paused, BlockedModels: slices.Clone(a.BlockedModels), LivenessModel: a.LivenessModel, ProxyID: a.ProxyID, Targets: slices.Clone(a.Targets), Name: a.Name, Groups: append([]string{}, a.Groups...), Priority: a.Priority, Disabled: a.Disabled || rt.blocked, InFlight: rt.inFlight, CoolUntil: rt.coolUntil, Error: rt.lastError, Models: models, LastLiveness: a.LastLiveness, LastCheckin: lastCheckin, Quota: quotaStatus(a, rt)})
 	}
 	return out
 }

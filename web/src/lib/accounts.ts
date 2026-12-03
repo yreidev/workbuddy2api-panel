@@ -4,7 +4,7 @@
 
 // 账号池的状态推导、筛选与排序（纯函数，见 accounts.test.ts）。
 import { dur, fmtLocalDateTime, formatLatency, timeMs } from './format'
-import type { Account, LivenessResult, Model, Overview, RateLimitedModel } from './types'
+import type { Account, LivenessResult, Model, Overview, ProviderCheckinStatus, RateLimitedModel } from './types'
 
 /**
  * paused = 暂停选号：不参与选号，但签到 / 活跃上报 / 保活 / 刷新余额照常；
@@ -262,9 +262,35 @@ export function groupLine(a: Pick<Account, 'groups' | 'priority'>, nameOf: (id: 
 /** 优先级的上限（pool.MaxPriority），下限 0 */
 export const MAX_PRIORITY = 99
 
-/** 账号表多选后的批量操作（POST /panel/api/accounts/batch），菜单按这个顺序列 */
+/** 账号表多选后的批量操作（POST /panel/api/accounts/batch），菜单按这个顺序列；checkin 仅平台账号批量支持 */
 export type BatchAction =
-  | 'liveness' | 'pause' | 'resume' | 'join_group' | 'leave_group' | 'priority' | 'block_models' | 'unblock_models' | 'revive' | 'disable' | 'remove'
+  | 'checkin' | 'liveness' | 'pause' | 'resume' | 'join_group' | 'leave_group' | 'priority' | 'block_models' | 'unblock_models' | 'revive' | 'disable' | 'remove'
+
+/** 北京时间自然日 YYYY-MM-DD，与网关签到日切一致 */
+export function cstDay(nowMs: number): string {
+  return new Date(nowMs + 8 * 3600_000).toISOString().slice(0, 10)
+}
+
+/** 平台账号是否支持网关每日签到（当前仅 Trae 国内版开放官方网页签到接口） */
+export function supportsProviderCheckin(targets: readonly string[]): boolean {
+  return targets.includes('traework:cn') || targets.includes('traecode:cn')
+}
+
+export function providerCheckinDoneToday(c: ProviderCheckinStatus | undefined, nowMs: number): boolean {
+  return !!c && c.day === cstDay(nowMs) && (c.status === 'claimed' || c.status === 'already')
+}
+
+export function providerCheckinSummary(c: ProviderCheckinStatus): string {
+  const unit = c.unit || 'credits'
+  const parts: string[] = []
+  if (c.credits != null && c.credits > 0) parts.push(`+${c.credits}`)
+  if (c.extra_credits != null && c.extra_credits > 0) parts.push(`额外 +${c.extra_credits}`)
+  const reward = parts.length ? `（${parts.join('，')} ${unit}）` : ''
+  if (c.status === 'claimed') return `签到成功${reward}`
+  if (c.status === 'already') return `今日已签到${reward}`
+  if (c.status === 'unavailable') return c.message || '官方未开放每日签到'
+  return `签到失败：${c.message || '未知错误'}`
+}
 
 /** 要先填参数的批量操作：模型名（加、删不接的模型）、分组（加进、退出）、优先级 */
 export function batchParam(action: BatchAction): 'models' | 'group' | 'priority' | null {

@@ -31,9 +31,13 @@ export function BatchMenu({ selected, nameOf, onRemoved, provider = false }: { s
   const [busy, setBusy] = useState(false)
   const [paramAction, setParamAction] = useState<BatchAction | null>(null)
   const [confirmEl, ask] = useConfirm()
-  const actions = groups.length ? BATCH_ACTIONS : BATCH_ACTIONS.filter((a) => batchParam(a.id) !== 'group')
+  const baseActions: { id: BatchAction; label: string }[] = provider ? [{ id: 'checkin', label: '签到' }, ...BATCH_ACTIONS] : BATCH_ACTIONS
+  const actions = groups.length ? baseActions : baseActions.filter((a) => batchParam(a.id) !== 'group')
 
-  const actionLabel = (id: BatchAction) => (provider && id === 'disable' ? '停止派发' : BATCH_ACTIONS.find((a) => a.id === id)!.label)
+  const actionLabel = (id: BatchAction) => {
+    if (id === 'checkin') return '签到'
+    return provider && id === 'disable' ? '停止派发' : BATCH_ACTIONS.find((a) => a.id === id)!.label
+  }
 
   const exec = async (action: BatchAction, params?: BatchParams) => {
     let label = actionLabel(action)
@@ -57,6 +61,9 @@ export function BatchMenu({ selected, nameOf, onRemoved, provider = false }: { s
       void qc.invalidateQueries({ queryKey: qk.overview })
       if (provider) {
         void qc.invalidateQueries({ queryKey: qk.providers })
+        if (action === 'checkin') {
+          for (const id of selected) void qc.invalidateQueries({ queryKey: qk.providerQuota(id) })
+        }
         if (action === 'remove') {
           for (const id of selected) qc.removeQueries({ queryKey: qk.providerQuota(id) })
         }

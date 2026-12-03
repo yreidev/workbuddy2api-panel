@@ -3,15 +3,19 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 import { useState } from 'react'
-import { Button, Chip, Disclosure, Drawer, ProgressBar, Surface, useMediaQuery } from '@heroui/react'
+import { Button, Chip, Disclosure, Drawer, ProgressBar, Surface, toast, useMediaQuery } from '@heroui/react'
+import { useQueryClient } from '@tanstack/react-query'
 import { BusyButton } from '../../components/Feedback'
 import { ProviderQuotaDetails } from '../../components/ProviderQuota'
 import type { ProviderCardUsage } from '../../lib/accountPool'
+import { providerCheckinDoneToday, providerCheckinSummary, supportsProviderCheckin } from '../../lib/accounts'
+import { post } from '../../lib/api'
 import { fmtLocalDateTime, formatTokenCount } from '../../lib/format'
+import { toastError } from '../../lib/hooks'
 import { quotaNumber } from '../../lib/providerQuota'
-import { useProviderQuota } from '../../lib/queries'
+import { qk, useProviderQuota } from '../../lib/queries'
 import { targetName } from '../../lib/targets'
-import type { Group, ProviderAccount, ProxyAccount } from '../../lib/types'
+import type { Group, ProviderAccount, ProviderCheckinStatus, ProxyAccount } from '../../lib/types'
 import { AccountCardLayout } from './AccountCardLayout'
 import { LivenessLine } from './AccountCells'
 
@@ -30,8 +34,28 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
   onRefreshModels: (target: string) => void
 }) {
   const [open, setOpen] = useState(false)
+  const [checkingIn, setCheckingIn] = useState(false)
+  const qc = useQueryClient()
   const wide = useMediaQuery('(min-width: 640px)')
   const quota = useProviderQuota(a)
+  const canCheckin = supportsProviderCheckin(a.targets)
+  const doneToday = providerCheckinDoneToday(a.last_checkin, now)
+  const runCheckin = async () => {
+    setCheckingIn(true)
+    try {
+      const r = await post<{ checkin: ProviderCheckinStatus }>(`providers/accounts/${a.account_id}/checkin`, {})
+      const msg = providerCheckinSummary(r.checkin)
+      if (r.checkin.status === 'unavailable') toast.warning(msg)
+      else if (r.checkin.quota_error) toast.warning(`${msg}（刷新额度失败：${r.checkin.quota_error}）`)
+      else toast.success(msg)
+    } catch (e) {
+      toastError(e)
+    } finally {
+      setCheckingIn(false)
+      void qc.invalidateQueries({ queryKey: qk.providers })
+      void qc.invalidateQueries({ queryKey: qk.providerQuota(a.account_id) })
+    }
+  }
   const snapshot = quota.query.data?.snapshot
   const quotaError = quota.refresh.isError || quota.query.isError || !!quota.query.data?.error
   const balance = snapshot?.balance
@@ -54,6 +78,7 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
       </div>}
       status={<Chip size="sm" variant="soft" color={color}>{status}</Chip>}
       actions={<div className="flex flex-wrap items-center">
+        {canCheckin && <Button size="sm" variant="ghost" className="px-2" isPending={checkingIn} onPress={() => void runCheckin()}>{doneToday ? '已签' : '签到'}</Button>}
         <Button size="sm" variant="ghost" className="px-2" aria-label="刷新额度" isPending={quota.query.isFetching || quota.refresh.isPending} onPress={() => quota.refresh.mutate()}>额度</Button>
         <Button size="sm" variant="ghost" className="px-2" onPress={onEdit}>设置</Button>
         <Button size="sm" variant="ghost" className="px-2" onPress={onTest}>测活</Button>
@@ -88,6 +113,11 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
       {groupNames && <p className="text-xs text-muted">分组：{groupNames}</p>}
       {a.proxy_id && <p className="break-all text-xs text-muted">代理：{proxy?.proxy_name || a.proxy_id}</p>}
       <LivenessLine a={a} now={now} />
+      {canCheckin && a.last_checkin && (
+        <p className={a.last_checkin.status === 'failed' ? 'line-clamp-1 break-all text-xs text-danger' : a.last_checkin.status === 'unavailable' ? 'line-clamp-1 break-all text-xs text-warning' : 'line-clamp-1 text-xs text-muted'}>
+          签到：{providerCheckinSummary(a.last_checkin)}
+        </p>
+      )}
     </AccountCardLayout>
 
     <Drawer.Backdrop isOpen={open} onOpenChange={setOpen}>
@@ -103,6 +133,22 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
             {a.error && <p className="break-all text-sm text-danger">{a.error}</p>}
             {proxy?.blocked && <p className="break-all text-sm text-warning">{proxy.blocked}</p>}
             {cooling && <p className="text-sm text-warning">冷却至 {fmtLocalDateTime(Date.parse(a.cool_until!))}</p>}
+            {canCheckin && (
+              <section className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-medium">每日签到</span>
+                  {a.last_checkin ? (
+                    <span className={a.last_checkin.status === 'failed' ? 'break-all text-xs text-danger' : 'text-xs text-muted'}>
+                      {providerCheckinSummary(a.last_checkin)} · {fmtLocalDateTime(Date.parse(a.last_checkin.checked_at))}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-muted">尚未执行过签到</span>
+                  )}
+                  {a.last_checkin?.quota_error && <span className="break-all text-xs text-warning">刷新额度：{a.last_checkin.quota_error}</span>}
+                </div>
+                <BusyButton size="sm" variant="secondary" busy={checkingIn} onPress={() => void runCheckin()}>{doneToday ? '重新检查签到' : '立即签到'}</BusyButton>
+              </section>
+            )}
             <ProviderQuotaDetails account={a} quota={quota} />
             <section className="flex flex-col gap-2">
               <Disclosure>

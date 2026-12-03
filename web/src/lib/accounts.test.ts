@@ -4,8 +4,8 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  accountHealth, accountName, activeRateLimits, batchParam, batchSummary, blockedLabel, cardSortKey, creditPercent, creditsText, filterAccounts, groupLine, isFrozen,
-  livenessModels, livenessSummary, namesOf, NO_GROUP, notesOf, parseCardSort, poolCredits, rateLimitInfo, relabel, sortAccounts,
+  accountHealth, accountName, activeRateLimits, batchParam, batchSummary, blockedLabel, cardSortKey, creditPercent, creditsText, cstDay, filterAccounts, groupLine, isFrozen,
+  livenessModels, livenessSummary, namesOf, NO_GROUP, notesOf, parseCardSort, poolCredits, providerCheckinDoneToday, providerCheckinSummary, rateLimitInfo, relabel, sortAccounts, supportsProviderCheckin,
 } from './accounts'
 import type { Account, Model } from './types'
 
@@ -256,5 +256,24 @@ describe('batchSummary', () => {
       title: '移除：1 个成功，1 个失败',
       lines: ['gone：account not found', '一号 已移除，但凭证文件没删掉：permission denied'],
     })
+  })
+})
+
+describe('providerCheckin', () => {
+  it('按北京时间切日、仅识别 Trae 国内目标并汇总签到文案', () => {
+    const crossUtcDay = Date.parse('2026-12-02T17:30:00Z') // 北京时间 2026-12-03 01:30
+    expect(cstDay(crossUtcDay)).toBe('2026-12-03')
+    expect(supportsProviderCheckin(['traework:cn'])).toBe(true)
+    expect(supportsProviderCheckin(['traecode:cn'])).toBe(true)
+    expect(supportsProviderCheckin(['qoder:cn', 'qoder:global'])).toBe(false)
+
+    expect(providerCheckinDoneToday({ checked_at: '2026-12-02T17:30:00Z', day: '2026-12-03', status: 'claimed', credits: 100 }, crossUtcDay)).toBe(true)
+    expect(providerCheckinDoneToday({ checked_at: '2026-12-02T10:00:00Z', day: '2026-12-02', status: 'claimed', credits: 100 }, crossUtcDay)).toBe(false)
+    expect(providerCheckinDoneToday({ checked_at: '2026-12-02T17:30:00Z', day: '2026-12-03', status: 'failed', message: '401' }, crossUtcDay)).toBe(false)
+
+    expect(providerCheckinSummary({ checked_at: '', status: 'claimed', credits: 100, extra_credits: 50, unit: 'credits' })).toBe('签到成功（+100，额外 +50 credits）')
+    expect(providerCheckinSummary({ checked_at: '', status: 'already', credits: 100 })).toBe('今日已签到（+100 credits）')
+    expect(providerCheckinSummary({ checked_at: '', status: 'unavailable', message: '官方未开放每日签到' })).toBe('官方未开放每日签到')
+    expect(providerCheckinSummary({ checked_at: '', status: 'failed', message: 'HTTP 502' })).toBe('签到失败：HTTP 502')
   })
 })

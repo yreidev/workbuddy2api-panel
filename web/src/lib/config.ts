@@ -81,7 +81,13 @@ export const CONFIG_TABS: ConfigTab[] = [
     id: 'schedule',
     label: '定时任务',
     sections: [
-      { title: '自动签到', fields: [toggle('checkin_enabled', ['schedule', 'checkin_enabled'], '自动签到'), hours('checkin_hours', 'checkin_hours', '签到时点', '9, 21')] },
+      {
+        title: '自动签到',
+        fields: [
+          toggle('checkin_enabled', ['schedule', 'checkin_enabled'], '自动签到', '同时覆盖 WorkBuddy 账号与 Trae 国内版账号（当日已签自动跳过）；Qoder 暂不支持自动签到'),
+          hours('checkin_hours', 'checkin_hours', '签到时点', '9, 21'),
+        ],
+      },
       { title: 'Token 保活', fields: [toggle('keepalive_enabled', ['schedule', 'keepalive_enabled'], 'Token 保活'), hours('keepalive_hours', 'keepalive_hours', '保活时点', '22')] },
       { title: '猫猫旅行', fields: [toggle('travel_enabled', ['schedule', 'travel_enabled'], '猫猫旅行'), hours('travel_hours', 'travel_hours', '旅行时点', '9, 21', '一趟派出 + 一趟领奖闭环')] },
       { title: '活跃上报', fields: [toggle('activity_enabled', ['schedule', 'activity_enabled'], '活跃上报'), hours('activity_hours', 'activity_hours', '上报时点', '10', '点亮连登 + 解锁领养前置')] },

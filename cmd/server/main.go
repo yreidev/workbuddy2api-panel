@@ -496,6 +496,7 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	sch.SetLiveness(h.TestAccount)
 	pn.SetProviderLiveness(h.TestProviderAccount)
 	sch.SetProviderLiveness(h.RunProviderLivenessNow)
+	sch.SetProviderCheckin(providerManager.RunCheckin)
 
 	// 先占端口再起后台任务和停机协程：端口被占时直接返回，不先跑调度、不打停机日志。
 	if ln == nil {

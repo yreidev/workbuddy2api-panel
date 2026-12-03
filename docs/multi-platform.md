@@ -15,7 +15,7 @@
 
 模型名从账号目录实时读取并缓存 30 分钟；面板「刷新模型」强制更新。没有静态模型列表兜底。目录中的模型能否实际调用、其工具能力及消耗哪类额度，仍需真实账号验收；协议测试通过不代表每个模型均已验收。
 
-TraeWork 走 `solo_work_remote` Work 会话接口，Trae Code 走 `chat_v3` 对话接口。即使两通道共用同一份账号凭证，错误、限额或工具需求也不会使请求自动换到另一个产品。Qoder 国内和国际也不互相回落。首期不支持图片、平台远程工具的对外暴露、签到或成长任务；不把图片内容静默删掉后发送。
+TraeWork 走 `solo_work_remote` Work 会话接口，Trae Code 走 `chat_v3` 对话接口。即使两通道共用同一份账号凭证，错误、限额或工具需求也不会使请求自动换到另一个产品。Qoder 国内和国际也不互相回落。Trae 国内版支持每日自动与手动签到；不支持图片、平台远程工具的对外暴露、Qoder 签到或新平台成长任务，不把图片内容静默删掉后发送。
 
 文本内容可以使用字符串或纯文本段数组。Qoder 会按顺序合并文本段，保持原有空白，并将同一文本填入消息历史、系统提示词和当前问题上下文；客户端工具结果同样保留。Messages 工具结果中的图片、文档等非文本段会在入口翻译前直接返回 400，避免翻译时丢失后仅发送剩余文字。
 
@@ -125,9 +125,10 @@ Qoder 国际版读取模型目录时，连接失败或 HTTP 502／503／504 会�
 | 代理 | 授权、导入、刷新、目录与推理统一使用账号显式代理；账号卡片显示代理阻断，代理页显示新平台绑定；不自动套用 WorkBuddy 默认池与容量策略 |
 | 配置与运行日志 | 共用服务、鉴权、日志、测活排程和三协议入口；平台账号参数在账号设置中维护，运行日志保持同一入口 |
 | 积分构成 | Trae 国内账号额度、Qoder 国内／国际额度按账号独立展示，含余额、已用、总额、更新时间及返回的额度包／周期；WorkBuddy 到期图继续仅统计自己的积分 |
-| 积分获取、成长任务 | 仍为 WorkBuddy 专属；不以余额差伪造新平台积分流水，不调用未确认的签到或成长任务接口 |
+| 每日签到 | Trae 国内版（`traework:cn`／`traecode:cn`，同账号双通道只签一次）接入定时自动签到与「全部签到」（跟随 `schedule.checkin_enabled`、`checkin_hours` 与 `include_disabled_in_tasks`），面板标题栏「Trae 一键签到」对当前未停止派发的 Trae 国内版账号执行签到，已停止派发的号仍可单号或勾选「批量操作 → 签到」手动执行；领取成功后自动刷新该号官方额度并解除临时冷却，签到状态保存在 `providers.json` 的 `last_checkin` 并写入任务日志。Qoder 因官方自 2026-11-19 取消免费号每日领分且 Sash 领取接口不在 CLI 协议内、受设备信任分桶风控限制，暂不接入 |
+| 积分获取、成长任务 | 「积分获取」流水与成长任务仍为 WorkBuddy 专属；Trae 签到记录在账号卡片独立展示，不折算或混入 WorkBuddy 积分流水 |
 
-新增管理员接口：`POST /panel/api/providers/batch`，请求为 `{"ids":["账号 ID"],"action":"pause"}`，逐号返回 `results`、成功数 `ok` 和 `failed`。支持 `pause`、`resume`、`disable`、`revive`、`priority`、`join_group`、`leave_group`、`block_models`、`unblock_models`、`proxy`、`remove`、`liveness`；分别使用 `priority`、`group`、`models` 或 `proxy_id` 参数。`POST /panel/api/providers/export` 接受 `ids`，返回可逐项导入的 `accounts` 数组。上述接口均只允许管理员访问。
+新增管理员接口：`POST /panel/api/providers/accounts/{id}/checkin` 对单个 Trae 国内版账号执行签到并返回最新 `checkin` 状态（不支持的平台回 422）；`POST /panel/api/providers/batch`，请求为 `{"ids":["账号 ID"],"action":"pause"}`，逐号返回 `results`、成功数 `ok` 和 `failed`。支持 `checkin`、`pause`、`resume`、`disable`、`revive`、`priority`、`join_group`、`leave_group`、`block_models`、`unblock_models`、`proxy`、`remove`、`liveness`；分别使用 `priority`、`group`、`models` 或 `proxy_id` 参数。`POST /panel/api/providers/export` 接受 `ids`，返回可逐项导入的 `accounts` 数组。上述接口均只允许管理员访问。
 
 `GET /panel/api/usage` 新增可选 `target` 参数，取六个目标之一，原 `cn`／`global` 历史桶映射到 WorkBuddy；未知目标回 400。旧文件保持可读，新增未知 token 计数为可选字段。
 

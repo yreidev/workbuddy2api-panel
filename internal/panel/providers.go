@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/yreidev/workbuddy2api-panel/internal/logfmt"
 	"github.com/yreidev/workbuddy2api-panel/internal/providers"
 	"github.com/yreidev/workbuddy2api-panel/internal/targets"
 )
@@ -33,6 +35,7 @@ func (p *Panel) registerProviderRoutes() {
 		"POST /panel/api/providers/accounts/{id}/models":   p.providerModels,
 		"POST /panel/api/providers/accounts/{id}/liveness": p.providerLiveness,
 		"POST /panel/api/providers/accounts/{id}/quota":    p.providerQuota,
+		"POST /panel/api/providers/accounts/{id}/checkin":  p.providerCheckin,
 	} {
 		p.mux.HandleFunc(pattern, p.withAuth(func(w http.ResponseWriter, r *http.Request) {
 			if p.cfg.Providers == nil {
@@ -125,13 +128,15 @@ func (p *Panel) providerBatch(w http.ResponseWriter, r *http.Request) {
 	failed := []map[string]string{}
 	ok := 0
 	seen := map[string]bool{}
+	checkinStarted := false
 	for _, id := range in.IDs {
 		if seen[id] {
 			continue
 		}
 		seen[id] = true
 		var err error
-		if in.Action == "liveness" {
+		switch in.Action {
+		case "liveness":
 			accounts := p.cfg.Providers.List()
 			i := slices.IndexFunc(accounts, func(a providers.AccountView) bool { return a.ID == id })
 			switch {
@@ -148,19 +153,76 @@ func (p *Panel) providerBatch(w http.ResponseWriter, r *http.Request) {
 					err = fmt.Errorf("测活失败 HTTP %d: %s", out.Result.Status, out.Result.Error)
 				}
 			}
-		} else {
+		case "checkin":
+			if checkinStarted && providers.ProviderCheckinDelay > 0 {
+				timer := time.NewTimer(providers.ProviderCheckinDelay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					err = ctx.Err()
+				case <-timer.C:
+				}
+			}
+			if err == nil {
+				var out providers.CheckinStatus
+				out, err = p.cfg.Providers.Checkin(ctx, id)
+				if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, providers.ErrCheckinUnsupported) {
+					checkinStarted = true
+				}
+				if errors.Is(err, os.ErrNotExist) {
+					err = errors.New("平台账号不存在")
+				} else if err == nil && out.Status == providers.CheckinUnavailable {
+					err = errors.New(out.Message)
+				}
+			}
+		default:
 			err = p.cfg.Providers.Change(id, in.Action, in.Group, in.Priority, in.Models, in.ProxyID)
 		}
 		item := map[string]any{"id": id, "ok": err == nil}
 		if err != nil {
-			item["error"] = err.Error()
-			failed = append(failed, map[string]string{"uid": id, "error": err.Error()})
+			msg := logfmt.MaskIPs(err.Error())
+			item["error"] = msg
+			failed = append(failed, map[string]string{"uid": id, "error": msg})
 		} else {
 			ok++
 		}
 		results = append(results, item)
 	}
+	if in.Action == "checkin" {
+		log.Printf("panel: checkin trae 批量完成 ok=%d failed=%d", ok, len(failed))
+	}
 	writeJSON(w, 200, map[string]any{"results": results, "ok": ok, "failed": failed})
+}
+
+func (p *Panel) providerCheckin(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Second)
+	defer cancel()
+	out, err := p.cfg.Providers.Checkin(ctx, id)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		writeErr(w, 404, "平台账号不存在")
+		return
+	case errors.Is(err, providers.ErrCheckinUnsupported):
+		writeErr(w, 422, err.Error())
+		return
+	case errors.Is(err, providers.ErrCheckinPersist):
+		msg := logfmt.MaskIPs(err.Error())
+		log.Printf("panel: checkin trae id=%s 写盘失败: %s", id, msg)
+		writeErr(w, 500, msg)
+		return
+	case err != nil && out.Status == "":
+		writeErr(w, 409, logfmt.MaskIPs(err.Error()))
+		return
+	case err != nil:
+		msg := logfmt.MaskIPs(err.Error())
+		log.Printf("panel: checkin trae id=%s 失败: %s", id, msg)
+		writeErr(w, 502, msg)
+		return
+	}
+	log.Printf("panel: checkin trae id=%s status=%s msg=%q", id, out.Status, logfmt.MaskIPs(out.Message))
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]any{"ok": true, "checkin": out})
 }
 
 // SetProviderLiveness 在开始监听前接入 handler 的单号测活链路。

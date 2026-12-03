@@ -92,6 +92,7 @@ type Scheduler struct {
 	livenessMu       sync.Mutex
 	livenessFn       LivenessFunc
 	providerLiveness func()
+	providerCheckin  func(context.Context, bool)
 	livenessInterval atomic.Int64
 	rearmLiveness    chan struct{}
 	livenessRunning  atomic.Bool
@@ -607,6 +608,21 @@ func (s *Scheduler) runCheckin(ctx context.Context) {
 	if ctx.Err() == nil {
 		s.RunStreakBonusNow()
 	}
+	if ctx.Err() == nil {
+		s.schedMu.Lock()
+		providerCheckin := s.providerCheckin
+		s.schedMu.Unlock()
+		if providerCheckin != nil {
+			providerCheckin(ctx, includeDisabled)
+		}
+	}
+}
+
+// SetProviderCheckin 挂载多平台账号（如 Trae 国内版）的自动与全量签到回调。
+func (s *Scheduler) SetProviderCheckin(fn func(context.Context, bool)) {
+	s.schedMu.Lock()
+	s.providerCheckin = fn
+	s.schedMu.Unlock()
 }
 
 // RunActivityNow 立即对池内所有可用账号执行一次对话活跃上报。

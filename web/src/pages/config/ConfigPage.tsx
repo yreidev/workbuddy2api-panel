@@ -87,7 +87,7 @@ function ConfigForm({ path, config }: { path?: string; config: Record<string, un
     <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void save() }}>
       {(path || multiPlatform) && <div className="flex flex-wrap items-center gap-1">
         {path && <p className="break-all text-sm text-muted">配置文件：<span className="font-mono">{path}</span></p>}
-        {multiPlatform && <InfoTip label="配置适用范围">服务、鉴权、日志和客户端密钥适用于全部平台。积分、签到、成长任务与跨域成本策略为 WorkBuddy 专属。Trae／Qoder 的暂停、分组、优先级、代理、模型限制及测活模型在账号设置中修改。</InfoTip>}
+        {multiPlatform && <InfoTip label="配置适用范围">服务、鉴权、日志和客户端密钥适用于全部平台；签到排程同时覆盖 WorkBuddy 与 Trae 国内版。积分保底、成长任务与跨域成本策略为 WorkBuddy 专属。Trae／Qoder 的暂停、分组、优先级、代理、模型限制及测活模型在账号设置中修改。</InfoTip>}
       </div>}
       <Tabs selectedKey={tab} onSelectionChange={(k) => setTab(String(k))}>
         <Tabs.ListContainer>

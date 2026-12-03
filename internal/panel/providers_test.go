@@ -302,3 +302,102 @@ func TestPlatformAccountProxyExitAndWarningsInStatusAndProxies(t *testing.T) {
 	}
 	checkAccountsAndWarnings("/panel/api/overview", overviewResp.Proxies.Warnings, overviewResp.Proxies.Accounts)
 }
+
+func TestProviderCheckinPanelAndBatch(t *testing.T) {
+	origDelay := providers.ProviderCheckinDelay
+	providers.ProviderCheckinDelay = 0
+	t.Cleanup(func() { providers.ProviderCheckinDelay = origDelay })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/trae/api/v2/ug/checkin_credits/status":
+			_, _ = w.Write([]byte(`{"enable":true,"checked_in":false,"credits":100}`))
+		case "/trae/api/v2/ug/checkin_credits/claim":
+			_, _ = w.Write([]byte(`{"code":0}`))
+		case "/trae/api/v2/pay/web_user_ent_usage":
+			_, _ = w.Write([]byte(`{"is_credits_billing":true,"is_dollar_usage_billing":false,"total_balance":200}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	endpoint, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := providers.Open("", &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "api.trae.cn" {
+			t.Errorf("Trae 签到/额度请求 host 错误: %s", r.URL.Host)
+		}
+		r = r.Clone(r.Context())
+		r.URL.Scheme, r.URL.Host = endpoint.Scheme, endpoint.Host
+		return srv.Client().Transport.RoundTrip(r)
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	traeID, err := manager.Import(context.Background(), providers.AccountInput{
+		Target:     "traework:cn",
+		Name:       "Trae号",
+		Credential: providers.Credential{UID: "t1", AccessToken: "trae-tok"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	qoderID, err := manager.Import(context.Background(), providers.AccountInput{
+		Target:     "qoder:cn",
+		Name:       "Qoder号",
+		Credential: providers.Credential{UID: "q1", AccessToken: "qoder-tok", UserType: "pro"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p, _ := newPanelFor(t, Config{Providers: manager})
+	autoWantCode(t, postJSON(t, p, "/panel/api/providers/accounts/missing/checkin", `{}`), 404)
+	autoWantCode(t, postJSON(t, p, "/panel/api/providers/accounts/"+qoderID+"/checkin", `{}`), 422)
+
+	res := postJSON(t, p, "/panel/api/providers/accounts/"+traeID+"/checkin", `{}`)
+	autoWantCode(t, res, 200)
+	if !strings.Contains(res.Body.String(), `"status":"claimed"`) || strings.Contains(res.Body.String(), "trae-tok") {
+		t.Fatalf("单号签到响应异常: %s", res.Body)
+	}
+
+	// 批量混选 Trae + Qoder：Trae 成功，Qoder 逐项报告不支持，不把整体响应炸成 500。
+	batchRes := postJSON(t, p, "/panel/api/providers/batch", fmt.Sprintf(`{"ids":[%q,%q],"action":"checkin"}`, traeID, qoderID))
+	autoWantCode(t, batchRes, 200)
+	var batchOut struct {
+		OK     int                 `json:"ok"`
+		Failed []map[string]string `json:"failed"`
+	}
+	if err := json.Unmarshal(batchRes.Body.Bytes(), &batchOut); err != nil || batchOut.OK != 1 || len(batchOut.Failed) != 1 || batchOut.Failed[0]["uid"] != qoderID {
+		t.Fatalf("批量签到结果不符合预期: %s", batchRes.Body)
+	}
+
+	// 本地写盘失败应返回 500，而非上游 502。
+	diskDir := t.TempDir()
+	diskPath := filepath.Join(diskDir, "providers.json")
+	diskMgr, err := providers.Open(diskPath, &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		r.URL.Scheme, r.URL.Host = endpoint.Scheme, endpoint.Host
+		return srv.Client().Transport.RoundTrip(r)
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskTraeID, err := diskMgr.Import(context.Background(), providers.AccountInput{
+		Target:     "traework:cn",
+		Name:       "落盘失败号",
+		Credential: providers.Credential{UID: "t-disk", AccessToken: "trae-tok"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(diskDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(diskDir, 0o700) })
+	pDisk, _ := newPanelFor(t, Config{Providers: diskMgr})
+	persistRes := postJSON(t, pDisk, "/panel/api/providers/accounts/"+diskTraeID+"/checkin", `{}`)
+	autoWantCode(t, persistRes, 500)
+}

@@ -1014,3 +1014,18 @@ func TestCanceledContextSkipsUpstreamCalls(t *testing.T) {
 		t.Errorf("已取消 ctx 下发出了 %d 次上游请求，期望 0", n)
 	}
 }
+
+func TestRunCheckinInvokesProviderCheckin(t *testing.T) {
+	zeroTaskDelays(t)
+	s := New(Config{Pool: pool.New(""), IncludeDisabledInTasks: true})
+	var called atomic.Int32
+	var gotIncludeDisabled atomic.Bool
+	s.SetProviderCheckin(func(_ context.Context, includeDisabled bool) {
+		called.Add(1)
+		gotIncludeDisabled.Store(includeDisabled)
+	})
+	s.RunCheckinNow()
+	if called.Load() != 1 || !gotIncludeDisabled.Load() {
+		t.Fatalf("providerCheckin 未随签到排程调用或参数未透传: called=%d includeDisabled=%v", called.Load(), gotIncludeDisabled.Load())
+	}
+}

@@ -109,7 +109,19 @@ export interface ProviderAccount {
   error?: string
   models: { id: string; name: string; tools: boolean }[]
   last_liveness?: LivenessResult
+  last_checkin?: ProviderCheckinStatus
   quota?: ProviderQuotaStatus
+}
+
+export interface ProviderCheckinStatus {
+  checked_at: string
+  day?: string
+  status: 'claimed' | 'already' | 'unavailable' | 'failed'
+  credits?: number
+  extra_credits?: number
+  unit?: string
+  message?: string
+  quota_error?: string
 }
 
 export interface ProviderQuotaSnapshot {

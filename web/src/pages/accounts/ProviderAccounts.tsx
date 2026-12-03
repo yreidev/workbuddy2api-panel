@@ -3,9 +3,10 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 import { useMemo, useState } from 'react'
-import { Button, Checkbox, CheckboxGroup, Input, Label, Modal, Table, Tag, TagGroup, TextField } from '@heroui/react'
+import { Button, Checkbox, CheckboxGroup, Input, Label, Modal, Table, Tag, TagGroup, TextField, toast } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { post } from '../../lib/api'
+import { batchSummary, supportsProviderCheckin, type BatchResp } from '../../lib/accounts'
 import { toastError, useNow } from '../../lib/hooks'
 import { providerCardUsage } from '../../lib/accountPool'
 import { providerChargeText } from '../../lib/billing'
@@ -29,17 +30,39 @@ export function ProviderAccounts({ accounts, usage }: { accounts: ProviderAccoun
   const proxyAccounts = useProxies().data?.accounts ?? {}
   const usageByAccount = useMemo(() => providerCardUsage(usage), [usage])
   const [busy, setBusy] = useState(false)
+  const [checkingInAll, setCheckingInAll] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [editing, setEditing] = useState<ProviderAccount | null>(null)
   const [removing, setRemoving] = useState<ProviderAccount | null>(null)
   const [testing, setTesting] = useState<ProviderAccount | null>(null)
   const [selection, setSelection] = useState<string[]>([])
   const selected = selection.filter((id) => accounts.some((a) => a.account_id === id))
+  const checkinIds = useMemo(
+    () => accounts.filter((a) => supportsProviderCheckin(a.targets) && !a.disabled).map((a) => a.account_id),
+    [accounts],
+  )
+  const nameOf = (id: string) => accounts.find((a) => a.account_id === id)?.name ?? id
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: qk.providers })
     void qc.invalidateQueries({ queryKey: qk.groups })
     void qc.invalidateQueries({ queryKey: qk.models })
     void qc.invalidateQueries({ queryKey: qk.proxies })
+  }
+  const checkinAll = async () => {
+    if (!checkinIds.length) return
+    setCheckingInAll(true)
+    try {
+      const r = await post<BatchResp>('providers/batch', { ids: checkinIds, action: 'checkin' })
+      const { title, lines } = batchSummary('Trae 签到', r, nameOf)
+      if (lines.length === 0) toast.success(title)
+      else toast.warning(title, { description: lines.map((l) => <div key={l}>{l}</div>), timeout: 8000 })
+    } catch (e) {
+      toastError(e, 'Trae 签到失败：')
+    } finally {
+      setCheckingInAll(false)
+      void qc.invalidateQueries({ queryKey: qk.providers })
+      for (const id of checkinIds) void qc.invalidateQueries({ queryKey: qk.providerQuota(id) })
+    }
   }
   const action = async (fn: () => Promise<unknown>) => {
     setBusy(true)
@@ -54,8 +77,9 @@ export function ProviderAccounts({ accounts, usage }: { accounts: ProviderAccoun
   }
   return <>
     {accounts.length > 0 && <Panel title="Trae / Qoder 账号" actions={<>
+      {checkinIds.length > 0 && <BusyButton size="sm" variant="secondary" busy={checkingInAll} onPress={() => void checkinAll()}>Trae 一键签到</BusyButton>}
       <Button size="sm" variant="ghost" onPress={() => setSelection(selected.length === accounts.length ? [] : accounts.map((a) => a.account_id))}>{selected.length === accounts.length ? '取消全选' : '全选'}</Button>
-      {selected.length > 0 && <><span className="text-sm text-muted">已选 {selected.length} 个</span><BatchMenu provider selected={selected} nameOf={(id) => accounts.find((a) => a.account_id === id)?.name ?? id} onRemoved={() => setSelection([])} />
+      {selected.length > 0 && <><span className="text-sm text-muted">已选 {selected.length} 个</span><BatchMenu provider selected={selected} nameOf={nameOf} onRemoved={() => setSelection([])} />
       <BusyButton size="sm" variant="secondary" busy={exporting} onPress={() => void exportSelected()}>导出凭证</BusyButton></>}
     </>} contentClassName="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))]">
       {accounts.map((a) => <ProviderAccountCard key={a.account_id} account={a} now={now} usage={usageByAccount.get(a.account_id)}

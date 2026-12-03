@@ -216,14 +216,7 @@ func (t *Trae) Quota(ctx context.Context, _ string, c Credential) (QuotaSnapshot
 	if base == "" {
 		base = "https://api.trae.cn"
 	}
-	h := traeHeaders(c, true)
-	h.Set("Content-Type", "application/json")
-	h.Set("Origin", "https://work.trae.cn")
-	h.Set("Sec-Fetch-Site", "same-site")
-	// fetchEntitlementUsage 直接调用 fetch，不经过会话请求的自定义头拦截器。
-	h.Del("X-Trae-Client-Type")
-	h.Del("X-Trae-User-Timezone")
-	h.Del("X-Preferenced-Language")
+	h := traePayHeaders(c)
 	// Work 网页的账号额度接口独立于 TTNet 对话与 Electron 授权通道。
 	ctx = upstream.WithClientProfile(ctx, upstream.ProfileTraeWork)
 	obj, err := jsonRequest(ctx, t.HTTP, "POST", base+"/trae/api/v2/pay/web_user_ent_usage", map[string]any{"require_usage": true}, h)

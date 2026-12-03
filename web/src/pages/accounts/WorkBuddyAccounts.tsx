@@ -109,7 +109,7 @@ export function WorkBuddyAccounts({ data, fetchedAt, workBuddyOnly }: {
   const creditSum = pool.total > 0 ? `${pool.remain} / ${pool.total}` : pool.remain
 
   const loadNotice = data.in_flight_full ? `${data.in_flight_full} 个账号满载（在途、每分钟请求数或每分钟 Token 数到上限）` : ''
-  const batchNotice = '全部签到、旅行巡检、活跃上报、全部保活与全部测活作用于全部 WorkBuddy 账号。'
+  const batchNotice = '全部签到同时覆盖 Trae 国内版账号；旅行巡检、活跃上报、全部保活与全部测活作用于全部 WorkBuddy 账号。'
   const description = workBuddyOnly && visibleAccounts.length === accounts.length
     ? loadNotice || undefined
     : (loadNotice ? `全部 WorkBuddy 账号中有 ${loadNotice}。` : '') + batchNotice
