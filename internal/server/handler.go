@@ -425,7 +425,8 @@ func applyModelInfoFields(entry map[string]any, mi upstream.ModelInfo) map[strin
 		entry["is_default"] = true
 	}
 	if mi.SupportsImages {
-		entry["supports_images"] = true // 多模态能力透出
+		entry["supports_images"] = true
+		entry["modalities"] = map[string][]string{"input": {"text", "image"}}
 	}
 	if mi.SupportsReasoning {
 		entry["supports_reasoning"] = true
@@ -449,6 +450,31 @@ func applyModelInfoFields(entry map[string]any, mi upstream.ModelInfo) map[strin
 		entry["reasoning_summary"] = mi.ReasoningSummary
 	}
 	return entry
+}
+
+// applyModelEffortFields 让两种目录字段共用上游档位与默认档的查找规则。
+func applyModelEffortFields(entry map[string]any, realm, id string, remoteEfforts []string, remoteDefault string) {
+	efforts, def := upstream.EffortListing(realm, id, remoteEfforts, remoteDefault)
+	if efforts == nil {
+		return
+	}
+	entry["reasoning_supported_efforts"] = efforts
+	if def != "" {
+		entry["reasoning_default_effort"] = def
+	}
+
+	compatible := make([]string, 0, len(efforts))
+	for _, effort := range efforts {
+		// 关闭思考需要单独验证协议映射，只在兼容字段中省略关闭档。
+		switch strings.ToLower(strings.TrimSpace(effort)) {
+		case "", "off", "none":
+			continue
+		}
+		compatible = append(compatible, effort)
+	}
+	if len(compatible) > 0 {
+		entry["supported_reasoning_levels"] = compatible
+	}
 }
 
 // modelList 模型列表：CN 模型输出统一加 "cn:" 前缀（gateway 路由协议，与 resolveModel
@@ -476,14 +502,7 @@ func (h *Handler) modelList() []map[string]any {
 		}
 		// 上游模型对象全字段透出（name/描述/标签/倍率/能力旗标等，空值省略）。
 		entry = applyModelInfoFields(entry, mi)
-		// effort 能力透出——远端 supportedEfforts 权威，缺失落到 CN 静态兜底表
-		// （客户端可发现档位，不再盲传）。无档位 → 省略字段。
-		if efforts, def := upstream.EffortListing("cn", mi.ID, mi.Efforts, mi.DefaultEffort); efforts != nil {
-			entry["reasoning_supported_efforts"] = efforts
-			if def != "" {
-				entry["reasoning_default_effort"] = def
-			}
-		}
+		applyModelEffortFields(entry, "cn", mi.ID, mi.Efforts, mi.DefaultEffort)
 		return entry
 	}
 	for _, mi := range h.fetchDynamicModels() {
@@ -538,12 +557,7 @@ func (h *Handler) modelList() []map[string]any {
 			if mo, ok := upstream.MaxOutputTokensListingV4(id, remoteOut, h.cfg.Upstream.HTTP); ok {
 				entry["max_output_tokens"] = mo
 			}
-			if efforts, def := upstream.EffortListing("global", id, globalEfforts[id], globalDefaults[id]); efforts != nil {
-				entry["reasoning_supported_efforts"] = efforts
-				if def != "" {
-					entry["reasoning_default_effort"] = def
-				}
-			}
+			applyModelEffortFields(entry, "global", id, globalEfforts[id], globalDefaults[id])
 			out = append(out, entry)
 		}
 		// 跨域负载均衡打开时，再列一份不带前缀的名字放在最前：客户端从列表里选到的
