@@ -96,6 +96,48 @@ func TestBareModelEntries(t *testing.T) {
 	}
 }
 
+func TestBareModelEntriesCommonCapabilities(t *testing.T) {
+	vision := map[string][]string{"input": {"text", "image"}}
+	textOnly := map[string][]string{"input": {"text"}}
+	highMax := []string{"high", "max"}
+	highXHigh := []string{"high", "xhigh"}
+	for _, tc := range []struct {
+		name  string
+		cn    map[string][]string
+		glob  map[string][]string
+		want  map[string][]string
+		other []string
+		level []string
+	}{
+		{"两域均支持视觉", vision, vision, vision, highXHigh, []string{"high"}},
+		{"仅国内版声明视觉", vision, nil, textOnly, highXHigh, []string{"high"}},
+		{"仅国际版声明视觉", nil, vision, textOnly, []string{"xhigh"}, nil},
+		{"两域均未声明视觉", nil, nil, nil, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cn := map[string]any{"id": "cn:m", "supported_reasoning_levels": append([]string(nil), highMax...)}
+			global := map[string]any{"id": "global:m"}
+			if tc.cn != nil {
+				cn["modalities"] = tc.cn
+			}
+			if tc.glob != nil {
+				global["modalities"] = tc.glob
+			}
+			if tc.other != nil {
+				global["supported_reasoning_levels"] = tc.other
+			}
+			got := bareModelEntries([]map[string]any{cn, global})[0]
+			if !jsonEqual(got["modalities"], tc.want) || !jsonEqual(got["supported_reasoning_levels"], tc.level) {
+				t.Errorf("裸名能力 = %v，期望模态 %v、档位 %v", got, tc.want, tc.level)
+			}
+			if !jsonEqual(cn["modalities"], tc.cn) || !jsonEqual(cn["supported_reasoning_levels"], highMax) ||
+				!jsonEqual(global["modalities"], tc.glob) || !jsonEqual(global["supported_reasoning_levels"], tc.other) {
+				t.Errorf("带前缀的条目被改动：%v, %v", cn, global)
+			}
+		})
+	}
+}
+
 // crossRealmUpstream 假上游：两个域各自的 chat / 模型目录 host，记录每次 chat 打到哪个域。
 // 目录按 Authorization 区分：国内版号拉到 cnModels，国际版号拉到 globalModels。
 type crossRealmUpstream struct {

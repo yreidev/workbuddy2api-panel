@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -571,6 +572,7 @@ func (h *Handler) modelList() []map[string]any {
 
 // bareModelEntries 由带前缀的条目生成不带前缀的条目（两域并集，按名字去重）。
 // 元数据取先出现的那条（国内版排在前面）；realms 标出这个名字会分到哪些域；
+// 兼容字段只声明各可选域共有的能力，以便请求切换域时仍可用。
 // is_default 不带过来，免得列表里出现两个默认模型。
 func bareModelEntries(prefixed []map[string]any) []map[string]any {
 	idx := map[string]int{}
@@ -582,7 +584,24 @@ func bareModelEntries(prefixed []map[string]any) []map[string]any {
 			continue
 		}
 		if i, ok := idx[bare]; ok {
-			out[i]["realms"] = append(out[i]["realms"].([]string), realm)
+			merged := out[i]
+			merged["realms"] = append(merged["realms"].([]string), realm)
+			mergedModalities, _ := merged["modalities"].(map[string][]string)
+			realmModalities, _ := e["modalities"].(map[string][]string)
+			if (mergedModalities != nil || realmModalities != nil) &&
+				(!slices.Contains(mergedModalities["input"], "image") || !slices.Contains(realmModalities["input"], "image")) {
+				merged["modalities"] = map[string][]string{"input": {"text"}}
+			}
+			levels, _ := merged["supported_reasoning_levels"].([]string)
+			realmLevels, _ := e["supported_reasoning_levels"].([]string)
+			common := slices.DeleteFunc(slices.Clone(levels), func(level string) bool {
+				return !slices.Contains(realmLevels, level)
+			})
+			if len(common) == 0 {
+				delete(merged, "supported_reasoning_levels")
+			} else {
+				merged["supported_reasoning_levels"] = common
+			}
 			continue
 		}
 		c := make(map[string]any, len(e)+1)
