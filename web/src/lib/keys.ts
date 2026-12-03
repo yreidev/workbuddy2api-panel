@@ -4,10 +4,11 @@
 
 // 客户端密钥的展示与表单整理（纯函数，见 keys.test.ts）。口径与网关 internal/apikeys 一致：
 // 上限按「已用 ≥ 上限」拦，0 或不填 = 不限；白名单只认 * 通配，按实际发上游的模型名（不带域前缀）匹配。
+import { chargeText, creditUnitName } from './billing'
 import { parseModelTarget, WORKBUDDY_TARGETS } from './targets'
 import { fmtCredit, fmtTok, timeMs } from './format'
 import { globMatch } from './routes'
-import type { ApiKey, KeyInput, KeyLimits, KeyUsage } from './types'
+import type { ApiKey, KeyInput, KeyLimits, KeyUsage, UsageAgg } from './types'
 
 export type KeyStatus = 'active' | 'disabled' | 'expired'
 
@@ -213,3 +214,17 @@ export function allowedModels(patterns: string[], catalog: string[], allowedTarg
 export const USAGE_KEY_ALL = ''
 export const USAGE_KEY_ADMIN = 'admin'
 export const USAGE_KEY_NONE = '-'
+
+/** 管理员密钥可能跨多个平台上游调用：按平台单位分别格式化扣费，不跨平台相加 */
+export function adminCreditParts(agg?: UsageAgg): string[] {
+  if (!agg) return ['0 积分']
+  const byUnit = agg.credit_by_unit ?? []
+  if (byUnit.length === 1 && (!byUnit[0].unit || byUnit[0].unit === 'workbuddy:credits')) {
+    return [`${chargeText(byUnit[0].credits)} 积分`]
+  }
+  if (byUnit.length > 0) {
+    return byUnit.map((u) => `${chargeText(u.credits)} ${creditUnitName(u.unit)}`)
+  }
+  if (agg.credits) return [`${chargeText(agg.credits)} 积分`]
+  return ['0 积分']
+}

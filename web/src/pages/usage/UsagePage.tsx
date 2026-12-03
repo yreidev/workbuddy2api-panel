@@ -7,6 +7,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { ChartColumn, Pulse, ShieldExclamation, Thunderbolt } from '@gravity-ui/icons'
 import { Chip, Label, ListBox, Select, Table, ToggleButton, ToggleButtonGroup, type SortDescriptor } from '@heroui/react'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useReducedMotion } from 'motion/react'
 import { Bar, BarChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { fmtMs, fmtRate, fmtTok } from '../../lib/format'
@@ -30,13 +31,16 @@ const pct = (v: number | null) => (v == null ? '—' : v.toFixed(1) + '%')
 const echo = (iso: string) => iso.replace('T', ' ').slice(0, 16)
 
 export function UsagePage() {
+  const { key = USAGE_KEY_ALL } = useSearch({ from: '/usage' })
+  const navigate = useNavigate({ from: '/usage' })
+  const setKey = (next: string) => void navigate({ search: next ? { key: next } : {}, replace: true })
   const [range, setRange] = useState(() => initialRange('72'))
-  const [key, setKey] = useState(USAGE_KEY_ALL)
   const [target, setTarget] = useState('')
   const providers = useProviders()
   const query = useUsage(range, key, target)
   const d = query.data
   const showTarget = !!target || hasProviderData(providers.data) || (d?.by_realm?.length ?? 0) > 1 || !!d?.by_realm?.some((r) => r.key.includes(':') && !r.key.startsWith('workbuddy:'))
+  const showKeySources = hasProviderData(providers.data) || !!d?.by_key?.some((r) => r.key === 'liveness' || r.key === USAGE_KEY_ADMIN)
   const providerUsage = useMemo(
     () => (providers.data?.usage ?? []).filter((u) => matchesUsageFilter(u, target, key)),
     [providers.data, target, key],
@@ -57,7 +61,7 @@ export function UsagePage() {
         actions={
           <>
             {showTarget && <TargetSelect compact label="按上游筛选" value={target || 'all'} onChange={(v) => setTarget(v === 'all' ? '' : v)} targets={[{ id: 'all', name: '全部上游' }, ...TARGETS]} />}
-            <KeyFilter value={key} onChange={setKey} showSources={hasProviderData(providers.data) || !!d?.by_key?.some((r) => r.key === 'liveness')} />
+            <KeyFilter value={key} onChange={setKey} showSources={showKeySources} />
             <TimeRangePicker value={range} onChange={setRange} />
             <BusyButton size="sm" variant="secondary" busy={query.isFetching} onPress={() => void query.refetch()}>刷新</BusyButton>
           </>
@@ -90,8 +94,9 @@ export function UsagePage() {
 function KeyFilter({ value, onChange, showSources }: { value: string; onChange: (v: string) => void; showSources: boolean }) {
   const keys = useKeys()
   const list = keys.data?.keys || []
-  // 纯 WorkBuddy 没有客户端密钥或测活用量时，沿用原来的精简工具栏。
-  if (!list.length && !showSources && value === USAGE_KEY_ALL) return null
+  const adminSet = !!keys.data?.admin_key_set
+  // 没设管理员密钥、也没有客户端密钥或测活用量时，沿用原来的精简工具栏。
+  if (!adminSet && !list.length && !showSources && value === USAGE_KEY_ALL) return null
   const options = [
     { id: USAGE_KEY_ALL, label: '全部密钥' },
     { id: USAGE_KEY_ADMIN, label: '管理员' },
@@ -99,6 +104,9 @@ function KeyFilter({ value, onChange, showSources }: { value: string; onChange: 
     ...list.map((k) => ({ id: k.id, label: k.name })),
     { id: USAGE_KEY_NONE, label: '未区分' },
   ]
+  if (value && !options.some((o) => o.id === value)) {
+    options.push({ id: value, label: '已删除的密钥' })
+  }
   return (
     <Select aria-label="按密钥筛选" value={value} onChange={(k) => onChange(String(k ?? USAGE_KEY_ALL))} className="w-36">
       <Label className="sr-only">按密钥筛选</Label>

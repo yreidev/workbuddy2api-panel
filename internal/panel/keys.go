@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/apikeys"
+	"github.com/yreidev/workbuddy2api-panel/internal/usage"
 )
 
 // adminUsageKey / livenessUsageKey 用量统计里管理员密钥、测活的密钥维度，和 server 包一致。
@@ -22,6 +23,19 @@ const (
 	adminUsageKey    = "admin"
 	livenessUsageKey = "liveness"
 )
+
+// cst 与客户端密钥日切一致，统一按北京时间 00:00 统计管理员密钥「今天」的用量。
+var cst = time.FixedZone("CST", 8*60*60)
+
+type adminKeyUsage struct {
+	Today usage.Agg `json:"today"`
+	Total usage.Agg `json:"total"`
+}
+
+func cstMidnight(now time.Time) time.Time {
+	t := now.In(cst)
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, cst)
+}
 
 // keyView 列表里的一个密钥，另带算好的过期状态（按网关的时钟算，不看浏览器）。
 type keyView struct {
@@ -45,11 +59,21 @@ func (p *Panel) keysList(w http.ResponseWriter, r *http.Request) {
 	for _, k := range keys {
 		out = append(out, viewKey(k, now))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	adminSet := p.apiKey() != ""
+	resp := map[string]any{
 		"keys":          out,
-		"admin_key_set": p.apiKey() != "",
-		"required":      len(keys) > 0 || p.apiKey() != "",
-	})
+		"admin_key_set": adminSet,
+		"required":      len(keys) > 0 || adminSet,
+	}
+	var adminUsage adminKeyUsage
+	if p.cfg.Usage != nil {
+		adminUsage.Today = p.cfg.Usage.SnapshotWindow(usage.Window{From: cstMidnight(now), KeySet: true, Key: adminUsageKey}, nil, nil).Totals
+		adminUsage.Total = p.cfg.Usage.SnapshotWindow(usage.Window{Hours: 0, KeySet: true, Key: adminUsageKey}, nil, nil).Totals
+	}
+	if adminSet || adminUsage.Total.Requests > 0 {
+		resp["admin_usage"] = adminUsage
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // keyCreate POST /panel/api/keys：新建，返回带原文的密钥。

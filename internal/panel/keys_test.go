@@ -248,3 +248,77 @@ func TestRequestLogsFilterAPIKey(t *testing.T) {
 		t.Fatalf("code=%d body=%s", out.Code, out.Body)
 	}
 }
+
+// TestAdminKeyUsage GET /panel/api/keys 返回管理员密钥今日与累计用量，隔离多平台单位且不泄露 api_key 原文。
+func TestAdminKeyUsage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "api_keys.json")
+	store, err := apikeys.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKey, err := store.Create(apikeys.Input{Name: "客户端A", Enabled: true}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	yesterday := cstMidnight(now).Add(-2 * time.Hour)
+	rec := usage.New("")
+	rec.Add(yesterday, "cn", "u1", "glm-5.2", usage.Delta{TotalTokens: 120, HasTotal: true, Credit: 2.5, HasCredit: true, Key: "admin"}, true)
+	rec.Add(now, "cn", "u1", "glm-5.2", usage.Delta{TotalTokens: 80, HasTotal: true, Credit: 1.5, HasCredit: true, Key: "admin"}, true)
+	rec.Add(now, "qoder:cn", "q1", "qwen3-coder", usage.Delta{TotalTokens: 50, HasTotal: true, Credit: 0.4, HasCredit: true, Key: "admin"}, false)
+	rec.Add(now, "cn", "u1", "glm-5.2", usage.Delta{TotalTokens: 999, HasTotal: true, Credit: 9, HasCredit: true, Key: clientKey.ID}, true)
+
+	p := New(Config{Version: "test", APIKey: "sk-super-secret-admin", Usage: rec, Keys: store, Pool: pool.New("")})
+	req := httptest.NewRequest("GET", "/panel/api/keys", nil)
+	req.Header.Set("Authorization", "Bearer sk-super-secret-admin")
+	out := httptest.NewRecorder()
+	p.ServeHTTP(out, req)
+	if out.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", out.Code, out.Body)
+	}
+	if strings.Contains(out.Body.String(), "sk-super-secret-admin") {
+		t.Fatalf("响应不应泄露管理员密钥原文: %s", out.Body)
+	}
+	var got struct {
+		AdminKeySet bool           `json:"admin_key_set"`
+		AdminUsage  *adminKeyUsage `json:"admin_usage"`
+	}
+	if err := json.Unmarshal(out.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v body=%s", err, out.Body)
+	}
+	if !got.AdminKeySet || got.AdminUsage == nil {
+		t.Fatalf("缺少 admin_usage: %+v", got)
+	}
+	if got.AdminUsage.Today.Requests != 2 || got.AdminUsage.Today.Errors != 1 || got.AdminUsage.Today.TotalTokens != 130 {
+		t.Fatalf("today = %+v", got.AdminUsage.Today)
+	}
+	if got.AdminUsage.Total.Requests != 3 || got.AdminUsage.Total.Errors != 1 || got.AdminUsage.Total.TotalTokens != 250 {
+		t.Fatalf("total = %+v", got.AdminUsage.Total)
+	}
+	// 跨平台积分不得直接相加，应按单位保留在 credit_by_unit 中。
+	if got.AdminUsage.Total.Credits != 0 || len(got.AdminUsage.Total.CreditByUnit) != 2 {
+		t.Fatalf("多平台积分隔离错误: credits=%v by_unit=%+v", got.AdminUsage.Total.Credits, got.AdminUsage.Total.CreditByUnit)
+	}
+
+	// 未设管理员密钥且无历史用量时省略 admin_usage；有历史用量时仍保留。
+	pEmpty := New(Config{Version: "test", APIKey: "", Usage: usage.New(""), Keys: store, Pool: pool.New("")})
+	outEmpty := httptest.NewRecorder()
+	pEmpty.ServeHTTP(outEmpty, httptest.NewRequest("GET", "/panel/api/keys", nil))
+	var gotEmpty struct {
+		AdminUsage *adminKeyUsage `json:"admin_usage"`
+	}
+	if err := json.Unmarshal(outEmpty.Body.Bytes(), &gotEmpty); err != nil || gotEmpty.AdminUsage != nil {
+		t.Fatalf("无管理员密钥且无历史数据时不应返回 admin_usage: %s", outEmpty.Body)
+	}
+
+	pHist := New(Config{Version: "test", APIKey: "", Usage: rec, Keys: store, Pool: pool.New("")})
+	outHist := httptest.NewRecorder()
+	pHist.ServeHTTP(outHist, httptest.NewRequest("GET", "/panel/api/keys", nil))
+	var gotHist struct {
+		AdminKeySet bool           `json:"admin_key_set"`
+		AdminUsage  *adminKeyUsage `json:"admin_usage"`
+	}
+	if err := json.Unmarshal(outHist.Body.Bytes(), &gotHist); err != nil || gotHist.AdminKeySet || gotHist.AdminUsage == nil || gotHist.AdminUsage.Total.Requests != 3 {
+		t.Fatalf("历史管理员用量未保留: %s", outHist.Body)
+	}
+}

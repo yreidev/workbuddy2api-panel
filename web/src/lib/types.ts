@@ -800,11 +800,18 @@ export interface ApiKey {
   expired: boolean
 }
 
+export interface AdminKeyUsage {
+  today: UsageAgg
+  total: UsageAgg
+}
+
 export interface KeysResp {
   keys: ApiKey[] | null
   admin_key_set: boolean
   /** /v1/* 是否必须带密钥（设了管理员密钥或建过客户端密钥） */
   required: boolean
+  /** 管理员密钥（config.json 的 api_key）在时序账本中的今天与累计用量 */
+  admin_usage?: AdminKeyUsage
 }
 
 /** 新建、修改密钥时提交的字段（修改也要整份提交） */

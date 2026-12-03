@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  addModelPattern, allowedModels, bareModelIds, emptyKeyForm, keyFormFrom, keyInput, keyStatus, limitRows, maskSecret, modelPatternCandidates, validateKeyForm,
+  addModelPattern, adminCreditParts, allowedModels, bareModelIds, emptyKeyForm, keyFormFrom, keyInput, keyStatus, limitRows, maskSecret, modelPatternCandidates, validateKeyForm,
 } from './keys'
 import type { ApiKey } from './types'
 
@@ -128,4 +128,20 @@ describe('上游权限', () => {
   it('编辑旧密钥不会扩大到新平台', () => { expect(keyInput(keyFormFrom(key())).allowed_targets).toEqual(['workbuddy:cn', 'workbuddy:global']) })
   it('保留平台范围与默认上游并校验交集', () => { const f = keyFormFrom(key({ allowed_targets: ['qoder:global'], default_target: 'qoder:global' })); expect(keyInput(f).default_target).toBe('qoder:global'); f.allowedTargets = ['traecode:cn']; expect(validateKeyForm(f)).toMatch(/默认上游/) })
   it('允许完整新平台模型白名单', () => { expect(addModelPattern([], 'qoder:global:claude-*')).toEqual(['qoder:global:claude-*']) })
+})
+
+describe('adminCreditParts', () => {
+  const baseAgg = { requests: 2, errors: 0, prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, avg_latency_ms: 0, avg_tokens_per_second: 0 }
+  it('纯 WorkBuddy 单单位与多平台分单位格式化', () => {
+    expect(adminCreditParts(undefined)).toEqual(['0 积分'])
+    expect(adminCreditParts({ ...baseAgg, credit_by_unit: [{ unit: 'workbuddy:credits', key: 'workbuddy:credits', requests: 2, credits: 3.5, credit_samples: 2, credit_tokens: 30, credits_per_1m_tokens: 0 }] })).toEqual(['3.5 积分'])
+    expect(adminCreditParts({
+      ...baseAgg,
+      credits: 0,
+      credit_by_unit: [
+        { unit: 'workbuddy:credits', key: 'workbuddy:credits', requests: 1, credits: 2, credit_samples: 1, credit_tokens: 10, credits_per_1m_tokens: 0 },
+        { unit: 'qoder:cn:credits', key: 'qoder:cn:credits', requests: 1, credits: 0.25, credit_samples: 1, credit_tokens: 20, credits_per_1m_tokens: 0 },
+      ],
+    })).toEqual(['2 WorkBuddy credit', '0.25 Qoder 国内 credits'])
+  })
 })

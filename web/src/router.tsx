@@ -32,6 +32,7 @@ const providersRoute = createRoute({ getParentRoute: () => rootRoute, path: '/pr
 const proxiesRoute = createRoute({ getParentRoute: () => rootRoute, path: '/proxies', component: ProxiesPage, staticData: { title: '代理' } })
 const usageRoute = createRoute({
   getParentRoute: () => rootRoute, path: '/usage', staticData: { title: '用量' },
+  validateSearch: (s: Record<string, unknown>): { key?: string } => (typeof s.key === 'string' && s.key ? { key: s.key } : {}),
   component: lazyRouteComponent(() => import('./pages/usage/UsagePage'), 'UsagePage'),
 })
 const packagesRoute = createRoute({

@@ -9,15 +9,15 @@ import { useState } from 'react'
 import { ArrowsRotateRight, Copy, Ellipsis, Eye, EyeSlash, Pencil, Plus, TrashBin } from '@gravity-ui/icons'
 import { Alert, Button, Chip, Dropdown, Label, Meter, Surface, toast, Typography } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { post } from '../../lib/api'
 import { copyText } from '../../lib/clipboard'
 import { ago, fmtCredit, fmtLocalDateTime, fmtTok, timeMs, until } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
-import { KEY_STATUS, fmtLimit, keyFormFrom, keyInput, keyStatus, limitRows, maskSecret } from '../../lib/keys'
+import { KEY_STATUS, USAGE_KEY_ADMIN, adminCreditParts, fmtLimit, keyFormFrom, keyInput, keyStatus, limitRows, maskSecret } from '../../lib/keys'
 import { qk, useGroups, useHasProviderData, useKeys } from '../../lib/queries'
 import { WORKBUDDY_TARGETS, targetName } from '../../lib/targets'
-import type { ApiKey, KeyLimits, KeysResp, KeyUsage } from '../../lib/types'
+import type { AdminKeyUsage, ApiKey, KeyLimits, KeysResp, KeyUsage, UsageAgg } from '../../lib/types'
 import { Empty, Loaded } from '../../components/Feedback'
 import { InfoTip, Panel } from '../../components/Panel'
 import { useConfirm } from '../../components/useConfirm'
@@ -25,45 +25,65 @@ import { KeyEditor, KeyUsageGuide } from './KeyEditor'
 
 export function KeysPage() {
   const query = useKeys(10_000)
+  const navigate = useNavigate()
   const [editing, setEditing] = useState<ApiKey | 'new' | null>(null)
   const [shown, setShown] = useState<ApiKey | null>(null)
-  const count = query.data?.keys?.length ?? 0
   return (
     <>
-      <Panel
-        title={
-          <span className="flex items-center gap-1">
-            客户端密钥
-            <InfoTip label="密钥说明">
-              {'客户端密钥只能调 /v1/*（OpenAI、Claude Code、Codex 三个入口和模型列表），登不了面板。\n' +
-                '建了客户端密钥以后，/v1/* 必须带有效密钥，管理员密钥为空也一样。\n' +
-                '用量上限按北京时间每天 00:00 重置。请求次数只算成功的请求（没号可用、上游报错的不算）；token 和积分在上游回复后计，并发请求可能略超上限。\n' +
-                '模型白名单按经模型路由改写后、实际发给上游的模型名匹配，只认 * 通配。\n' +
-                '限定了账号分组的密钥只用组里的号，组里的号都接不了时回 503，不借别的号。'}
-            </InfoTip>
-          </span>
-        }
-        desc={count ? `${count} 个密钥 · 用量 10 秒刷新一次` : undefined}
-        actions={<Button size="sm" onPress={() => setEditing('new')}><Plus />新建密钥</Button>}
-        contentClassName="flex flex-col gap-3"
-      >
-        <Loaded query={query} rows={3}>
-          {(d) => (
+      <Loaded query={query} rows={4}>
+        {(d) => {
+          const count = d.keys?.length ?? 0
+          const showAdmin = !!d.admin_key_set || (d.admin_usage?.total.requests ?? 0) > 0
+          return (
             <>
-              <AuthNotice d={d} />
-              {(d.keys || []).length === 0 ? (
-                <Empty title="还没有客户端密钥" action={<Button size="sm" onPress={() => setEditing('new')}><Plus />新建密钥</Button>}>
-                  给别人用时建一个密钥：可以限到期时间、每天和总量的用量、能用哪些模型，用量单独统计。
-                </Empty>
-              ) : (
-                <ul className="flex flex-col gap-3">
-                  {(d.keys || []).map((k) => <KeyRow key={k.id} k={k} onEdit={() => setEditing(k)} onShowGuide={() => setShown(k)} />)}
-                </ul>
+              {showAdmin && (
+                <AdminKeyPanel
+                  adminKeySet={d.admin_key_set}
+                  usage={d.admin_usage}
+                  onOpenUsage={() => void navigate({ to: '/usage', search: { key: USAGE_KEY_ADMIN } })}
+                  onOpenConfig={() => void navigate({ to: '/config' })}
+                />
               )}
+              <Panel
+                title={
+                  <span className="flex items-center gap-1">
+                    客户端密钥
+                    <InfoTip label="密钥说明">
+                      {'客户端密钥只能调 /v1/*（OpenAI、Claude Code、Codex 三个入口和模型列表），登不了面板。\n' +
+                        '建了客户端密钥以后，/v1/* 必须带有效密钥，管理员密钥为空也一样。\n' +
+                        '用量上限按北京时间每天 00:00 重置。请求次数只算成功的请求（没号可用、上游报错的不算）；token 和积分在上游回复后计，并发请求可能略超上限。\n' +
+                        '模型白名单按经模型路由改写后、实际发给上游的模型名匹配，只认 * 通配。\n' +
+                        '限定了账号分组的密钥只用组里的号，组里的号都接不了时回 503，不借别的号。'}
+                    </InfoTip>
+                  </span>
+                }
+                desc={count ? `${count} 个密钥 · 用量 10 秒刷新一次` : undefined}
+                actions={<Button size="sm" onPress={() => setEditing('new')}><Plus />新建密钥</Button>}
+                contentClassName="flex flex-col gap-3"
+              >
+                <AuthNotice d={d} />
+                {(d.keys || []).length === 0 ? (
+                  <Empty title="还没有客户端密钥" action={<Button size="sm" onPress={() => setEditing('new')}><Plus />新建密钥</Button>}>
+                    给别人用时建一个密钥：可以限到期时间、每天和总量的用量、能用哪些模型，用量单独统计。
+                  </Empty>
+                ) : (
+                  <ul className="flex flex-col gap-3">
+                    {(d.keys || []).map((k) => (
+                      <KeyRow
+                        key={k.id}
+                        k={k}
+                        onEdit={() => setEditing(k)}
+                        onShowGuide={() => setShown(k)}
+                        onOpenUsage={() => void navigate({ to: '/usage', search: { key: k.id } })}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </Panel>
             </>
-          )}
-        </Loaded>
-      </Panel>
+          )
+        }}
+      </Loaded>
       <KeyEditor
         target={editing}
         onClose={() => setEditing(null)}
@@ -74,6 +94,56 @@ export function KeysPage() {
       />
       <KeyUsageGuide k={shown} onClose={() => setShown(null)} />
     </>
+  )
+}
+
+function AdminUsageBlock({ title, agg }: { title: string; agg?: UsageAgg }) {
+  const reqs = agg?.requests ?? 0
+  const errs = agg?.errors ?? 0
+  const okReqs = Math.max(0, reqs - errs)
+  const tokens = agg?.total_tokens ?? 0
+  const unknownTok = agg?.unknown_tokens ?? 0
+  const credits = adminCreditParts(agg)
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-xs text-muted">{title} · 不限</span>
+      <span className="tabular-nums">
+        {fmtTok(okReqs)} 次{errs > 0 ? <span className="text-xs text-warning">（另失败 {fmtTok(errs)} 次）</span> : null} · {fmtTok(tokens)} token · {credits.join(' / ')}
+      </span>
+      {unknownTok > 0 && <span className="text-xs text-muted">其中 {fmtTok(unknownTok)} 次尝试未返回完整 token</span>}
+    </div>
+  )
+}
+
+function AdminKeyPanel({ adminKeySet, usage, onOpenUsage, onOpenConfig }: {
+  adminKeySet: boolean
+  usage?: AdminKeyUsage
+  onOpenUsage: () => void
+  onOpenConfig: () => void
+}) {
+  return (
+    <Panel
+      title={
+        <span className="flex items-center gap-2">
+          管理员密钥
+          <Chip size="sm" variant="soft" color={adminKeySet ? 'success' : 'default'}>
+            {adminKeySet ? '启用中' : '未设置 · 历史记录'}
+          </Chip>
+        </span>
+      }
+      desc="即配置页的 api_key，用于登录管理面板或直接调用全部接口；不受限额、白名单与分组约束。用量聚合自时序账本（受用量保留天数与清空操作影响）。"
+      actions={
+        <>
+          <Button size="sm" variant="ghost" onPress={onOpenUsage}>用量明细</Button>
+          <Button size="sm" variant="secondary" onPress={onOpenConfig}>配置页修改</Button>
+        </>
+      }
+    >
+      <Surface variant="secondary" className="grid grid-cols-1 gap-3 rounded-2xl p-3 text-sm sm:grid-cols-2">
+        <AdminUsageBlock title="今天" agg={usage?.today} />
+        <AdminUsageBlock title="累计" agg={usage?.total} />
+      </Surface>
+    </Panel>
   )
 }
 
@@ -97,7 +167,7 @@ function AuthNotice({ d }: { d: KeysResp }) {
   )
 }
 
-function KeyRow({ k, onEdit, onShowGuide }: { k: ApiKey; onEdit: () => void; onShowGuide: () => void }) {
+function KeyRow({ k, onEdit, onShowGuide, onOpenUsage }: { k: ApiKey; onEdit: () => void; onShowGuide: () => void; onOpenUsage: () => void }) {
   const qc = useQueryClient()
   const [confirmEl, ask] = useConfirm()
   const [reveal, setReveal] = useState(false)
@@ -147,6 +217,7 @@ function KeyRow({ k, onEdit, onShowGuide }: { k: ApiKey; onEdit: () => void; onS
           {k.note && <p className="text-sm whitespace-pre-line text-muted">{k.note}</p>}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          <Button size="sm" variant="ghost" onPress={onOpenUsage}>用量明细</Button>
           <Button size="sm" variant="ghost" onPress={onShowGuide}>接入方法</Button>
           <Button size="sm" variant="ghost" onPress={onEdit}><Pencil />编辑</Button>
           <Dropdown>
