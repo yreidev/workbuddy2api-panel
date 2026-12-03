@@ -22,7 +22,7 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/providers/cosy"
 )
 
-// Qoder 的签名参考 cli2api 5224c100、Magpie 175dfd25；请求身份已核对官方 CLI 1.1.89 样本并经 1.1.96 实包复核。
+// Qoder 的签名参考 cli2api 5224c100、Magpie 175dfd25；请求身份已核对官方 CLI 1.1.89 样本并经 1.1.104 实包复核。
 type Qoder struct {
 	HTTP        *http.Client
 	Base        string
@@ -43,22 +43,31 @@ func qoderAPIHeaders(token string) http.Header {
 	return h
 }
 
-func (q *Qoder) base(target string) string {
+func (q *Qoder) baseNode(target string) qoderNode {
 	if q.Base != "" {
-		return q.Base
+		return qoderNode{origin: q.Base}
 	}
 	if target == "qoder:cn" {
-		return "https://gateway.qoder.com.cn"
+		return qoderNode{origin: "https://gateway.qoder.com.cn"}
 	}
-	return "https://api2.qoder.sh"
+	return qoderNode{origin: "https://api.qoder.sh", region: "2"}
 }
-func (q *Qoder) openAPI(target string) string {
+
+func (q *Qoder) base(target string) string {
+	return q.baseNode(target).origin
+}
+
+func (q *Qoder) openAPINode(target string) qoderNode {
 	if q.OpenAPIBase != "" {
-		return q.OpenAPIBase
+		return qoderNode{origin: q.OpenAPIBase}
 	}
 	_, base, _ := qoderSite(target)
-	return base
+	if target == "qoder:global" {
+		return qoderNode{origin: base, region: "2"}
+	}
+	return qoderNode{origin: base}
 }
+
 func (q *Qoder) Refresh(ctx context.Context, target string, c Credential) (Credential, error) {
 	if c.PAT == "" && c.RefreshToken == "" {
 		return c, errors.New("Qoder 缺少 PAT 或刷新令牌，请重新授权")
@@ -70,10 +79,11 @@ func (q *Qoder) Refresh(ctx context.Context, target string, c Credential) (Crede
 	if c.TokenKind == "job" || c.TokenKind == "device" {
 		return q.refreshOAuth(ctx, target, c)
 	}
+	infer := q.inferNode(ctx, target)
 	inner := map[string]any{"personalToken": c.PAT, "securityOauthToken": c.AccessToken, "refreshToken": c.RefreshToken, "needRefresh": c.RefreshToken != "", "authInfo": map[string]any{}}
 	raw, _ := json.Marshal(inner)
 	outer, _ := json.Marshal(map[string]any{"payload": string(raw), "encodeVersion": "1"})
-	resp, err := request(ctx, q.HTTP, "POST", q.inferBase(ctx, target)+"/algo/api/v3/user/jobToken?Encode=1", []byte(cosy.Encode(outer)), cosy.CredentialHeaders(c.MachineID, c.MachineToken, c.MachineType, c.MachineOS))
+	resp, err := request(ctx, q.HTTP, "POST", infer.origin+"/algo/api/v3/user/jobToken?Encode=1", []byte(cosy.Encode(outer)), setQoderRegion(cosy.CredentialHeaders(c.MachineID, c.MachineToken, c.MachineType, c.MachineOS), infer.region))
 	if err != nil {
 		return c, err
 	}
@@ -106,7 +116,7 @@ func (q *Qoder) Refresh(ctx context.Context, target string, c Credential) (Crede
 		return c, errors.New("Qoder 认证响应缺少有效 expireTime")
 	}
 	if c.UID == "" {
-		fresh, err := q.tokenUser(ctx, q.resolvedOpenAPI(ctx, target), c.AccessToken, c)
+		fresh, err := q.tokenUser(ctx, q.resolvedOpenAPINode(ctx, target), c.AccessToken, c)
 		return fresh, routeErrorAfterDispatch(err)
 	}
 	return c, nil
@@ -116,10 +126,11 @@ func (q *Qoder) user(ctx context.Context, target string, c Credential) (Credenti
 	if err != nil {
 		return c, err
 	}
+	infer := q.inferNode(ctx, target)
 	inner := map[string]any{"userId": c.UID, "personalToken": "", "securityOauthToken": "", "refreshToken": "", "needRefresh": false, "authInfo": map[string]any{}}
 	raw, _ := json.Marshal(inner)
 	outer, _ := json.Marshal(map[string]any{"payload": string(raw), "encodeVersion": "1"})
-	response, err := request(ctx, q.HTTP, "POST", q.inferBase(ctx, target)+"/algo/api/v3/user/status?Encode=1", []byte(cosy.Encode(outer)), cosy.CredentialHeaders(c.MachineID, c.MachineToken, c.MachineType, c.MachineOS))
+	response, err := request(ctx, q.HTTP, "POST", infer.origin+"/algo/api/v3/user/status?Encode=1", []byte(cosy.Encode(outer)), setQoderRegion(cosy.CredentialHeaders(c.MachineID, c.MachineToken, c.MachineType, c.MachineOS), infer.region))
 	if err != nil {
 		return c, err
 	}
@@ -216,10 +227,10 @@ func (q *Qoder) signedHeaders(ctx context.Context, target string, c Credential, 
 	if err != nil {
 		return nil, err
 	}
-	return q.signedAt(ctx, q.inferBase(ctx, target), c, method, path, payload, extra)
+	return q.signedAt(ctx, q.inferNode(ctx, target), c, method, path, payload, extra)
 }
 
-func (q *Qoder) signedAt(ctx context.Context, base string, c Credential, method, path string, payload any, extra http.Header) (*http.Response, error) {
+func (q *Qoder) signedAt(ctx context.Context, node qoderNode, c Credential, method, path string, payload any, extra http.Header) (*http.Response, error) {
 	raw := []byte{}
 	if payload != nil {
 		var err error
@@ -254,10 +265,11 @@ func (q *Qoder) signedAt(ctx context.Context, base string, c Credential, method,
 		rand.Read(trace[:])
 		headers.Set("Traceparent", fmt.Sprintf("00-%x-%x-01", trace[:16], trace[16:]))
 	}
+	setQoderRegion(headers, node.region)
 	for key, values := range extra {
 		headers[key] = values
 	}
-	return request(ctx, q.HTTP, method, base+path, []byte(encoded), headers)
+	return request(ctx, q.HTTP, method, node.origin+path, []byte(encoded), headers)
 }
 
 var errQoderCatalogUnavailable = errors.New("Qoder 没有可用模型")
@@ -270,7 +282,7 @@ func (q *Qoder) Models(ctx context.Context, target string, c Credential) ([]Mode
 	if err != nil {
 		return nil, err
 	}
-	nodes := []string{q.inferBase(ctx, target)}
+	nodes := []qoderNode{q.inferNode(ctx, target)}
 	routes, _ := ctx.Value(qoderEndpointsKey{}).(qoderEndpoints)
 	for _, node := range routes.inferenceNodes {
 		if len(nodes) == 3 {
@@ -291,7 +303,7 @@ func (q *Qoder) Models(ctx context.Context, target string, c Credential) ([]Mode
 		}
 		q.rejectInferenceEndpoint(routes, node)
 		if i+1 < len(nodes) {
-			log.Printf("[providers] Qoder 目录节点失败，尝试备用节点 endpoint=%s: %v", node, err)
+			log.Printf("[providers] Qoder 目录节点失败，尝试备用节点 endpoint=%s region=%s: %v", node.origin, node.region, err)
 		}
 	}
 	if err != nil {
@@ -403,7 +415,7 @@ func (q *Qoder) Chat(ctx context.Context, target string, c Credential, model Mod
 	if err != nil {
 		return err
 	}
-	if routes, ok := ctx.Value(qoderEndpointsKey{}).(qoderEndpoints); ok && strings.EqualFold(model.ID, "fast") && text(cfg["source"]) == "system" && routes.fast != "" {
+	if routes, ok := ctx.Value(qoderEndpointsKey{}).(qoderEndpoints); ok && strings.EqualFold(model.ID, "fast") && text(cfg["source"]) == "system" && routes.fast.origin != "" {
 		routes.inference = routes.fast
 		ctx = context.WithValue(ctx, qoderEndpointsKey{}, routes)
 	}

@@ -556,3 +556,63 @@ func TestTraeSharedLocalCallbackRoutesConsecutiveLoginsAndCleansUp(t *testing.T)
 		t.Fatal("过期授权未清零敏感字段")
 	}
 }
+
+func TestQoderDefaultOpenAPINodesAndRegionHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		target     string
+		wantHost   string
+		wantRegion string
+		pollBody   string
+	}{
+		{
+			target:     "qoder:cn",
+			wantHost:   "gateway.qoder.com.cn",
+			wantRegion: "",
+			pollBody:   `{"token":"cn-device-token","refresh_token":"cn-refresh","expires_in":3600}`,
+		},
+		{
+			target:     "qoder:global",
+			wantHost:   "api.qoder.sh",
+			wantRegion: "2",
+			pollBody:   `{"token":"global-device-token"}`,
+		},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			client := qoderEndpointClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/jarv/api/v1/endpoints/public/encoded" {
+					fmt.Fprint(w, `{"inferNodes":[{"url":"https://api.qoder.sh","region":"2","type":"public"}],"openapiNodes":[{"url":"https://api.qoder.sh","region":"2","type":"public"}]}`)
+					return
+				}
+				if r.Host != tc.wantHost || r.Header.Get("X-Qoder-Region") != tc.wantRegion {
+					t.Errorf("默认端点或区域头不符：path=%s host=%s wantHost=%s region=%q wantRegion=%q", r.URL.Path, r.Host, tc.wantHost, r.Header.Get("X-Qoder-Region"), tc.wantRegion)
+				}
+				switch r.URL.Path {
+				case "/api/v1/deviceToken/poll":
+					fmt.Fprint(w, tc.pollBody)
+				case "/api/v1/me/jobToken":
+					fmt.Fprint(w, `{"token":"global-job-token","refresh_token":"global-refresh","expires_in":3600000}`)
+				case "/api/v1/userinfo":
+					fmt.Fprint(w, `{"id":"fixture-user","name":"测试账号"}`)
+				case "/algo/api/v3/user/status":
+					fmt.Fprint(w, `{"code":200,"body":{"userType":"personal"}}`)
+				default:
+					t.Errorf("未知请求：%s %s", r.Host, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			manager, err := Open("", client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = manager.Close() })
+			login, err := manager.StartLogin(tc.target, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := manager.CompleteLogin(t.Context(), login.State, "")
+			if err != nil || view.Pending || view.AccountID == "" {
+				t.Fatalf("默认域名登录失败：%+v %v", view, err)
+			}
+		})
+	}
+}

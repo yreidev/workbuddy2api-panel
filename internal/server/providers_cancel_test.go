@@ -70,8 +70,8 @@ func TestProviderCancellationAccounting(t *testing.T) {
 					client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 						var body io.ReadCloser
 						switch r.URL.Path {
-						case "/algo/api/v3/service/region/endpoints":
-							body = io.NopCloser(strings.NewReader(`{"inferNodes":["https://api2.qoder.sh"]}`))
+						case "/jarv/api/v1/endpoints/public/encoded":
+							body = io.NopCloser(strings.NewReader(`{"inferNodes":[{"url":"https://api.qoder.sh","region":"2","type":"public"}]}`))
 						case "/algo/api/v2/model/list":
 							body = io.NopCloser(strings.NewReader(`{"code":200,"body":[{"key":"model","enable":true}]}`))
 						case "/algo/api/v2/service/pro/sse/agent_chat_generation":

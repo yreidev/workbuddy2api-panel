@@ -20,7 +20,7 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/upstream"
 )
 
-// 默认预算和恢复次数来自官方 CLI 1.1.89（1.1.96 复核一致）；客户端取消或更短的请求期限优先。
+// 默认预算和恢复次数来自官方 CLI 1.1.89（1.1.104 复核一致）；客户端取消或更短的请求期限优先。
 const qoderQueueMaxWait = time.Hour
 const qoderQueueMaxRecoveries = 10
 

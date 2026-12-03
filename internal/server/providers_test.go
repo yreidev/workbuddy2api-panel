@@ -34,8 +34,8 @@ import (
 type providerTransport struct{ base *url.URL }
 
 func (p providerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.Host == "center.qoder.sh" && r.URL.Path == "/algo/api/v3/service/region/endpoints" {
-		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"inferNodes":["https://api2.qoder.sh"]}`))}, nil
+	if r.URL.Host == "center.qoder.sh" && r.URL.Path == "/jarv/api/v1/endpoints/public/encoded" {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"inferNodes":[{"url":"https://api.qoder.sh","region":"2","type":"public"}]}`))}, nil
 	}
 	cloned := r.Clone(r.Context())
 	u := *r.URL

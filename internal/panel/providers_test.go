@@ -42,7 +42,7 @@ func TestProviderQuotaPanel(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager, err := providers.Open("", &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host != "openapi.qoder.com.cn" {
+		if r.URL.Host != "gateway.qoder.com.cn" || r.Header.Get("X-Qoder-Region") != "" {
 			t.Error("额度 host 错误", r.URL.Host)
 		}
 		r = r.Clone(r.Context())

@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const CosyVersion = "1.1.96"
+const CosyVersion = "1.1.104"
 const UserAgent = "Bun/1.4.4"
 const customAlphabet = "_doRTgHZBKcGVjlvpC,@aFSx#DPuNJme&i*MzLOEn)sUrthbf%Y^w.(kIQyXqWA!"
 const stdAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"

@@ -294,7 +294,7 @@ func TestProxyProbeUsesCurrentPlatformTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	q.endpoints = map[[32]byte]*qoderEndpointEntry{endpointCacheKey(m.data.Accounts[1].Credential, "p"): {routes: qoderEndpoints{inference: "https://node.example"}}}
+	q.endpoints = map[[32]byte]*qoderEndpointEntry{endpointCacheKey(m.data.Accounts[1].Credential, "p"): {routes: qoderEndpoints{inference: qoderNode{origin: "https://node.example"}}}}
 	hosts := m.proxyHosts()["p"]
 	slices.Sort(hosts)
 	if !slices.Equal(hosts, []string{"code.example", "node.example", "work.example"}) {

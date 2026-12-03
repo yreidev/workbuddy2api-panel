@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const qoderUMIDPackage = "https://registry.npmjs.org/@qodercn-ai/qoderclicn/-/qoderclicn-1.1.96.tgz"
+const qoderUMIDPackage = "https://registry.npmjs.org/@qodercn-ai/qoderclicn/-/qoderclicn-1.1.104.tgz"
 
 func prepareQoderHelper(ctx context.Context, dir, proxyURL string) (string, error) {
 	if goruntime.GOOS != "linux" {
@@ -72,11 +72,11 @@ func prepareQoderHelper(ctx context.Context, dir, proxyURL string) (string, erro
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("下载官方 Qoder 1.1.96 组件包: %w", err)
+		return "", fmt.Errorf("下载官方 Qoder 1.1.104 组件包: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("下载官方 Qoder 1.1.96 组件包: HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("下载官方 Qoder 1.1.104 组件包: HTTP %d", resp.StatusCode)
 	}
 	binary, err := extractQoderHelper(io.LimitReader(resp.Body, 96<<20), digest)
 	if err != nil {

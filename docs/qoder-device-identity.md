@@ -4,7 +4,7 @@
 
 ## 官方依据与组件取得
 
-依据为官方 `@qodercn-ai/qoderclicn` 1.1.96（与 1.1.89 的 UMID helper ELF 完全一致）的 UMID 服务、hostname 规范化函数及 Linux helper。网关从[固定官方 npm 包](https://registry.npmjs.org/@qodercn-ai/qoderclicn/-/qoderclicn-1.1.96.tgz)中读取 `package/bundle/qoderclicn.js`，只提取与固定 SHA-256 相符的 ELF 常量，不执行 CLI、npm 安装脚本或授权命令。组件没有随本仓库和镜像分发；缓存存在且校验通过时不再下载。
+依据为官方 `@qodercn-ai/qoderclicn` 1.1.104（与 1.1.89／1.1.96 的 UMID helper ELF 完全一致）的 UMID 服务、hostname 规范化函数及 Linux helper。网关从[固定官方 npm 包](https://registry.npmjs.org/@qodercn-ai/qoderclicn/-/qoderclicn-1.1.104.tgz)中读取 `package/bundle/qoderclicn.js`，只提取与固定 SHA-256 相符的 ELF 常量，不执行 CLI、npm 安装脚本或授权命令。组件没有随本仓库和镜像分发；缓存存在且校验通过时不再下载。
 
 | 架构 | helper SHA-256 | 运行验收 |
 |---|---|---|

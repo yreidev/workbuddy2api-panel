@@ -31,9 +31,21 @@ const (
 	qoderEndpointRetention = 5 * time.Minute
 )
 
+type qoderNode struct {
+	origin string
+	region string
+}
+
+func setQoderRegion(h http.Header, region string) http.Header {
+	if region != "" {
+		h.Set("X-Qoder-Region", region)
+	}
+	return h
+}
+
 type qoderEndpoints struct {
-	inference, fast, openapi, center string
-	inferenceNodes                   []string
+	inference, fast, openapi, center qoderNode
+	inferenceNodes                   []qoderNode
 	cacheEntry                       *qoderEndpointEntry
 }
 
@@ -52,25 +64,25 @@ func (q *Qoder) probeBase(target string, c Credential, proxy string) string {
 	if target == "qoder:global" {
 		q.endpointMu.Lock()
 		defer q.endpointMu.Unlock()
-		if entry := q.endpoints[endpointCacheKey(c, proxy)]; entry != nil && entry.routes.inference != "" {
-			return entry.routes.inference
+		if entry := q.endpoints[endpointCacheKey(c, proxy)]; entry != nil && entry.routes.inference.origin != "" {
+			return entry.routes.inference.origin
 		}
 	}
 	return q.base(target)
 }
 
-func (q *Qoder) inferBase(ctx context.Context, target string) string {
+func (q *Qoder) inferNode(ctx context.Context, target string) qoderNode {
 	if routes, ok := ctx.Value(qoderEndpointsKey{}).(qoderEndpoints); ok {
 		return routes.inference
 	}
-	return q.base(target)
+	return q.baseNode(target)
 }
 
-func (q *Qoder) resolvedOpenAPI(ctx context.Context, target string) string {
+func (q *Qoder) resolvedOpenAPINode(ctx context.Context, target string) qoderNode {
 	if routes, ok := ctx.Value(qoderEndpointsKey{}).(qoderEndpoints); ok {
 		return routes.openapi
 	}
-	return q.openAPI(target)
+	return q.openAPINode(target)
 }
 
 // 国际版沿用官方 CLI 的 30 秒新鲜期，为容器冷连接预留两秒；同一操作固定选路。
@@ -110,8 +122,13 @@ func (q *Qoder) withEndpoints(ctx context.Context, target string, c Credential) 
 			}
 		}
 		cached := q.endpoints[key]
-		previous := qoderEndpoints{inference: q.base(target), openapi: q.openAPI(target), center: "https://center.qoder.sh"}
-		if cached != nil {
+		previous := qoderEndpoints{
+			inference: q.baseNode(target),
+			openapi:   q.openAPINode(target),
+			center:    qoderNode{origin: "https://center.qoder.sh", region: "2"},
+		}
+		hasHistory := cached != nil
+		if hasHistory {
 			previous = cached.routes
 		}
 		if q.endpoints == nil {
@@ -123,7 +140,7 @@ func (q *Qoder) withEndpoints(ctx context.Context, target string, c Credential) 
 		q.endpointMu.Unlock()
 
 		pollCtx, cancel := context.WithTimeout(ctx, qoderEndpointTimeout)
-		routes, err := q.discoverEndpoints(pollCtx, c, previous)
+		routes, err := q.discoverEndpoints(pollCtx, c, previous, hasHistory)
 		cancel()
 		routeFailure := upstream.IsRouteError(err)
 		if err != nil {
@@ -156,31 +173,9 @@ func (q *Qoder) withEndpoints(ctx context.Context, target string, c Credential) 
 	}
 }
 
-func (q *Qoder) discoverEndpoints(ctx context.Context, c Credential, previous qoderEndpoints) (qoderEndpoints, error) {
-	const v3 = "/algo/api/v3/service/region/endpoints"
-	anonymous := func() (*http.Response, error) {
-		h := cosy.CredentialHeaders(c.MachineID, c.MachineToken, c.MachineType, c.MachineOS)
-		if c.MachineToken == "" {
-			h.Set("Cosy-MachineToken", c.MachineID)
-		}
-		if c.MachineType == "" {
-			h.Set("Cosy-MachineType", "5")
-		}
-		h.Set("Accept", "application/json")
-		h.Set("Cosy-Business-Product", "cli")
-		h.Set("Cosy-Business-Type", "agent")
-		h.Set("Cosy-Scene", "assistant")
-		h.Set("Cosy-ClientIp", c.MachineID)
-		return request(ctx, q.HTTP, http.MethodGet, previous.center+v3, nil, h)
-	}
-	var resp *http.Response
-	var err error
-	if c.TokenKind == "device" && c.AccessToken != "" && c.UID != "" {
+func (q *Qoder) discoverEndpoints(ctx context.Context, c Credential, previous qoderEndpoints, hasHistory bool) (qoderEndpoints, error) {
+	baseHeaders := func() http.Header {
 		h := http.Header{}
-		h.Set("Authorization", "Bearer "+c.AccessToken)
-		h.Set("Cosy-MachineId", c.MachineID)
-		h.Set("Cosy-MachineToken", c.MachineToken)
-		h.Set("X-Gw-User-Id", c.UID)
 		h.Set("User-Agent", cosy.UserAgent)
 		h.Set("Cosy-ClientType", "5")
 		h.Set("Cosy-Version", cosy.CosyVersion)
@@ -189,19 +184,37 @@ func (q *Qoder) discoverEndpoints(ctx context.Context, c Credential, previous qo
 			h.Set("Cosy-MachineOS", c.MachineOS)
 		}
 		h.Set("Accept-Encoding", "gzip, deflate, br, zstd")
-		if c.MachineToken == "" {
-			h.Set("Cosy-MachineToken", c.MachineID)
+		return setQoderRegion(h, previous.center.region)
+	}
+	public := func() (*http.Response, error) {
+		return request(ctx, q.HTTP, http.MethodGet, previous.center.origin+"/jarv/api/v1/endpoints/public/encoded", nil, baseHeaders())
+	}
+	var resp *http.Response
+	var err error
+	if c.TokenKind == "device" && c.AccessToken != "" && c.UID != "" {
+		h := baseHeaders()
+		h.Set("Authorization", "Bearer "+c.AccessToken)
+		h.Set("X-Gw-User-Id", c.UID)
+		if c.MachineCode != "" {
+			h.Set("Cosy-MachineCode", c.MachineCode)
+		}
+		machineToken := c.MachineToken
+		if machineToken == "" {
+			machineToken = c.MachineID
+		}
+		if machineToken != "" {
+			h.Set("Cosy-MachineToken", machineToken)
 		}
 		if c.MachineType != "" {
 			h.Set("Cosy-MachineType", c.MachineType)
 		}
-		resp, err = request(ctx, q.HTTP, http.MethodGet, previous.center+"/algo/api/v5/service/region/endpoints", nil, h)
+		resp, err = request(ctx, q.HTTP, http.MethodGet, previous.center.origin+"/jarv/api/v1/endpoints/enterprise/encoded", nil, h)
 		var upstreamErr *Error
-		if errors.As(err, &upstreamErr) && (upstreamErr.Status == 401 || upstreamErr.Status == 403) {
-			resp, err = anonymous()
+		if errors.As(err, &upstreamErr) && (upstreamErr.Status == 401 || upstreamErr.Status == 403 || upstreamErr.Status == 404) {
+			resp, err = public()
 		}
 	} else {
-		resp, err = anonymous()
+		resp, err = public()
 	}
 	if err != nil {
 		return previous, fmt.Errorf("查询地区端点: %w", err)
@@ -234,27 +247,32 @@ func (q *Qoder) discoverEndpoints(ctx context.Context, c Credential, previous qo
 	routes := previous
 	for _, field := range []struct {
 		name string
-		dst  *string
+		dst  *qoderNode
 	}{{"inferNodes", &routes.inference}, {"openapiNodes", &routes.openapi}, {"centerNodes", &routes.center}, {"fastMode", &routes.fast}} {
-		nodes, err := qoderEndpointNodes(data[field.name], field.name == "fastMode")
+		nodes, err := qoderEndpointNodes(data[field.name])
 		if err != nil {
 			return previous, fmt.Errorf("地区端点 %s: %w", field.name, err)
 		}
 		if len(nodes) == 0 && field.name == "fastMode" {
-			*field.dst = ""
+			*field.dst = qoderNode{}
 		}
 		if len(nodes) == 0 && field.name == "openapiNodes" {
-			*field.dst = q.openAPI("qoder:global")
+			*field.dst = q.openAPINode("qoder:global")
 		}
 		if len(nodes) == 0 && field.name == "inferNodes" && data[field.name] != nil {
-			*field.dst = q.base("qoder:global")
+			*field.dst = q.baseNode("qoder:global")
+		}
+		if len(nodes) == 0 && field.name == "centerNodes" && data[field.name] != nil {
+			*field.dst = qoderNode{origin: "https://center.qoder.sh", region: "2"}
 		}
 		if len(nodes) > 0 {
 			selected := nodes[0]
-			for _, node := range nodes {
-				if node == *field.dst {
-					selected = node
-					break
+			if hasHistory {
+				for _, node := range nodes {
+					if node == *field.dst {
+						selected = node
+						break
+					}
 				}
 			}
 			*field.dst = selected
@@ -279,7 +297,7 @@ func qoderEndpointFailure(err error) bool {
 	return errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
-func (q *Qoder) rejectInferenceEndpoint(routes qoderEndpoints, failed string) {
+func (q *Qoder) rejectInferenceEndpoint(routes qoderEndpoints, failed qoderNode) {
 	q.endpointMu.Lock()
 	defer q.endpointMu.Unlock()
 	entry := routes.cacheEntry
@@ -287,7 +305,7 @@ func (q *Qoder) rejectInferenceEndpoint(routes qoderEndpoints, failed string) {
 		return
 	}
 	// 创建新列表，已开始的生成与队列请求继续持有原选路。
-	remaining := make([]string, 0, len(entry.routes.inferenceNodes))
+	remaining := make([]qoderNode, 0, len(entry.routes.inferenceNodes))
 	for _, node := range entry.routes.inferenceNodes {
 		if node != failed {
 			remaining = append(remaining, node)
@@ -297,14 +315,26 @@ func (q *Qoder) rejectInferenceEndpoint(routes qoderEndpoints, failed string) {
 	if len(remaining) > 0 {
 		entry.routes.inference = remaining[0]
 	} else {
-		entry.routes.inference = q.base("qoder:global")
+		entry.routes.inference = q.baseNode("qoder:global")
 		entry.expires = time.Time{}
 	}
 }
 
+func validQoderRegion(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // 只接受官方 HTTPS 域名，避免发现响应把账号凭证转发至任意地址。
 // 企业专用节点与自定义端点不属于当前接入范围，按官方默认设置跳过。
-func qoderEndpointNodes(value any, fast bool) ([]string, error) {
+func qoderEndpointNodes(value any) ([]qoderNode, error) {
 	if value == nil {
 		return nil, nil
 	}
@@ -312,28 +342,35 @@ func qoderEndpointNodes(value any, fast bool) ([]string, error) {
 	if !ok {
 		return nil, errors.New("端点列表必须为数组")
 	}
-	var nodes []string
+	var nodes []qoderNode
 	for _, item := range list {
-		raw, ok := item.(string)
-		if !ok {
-			obj := object(item)
-			if text(obj["type"]) == "enterprise" {
-				continue
-			}
-			if obj == nil || text(obj["type"]) != "public" && (!fast || obj["type"] != nil) {
-				return nil, errors.New("端点缺少有效的 public 类型")
-			}
-			raw = text(obj["url"])
+		obj := object(item)
+		if obj == nil {
+			return nil, errors.New("端点条目必须为对象")
 		}
-		raw = strings.TrimSpace(raw)
-		if fast && !strings.Contains(raw, "://") {
-			raw = "https://" + raw
+		if text(obj["type"]) == "enterprise" {
+			continue
 		}
+		if obj["type"] != nil && text(obj["type"]) != "public" {
+			return nil, errors.New("端点缺少有效的 public 类型")
+		}
+		region := ""
+		if rawRegion, exists := obj["region"]; exists && rawRegion != nil {
+			s, ok := rawRegion.(string)
+			if !ok {
+				return nil, errors.New("端点 region 必须为字符串")
+			}
+			region = strings.TrimSpace(s)
+			if !validQoderRegion(region) {
+				return nil, errors.New("端点 region 格式无效")
+			}
+		}
+		raw := strings.TrimSpace(text(obj["url"]))
 		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "https" || !strings.HasSuffix(u.Hostname(), ".qoder.sh") || u.Port() != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" && u.Path != "/algo" {
+		if err != nil || u.Scheme != "https" || (u.Hostname() != "qoder.sh" && !strings.HasSuffix(u.Hostname(), ".qoder.sh")) || u.Port() != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" && u.Path != "/algo" {
 			return nil, errors.New("端点必须为官方 qoder.sh 的 HTTPS 地址")
 		}
-		nodes = append(nodes, "https://"+u.Host)
+		nodes = append(nodes, qoderNode{origin: "https://" + u.Host, region: region})
 	}
 	return nodes, nil
 }

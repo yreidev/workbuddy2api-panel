@@ -335,14 +335,14 @@ func (m *Manager) CompleteLogin(ctx context.Context, state, callback string) (Lo
 	l.credential = c
 	if strings.HasPrefix(l.Target, "qoder:") {
 		q := m.adapters["qoder"].(*Qoder)
-		api := q.openAPI(l.Target)
+		api := q.openAPINode(l.Target)
 		if l.deviceToken == "" {
 			if time.Since(l.lastPoll) < 2*time.Second {
 				return loginView(l), nil
 			}
 			l.lastPoll = time.Now()
 			query := url.Values{"nonce": {l.State}, "verifier": {l.verifier}, "challenge_method": {"S256"}}
-			resp, err := request(ctx, q.HTTP, "GET", api+"/api/v1/deviceToken/poll?"+query.Encode(), nil, qoderAPIHeaders(""))
+			resp, err := request(ctx, q.HTTP, "GET", api.origin+"/api/v1/deviceToken/poll?"+query.Encode(), nil, setQoderRegion(qoderAPIHeaders(""), api.region))
 			if err != nil {
 				var upstreamErr *Error
 				if errors.As(err, &upstreamErr) && upstreamErr.Status == http.StatusNotFound {
@@ -374,7 +374,7 @@ func (m *Manager) CompleteLogin(ctx context.Context, state, callback string) (Lo
 		}
 		if c.AccessToken == "" {
 			_, _, client := qoderSite(l.Target)
-			jt, err := jsonRequest(ctx, q.HTTP, "POST", api+"/api/v1/me/jobToken", map[string]any{"clientId": client}, qoderAPIHeaders(l.deviceToken))
+			jt, err := jsonRequest(ctx, q.HTTP, "POST", api.origin+"/api/v1/me/jobToken", map[string]any{"clientId": client}, setQoderRegion(qoderAPIHeaders(l.deviceToken), api.region))
 			if err != nil {
 				return LoginView{}, fmt.Errorf("%s 兑换 job token: %w", l.Target, err)
 			}
@@ -458,9 +458,9 @@ func (m *Manager) CompleteLogin(ctx context.Context, state, callback string) (Lo
 }
 func qoderSite(target string) (string, string, string) {
 	if target == "qoder:cn" {
-		return "https://qoder.cn", "https://openapi.qoder.com.cn", "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"
+		return "https://qoder.cn", "https://gateway.qoder.com.cn", "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"
 	}
-	return "https://qoder.com", "https://openapi.qoder.sh", "732aef47-9cf2-46a2-95fe-4cebb5d0d1fa"
+	return "https://qoder.com", "https://api.qoder.sh", "732aef47-9cf2-46a2-95fe-4cebb5d0d1fa"
 }
 func oauthExpiry(v map[string]any, tokenKind string) int64 {
 	for _, k := range []string{"expire_time", "expires_at"} {
@@ -476,8 +476,8 @@ func oauthExpiry(v map[string]any, tokenKind string) int64 {
 	}
 	return 0
 }
-func (q *Qoder) tokenUser(ctx context.Context, api, token string, c Credential) (Credential, error) {
-	user, err := jsonRequest(ctx, q.HTTP, "GET", api+"/api/v1/userinfo", nil, qoderAPIHeaders(token))
+func (q *Qoder) tokenUser(ctx context.Context, api qoderNode, token string, c Credential) (Credential, error) {
+	user, err := jsonRequest(ctx, q.HTTP, "GET", api.origin+"/api/v1/userinfo", nil, setQoderRegion(qoderAPIHeaders(token), api.region))
 	if err != nil {
 		return c, err
 	}
@@ -495,7 +495,7 @@ func (q *Qoder) tokenUser(ctx context.Context, api, token string, c Credential) 
 }
 
 func (q *Qoder) refreshOAuth(ctx context.Context, target string, c Credential) (Credential, error) {
-	api := q.resolvedOpenAPI(ctx, target)
+	api := q.resolvedOpenAPINode(ctx, target)
 	path := "/api/v1/jobToken/refresh"
 	body := map[string]any{"refresh_token": c.RefreshToken}
 	if c.TokenKind == "device" {
@@ -505,7 +505,7 @@ func (q *Qoder) refreshOAuth(ctx context.Context, target string, c Credential) (
 			body["machine_token"] = c.MachineToken
 		}
 	}
-	root, err := jsonRequest(ctx, q.HTTP, "POST", api+path, body, qoderAPIHeaders(""))
+	root, err := jsonRequest(ctx, q.HTTP, "POST", api.origin+path, body, setQoderRegion(qoderAPIHeaders(""), api.region))
 	if err != nil {
 		return c, err
 	}

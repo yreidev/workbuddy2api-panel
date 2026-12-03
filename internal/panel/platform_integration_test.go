@@ -20,14 +20,14 @@ import (
 func TestPanelModelsWithOnlyProvidersAndPartialFailure(t *testing.T) {
 	requests := 0
 	manager, err := providers.Open("", &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host == "center.qoder.sh" && r.URL.Path == "/algo/api/v3/service/region/endpoints" {
-			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"inferNodes":["https://api2.qoder.sh"]}`))}, nil
+		if r.URL.Host == "center.qoder.sh" && r.URL.Path == "/jarv/api/v1/endpoints/public/encoded" {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"inferNodes":[{"url":"https://api.qoder.sh","region":"2","type":"public"}]}`))}, nil
 		}
 		requests++
 		if r.URL.Path != "/algo/api/v2/model/list" {
 			t.Fatal("模型页不应触发推理", r.URL.Path)
 		}
-		if r.URL.Host == "api2.qoder.sh" {
+		if r.URL.Host == "api.qoder.sh" {
 			return nil, fmt.Errorf("fixture catalog unavailable")
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"body":[{"key":"same","display_name":"测试模型","max_input_tokens":1234},{"key":"same"}]}`))}, nil

@@ -242,7 +242,7 @@ func validQoderMachineInfo(info qoderMachineInfo) bool {
 	return true
 }
 
-// qoderHostname 对照官方 1.1.89／1.1.96 规范化实现：安全 ASCII、IDNA、替换并加摘要。
+// qoderHostname 对照官方 1.1.89／1.1.104 规范化实现：安全 ASCII、IDNA、替换并加摘要。
 func qoderHostname(host string) string {
 	host = strings.TrimSpace(host)
 	if host == "" {

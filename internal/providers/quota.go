@@ -298,6 +298,7 @@ func (q *Qoder) Quota(ctx context.Context, target string, c Credential) (QuotaSn
 	if err != nil {
 		return QuotaSnapshot{}, err
 	}
+	api := q.resolvedOpenAPINode(ctx, target)
 	h := http.Header{"Authorization": {"Bearer " + c.AccessToken}, "Accept": {"application/json"}, "Cosy-Clienttype": {"10"}, "User-Agent": {"Qoder"}}
 	if target == "qoder:global" {
 		h = qoderAPIHeaders(c.AccessToken)
@@ -308,7 +309,8 @@ func (q *Qoder) Quota(ctx context.Context, target string, c Credential) (QuotaSn
 		rand.Read(trace[:])
 		h.Set("Traceparent", fmt.Sprintf("00-%x-%x-01", trace[:16], trace[16:]))
 	}
-	obj, err := jsonRequest(ctx, q.HTTP, "GET", q.resolvedOpenAPI(ctx, target)+"/sash/api/v2/me/usage", nil, h)
+	setQoderRegion(h, api.region)
+	obj, err := jsonRequest(ctx, q.HTTP, "GET", api.origin+"/sash/api/v2/me/usage", nil, h)
 	if err != nil {
 		return QuotaSnapshot{}, fmt.Errorf("Qoder 账号额度: %w", err)
 	}
