@@ -101,3 +101,52 @@ test('main 发布入口保留排队中的推送', () => {
   assert.match(workflow, /^concurrency:\n  group: main-publications\n  queue: max$/m)
   assert.doesNotMatch(workflow, /cancel-in-progress: true/)
 })
+
+test('发布说明按合并的 PR @ 外部贡献者，不列所有者和机器人', (t) => {
+  const { mkdirSync } = require('node:fs')
+  const dir = mkdtempSync(join(tmpdir(), 'release-thanks-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const repo = join(dir, 'repo')
+  const fixtures = join(dir, 'fixtures')
+  mkdirSync(fixtures)
+  const identity = { GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+    GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' }
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args],
+    { encoding: 'utf8', env: { ...process.env, ...identity } }).trim()
+  execFileSync('git', ['init', '-q', '-b', 'main', repo])
+  const commit = (message) => { git('commit', '-q', '--allow-empty', '-m', message); return git('rev-parse', 'HEAD') }
+  commit('base')
+  git('tag', 'v1.0.0')
+  const direct = commit('direct')
+  git('checkout', '-q', '-b', 'topic')
+  const head = commit('pr head')
+  git('checkout', '-q', 'main')
+  git('merge', '-q', '--no-ff', '-m', 'merge', 'topic')
+  const merge = git('rev-parse', 'HEAD')
+  const squash = commit('squash')
+  const tip = commit('another')
+  const pull = (number, login, { type = 'User', merged = true, base = 'fixture/project' } = {}) =>
+    ({ number, merged_at: merged ? '2026-12-04T00:00:00Z' : null, base: { repo: { full_name: base } }, user: { login, type } })
+  const fixture = (sha, pulls) => writeFileSync(join(fixtures, sha), JSON.stringify(pulls))
+  fixture(merge, [pull(15, 'nukewarrior')])
+  fixture(head, [pull(15, 'nukewarrior')])
+  fixture(squash, [pull(8, 'helper'), pull(9, 'Fixture'), pull(10, 'renovate[bot]', { type: 'Bot' }),
+    pull(11, 'drafter', { merged: false }), pull(12, 'elsewhere', { base: 'other/project' })])
+  fixture(tip, [pull(16, 'helper')])
+  writeFileSync(join(dir, 'gh'), `#!/bin/sh
+sha=\${2#*/commits/}; sha=\${sha%/pulls}
+test "$sha" != "$FAIL" || exit 1
+if [ -f "$FIXTURES/$sha" ]; then cat "$FIXTURES/$sha"; else echo '[]'; fi
+`, { mode: 0o700 })
+  const run = (prev, sha, fail = '') => execFileSync('bash', [join(__dirname, 'release-thanks.sh'), prev, sha], {
+    cwd: repo, encoding: 'utf8', stdio: 'pipe',
+    env: { ...process.env, PATH: dir + ':' + process.env.PATH, FIXTURES: fixtures, FAIL: fail, GITHUB_REPOSITORY: 'fixture/project' },
+  })
+  assert.equal(run('v1.0.0', tip), '- 贡献者：感谢 @helper（#8、#16）、@nukewarrior（#15）\n')
+  assert.equal(run('v1.0.0', direct), '')
+  assert.equal(run('', tip), '')
+  assert.throws(() => run('v1.0.0', tip, squash))
+  const workflow = readFileSync(join(__dirname, '../workflows/go-binaries.yml'), 'utf8')
+  assert.match(workflow, /bash \.github\/scripts\/release-thanks\.sh "\$PREV" "\$GITHUB_SHA"/)
+  assert.match(readFileSync(join(__dirname, '../workflows/main-release.yml'), 'utf8'), /^      pull-requests: read$/m)
+})

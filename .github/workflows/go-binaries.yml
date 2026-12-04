@@ -309,6 +309,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: read   # 查本版合并的 PR 作者，写进致谢
     steps:
       - uses: actions/checkout@v4
         with:
@@ -324,6 +325,8 @@ jobs:
           merge-multiple: true
       - name: 本版说明 + checksums
         if: steps.policy.outputs.versioned == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           V="${{ needs.test.outputs.version }}"
           # 取「## [V]」到下一个「## 」之间的内容；指向 docs/ 里其他文档的相对链接补成这一版标签下的地址
@@ -354,6 +357,8 @@ jobs:
             if [[ -n "$PREV" ]]; then
               echo "- 完整变更：https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...v${V}"
             fi
+            # 自上一版本起合并的外部 PR 作者（正式版从上一正式版起算），没有就不写
+            bash .github/scripts/release-thanks.sh "$PREV" "$GITHUB_SHA"
           } >> notes.md
           cat notes.md
           cd dist && sha256sum *.zip *.tar.gz > checksums.txt && ls -la
