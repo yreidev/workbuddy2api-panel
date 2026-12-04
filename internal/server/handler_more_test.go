@@ -161,7 +161,7 @@ func TestApplyModelInfoFields(t *testing.T) {
 		"id": "cn:m", "name": "模型", "description": "[x0.05 credit] 中文描述",
 		"credits": "x0.05 credits", "tags": []string{"a"}, "vendor": "zai",
 		"is_default": true, "supports_images": true, "supports_reasoning": true,
-		"modalities": map[string][]string{"input": {"text", "image"}},
+		"modalities":           map[string][]string{"input": {"text", "image"}},
 		"can_disable_thinking": true, "supports_tool_call": true, "only_reasoning": true,
 		"max_allowed_size": int64(12345), "reasoning_effort": "high", "reasoning_summary": "auto",
 	}

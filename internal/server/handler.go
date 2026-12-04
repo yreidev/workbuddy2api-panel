@@ -572,7 +572,7 @@ func (h *Handler) modelList() []map[string]any {
 
 // bareModelEntries 由带前缀的条目生成不带前缀的条目（两域并集，按名字去重）。
 // 元数据取先出现的那条（国内版排在前面）；realms 标出这个名字会分到哪些域；
-// 兼容字段只声明各可选域共有的能力，以便请求切换域时仍可用。
+// 视觉与思考档位字段只声明各可选域共有的能力，以便请求切换域时仍可用。
 // is_default 不带过来，免得列表里出现两个默认模型。
 func bareModelEntries(prefixed []map[string]any) []map[string]any {
 	idx := map[string]int{}
@@ -586,22 +586,7 @@ func bareModelEntries(prefixed []map[string]any) []map[string]any {
 		if i, ok := idx[bare]; ok {
 			merged := out[i]
 			merged["realms"] = append(merged["realms"].([]string), realm)
-			mergedModalities, _ := merged["modalities"].(map[string][]string)
-			realmModalities, _ := e["modalities"].(map[string][]string)
-			if (mergedModalities != nil || realmModalities != nil) &&
-				(!slices.Contains(mergedModalities["input"], "image") || !slices.Contains(realmModalities["input"], "image")) {
-				merged["modalities"] = map[string][]string{"input": {"text"}}
-			}
-			levels, _ := merged["supported_reasoning_levels"].([]string)
-			realmLevels, _ := e["supported_reasoning_levels"].([]string)
-			common := slices.DeleteFunc(slices.Clone(levels), func(level string) bool {
-				return !slices.Contains(realmLevels, level)
-			})
-			if len(common) == 0 {
-				delete(merged, "supported_reasoning_levels")
-			} else {
-				merged["supported_reasoning_levels"] = common
-			}
+			mergeBareCapabilities(merged, e)
 			continue
 		}
 		c := make(map[string]any, len(e)+1)
@@ -615,6 +600,55 @@ func bareModelEntries(prefixed []map[string]any) []map[string]any {
 		out = append(out, c)
 	}
 	return out
+}
+
+func intersectStrings(a, b []string) []string {
+	return slices.DeleteFunc(slices.Clone(a), func(item string) bool {
+		return !slices.Contains(b, item)
+	})
+}
+
+func mergeBareCapabilities(merged, e map[string]any) {
+	mergedModalities, _ := merged["modalities"].(map[string][]string)
+	realmModalities, _ := e["modalities"].(map[string][]string)
+	mergedVision := merged["supports_images"] == true || slices.Contains(mergedModalities["input"], "image")
+	realmVision := e["supports_images"] == true || slices.Contains(realmModalities["input"], "image")
+	if !mergedVision || !realmVision {
+		delete(merged, "supports_images")
+		if mergedVision || realmVision || mergedModalities != nil || realmModalities != nil {
+			merged["modalities"] = map[string][]string{"input": {"text"}}
+		}
+	}
+
+	if merged["can_disable_thinking"] != true || e["can_disable_thinking"] != true {
+		delete(merged, "can_disable_thinking")
+	}
+
+	efforts, _ := merged["reasoning_supported_efforts"].([]string)
+	realmEfforts, _ := e["reasoning_supported_efforts"].([]string)
+	commonEfforts := intersectStrings(efforts, realmEfforts)
+	if len(commonEfforts) == 0 {
+		delete(merged, "reasoning_supported_efforts")
+		delete(merged, "reasoning_default_effort")
+	} else {
+		merged["reasoning_supported_efforts"] = commonEfforts
+		if def, _ := merged["reasoning_default_effort"].(string); def != "" && !slices.Contains(commonEfforts, def) {
+			if realmDef, _ := e["reasoning_default_effort"].(string); realmDef != "" && slices.Contains(commonEfforts, realmDef) {
+				merged["reasoning_default_effort"] = realmDef
+			} else {
+				merged["reasoning_default_effort"] = commonEfforts[0]
+			}
+		}
+	}
+
+	levels, _ := merged["supported_reasoning_levels"].([]string)
+	realmLevels, _ := e["supported_reasoning_levels"].([]string)
+	commonLevels := intersectStrings(levels, realmLevels)
+	if len(commonLevels) == 0 {
+		delete(merged, "supported_reasoning_levels")
+	} else {
+		merged["supported_reasoning_levels"] = commonLevels
+	}
 }
 
 // fetchGlobalModels 返回 global 模型名单（纯动态探测结果）及被探测账号。

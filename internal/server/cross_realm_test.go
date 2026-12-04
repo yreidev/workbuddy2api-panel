@@ -99,39 +99,82 @@ func TestBareModelEntries(t *testing.T) {
 func TestBareModelEntriesCommonCapabilities(t *testing.T) {
 	vision := map[string][]string{"input": {"text", "image"}}
 	textOnly := map[string][]string{"input": {"text"}}
+	offHighMax := []string{"off", "high", "max"}
 	highMax := []string{"high", "max"}
 	highXHigh := []string{"high", "xhigh"}
 	for _, tc := range []struct {
-		name  string
-		cn    map[string][]string
-		glob  map[string][]string
-		want  map[string][]string
-		other []string
-		level []string
+		name        string
+		cnVision    bool
+		globVision  bool
+		wantMod     map[string][]string
+		wantImgFlag bool
+		globEfforts []string
+		globDefault string
+		globDisable bool
+		wantEfforts []string
+		wantDefault string
+		wantLevels  []string
+		wantDisable bool
 	}{
-		{"两域均支持视觉", vision, vision, vision, highXHigh, []string{"high"}},
-		{"仅国内版声明视觉", vision, nil, textOnly, highXHigh, []string{"high"}},
-		{"仅国际版声明视觉", nil, vision, textOnly, []string{"xhigh"}, nil},
-		{"两域均未声明视觉", nil, nil, nil, nil, nil},
+		{"两域均支持视觉与关闭思考", true, true, vision, true, []string{"off", "high", "xhigh"}, "high", true, []string{"off", "high"}, "high", []string{"high"}, true},
+		{"仅国内版支持视觉且原默认档不在交集", true, false, textOnly, false, highXHigh, "xhigh", false, []string{"high"}, "high", []string{"high"}, false},
+		{"仅国际版支持视觉且档位无交集", false, true, textOnly, false, []string{"xhigh"}, "xhigh", false, nil, "", nil, false},
+		{"两域均未声明视觉", false, false, nil, false, nil, "", false, nil, "", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cn := map[string]any{"id": "cn:m", "supported_reasoning_levels": append([]string(nil), highMax...)}
+			cn := map[string]any{
+				"id":                          "cn:m",
+				"can_disable_thinking":        true,
+				"reasoning_supported_efforts": append([]string(nil), offHighMax...),
+				"reasoning_default_effort":    "max",
+				"supported_reasoning_levels":  append([]string(nil), highMax...),
+			}
 			global := map[string]any{"id": "global:m"}
-			if tc.cn != nil {
-				cn["modalities"] = tc.cn
+			if tc.cnVision {
+				cn["supports_images"] = true
+				cn["modalities"] = vision
 			}
-			if tc.glob != nil {
-				global["modalities"] = tc.glob
+			if tc.globVision {
+				global["supports_images"] = true
+				global["modalities"] = vision
 			}
-			if tc.other != nil {
-				global["supported_reasoning_levels"] = tc.other
+			if tc.globDisable {
+				global["can_disable_thinking"] = true
+			}
+			if tc.globEfforts != nil {
+				global["reasoning_supported_efforts"] = append([]string(nil), tc.globEfforts...)
+				var levels []string
+				for _, ef := range tc.globEfforts {
+					if ef != "off" && ef != "none" {
+						levels = append(levels, ef)
+					}
+				}
+				if len(levels) > 0 {
+					global["supported_reasoning_levels"] = levels
+				}
+			}
+			if tc.globDefault != "" {
+				global["reasoning_default_effort"] = tc.globDefault
 			}
 			got := bareModelEntries([]map[string]any{cn, global})[0]
-			if !jsonEqual(got["modalities"], tc.want) || !jsonEqual(got["supported_reasoning_levels"], tc.level) {
-				t.Errorf("裸名能力 = %v，期望模态 %v、档位 %v", got, tc.want, tc.level)
+			if !jsonEqual(got["modalities"], tc.wantMod) || !jsonEqual(got["supported_reasoning_levels"], tc.wantLevels) {
+				t.Errorf("裸名兼容能力 = %v，期望模态 %v、档位 %v", got, tc.wantMod, tc.wantLevels)
 			}
-			if !jsonEqual(cn["modalities"], tc.cn) || !jsonEqual(cn["supported_reasoning_levels"], highMax) ||
-				!jsonEqual(global["modalities"], tc.glob) || !jsonEqual(global["supported_reasoning_levels"], tc.other) {
+			if (got["supports_images"] == true) != tc.wantImgFlag {
+				t.Errorf("裸名 supports_images = %v，期望 %v", got["supports_images"], tc.wantImgFlag)
+			}
+			if !jsonEqual(got["reasoning_supported_efforts"], tc.wantEfforts) {
+				t.Errorf("裸名 reasoning_supported_efforts = %v，期望 %v", got["reasoning_supported_efforts"], tc.wantEfforts)
+			}
+			gotDef, _ := got["reasoning_default_effort"].(string)
+			if gotDef != tc.wantDefault {
+				t.Errorf("裸名 reasoning_default_effort = %q，期望 %q", gotDef, tc.wantDefault)
+			}
+			if (got["can_disable_thinking"] == true) != tc.wantDisable {
+				t.Errorf("裸名 can_disable_thinking = %v，期望 %v", got["can_disable_thinking"], tc.wantDisable)
+			}
+			if (cn["supports_images"] == true) != tc.cnVision || !jsonEqual(cn["reasoning_supported_efforts"], offHighMax) ||
+				!jsonEqual(cn["supported_reasoning_levels"], highMax) || (global["supports_images"] == true) != tc.globVision {
 				t.Errorf("带前缀的条目被改动：%v, %v", cn, global)
 			}
 		})
