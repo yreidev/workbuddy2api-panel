@@ -948,7 +948,11 @@ func TestModelsEndpoint(t *testing.T) {
 	resetModels()
 	t.Cleanup(resetModels)
 	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
-		return 200, `{"code":0,"data":{"models":[{"id":"glm-5.2"},{"id":"glm-5.1"},{"id":"deepseek-v3.2"},{"id":"kimi-k2"},{"id":"hunyuan-t1"}],"agents":[{"name":"cli","models":["glm-5.2","glm-5.1","deepseek-v3.2","kimi-k2","hunyuan-t1"]}]}}`, false
+		return 200, `{"code":0,"data":{"models":[
+			{"id":"glm-5.2","supportsImages":true,"reasoning":{"supportedEfforts":["low","high","max"],"defaultEffort":"high"}},
+			{"id":"fixture-text-only","maxInputTokens":8192,"maxOutputTokens":1024},
+			{"id":"deepseek-v3.2"},{"id":"kimi-k2"},{"id":"hunyuan-t1"}],
+			"agents":[{"name":"cli","models":["glm-5.2","fixture-text-only","deepseek-v3.2","kimi-k2","hunyuan-t1"]}]}}`, false
 	})
 	h := NewHandler(Config{Pool: testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999}), Upstream: up})
 	req := httptest.NewRequest("GET", "/v1/models", nil)
@@ -966,14 +970,31 @@ func TestModelsEndpoint(t *testing.T) {
 	if len(data) < 5 {
 		t.Errorf("models count=%d", len(data))
 	}
-	found := false
+	foundVision, foundText := false, false
 	for _, m := range data {
-		if m.(map[string]any)["id"] == "cn:glm-5.2" {
-			found = true
+		model := m.(map[string]any)
+		switch model["id"] {
+		case "cn:glm-5.2":
+			foundVision = true
+			if model["supports_images"] != true || !jsonEqual(model["modalities"], map[string][]string{"input": {"text", "image"}}) {
+				t.Errorf("视觉声明 = %v", model)
+			}
+			for _, field := range []string{"reasoning_supported_efforts", "supported_reasoning_levels"} {
+				if !jsonEqual(model[field], []string{"low", "high", "max"}) {
+					t.Errorf("%s = %v", field, model[field])
+				}
+			}
+		case "cn:fixture-text-only":
+			foundText = true
+			for _, field := range []string{"supports_images", "modalities", "reasoning_supported_efforts", "supported_reasoning_levels"} {
+				if value, ok := model[field]; ok {
+					t.Errorf("未声明能力时 %s 应省略，got %v", field, value)
+				}
+			}
 		}
 	}
-	if !found {
-		t.Error("cn:glm-5.2 missing")
+	if !foundVision || !foundText {
+		t.Errorf("国内模型缺失：视觉=%v，文本=%v", foundVision, foundText)
 	}
 }
 

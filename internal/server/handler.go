@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -425,7 +426,8 @@ func applyModelInfoFields(entry map[string]any, mi upstream.ModelInfo) map[strin
 		entry["is_default"] = true
 	}
 	if mi.SupportsImages {
-		entry["supports_images"] = true // 多模态能力透出
+		entry["supports_images"] = true
+		entry["modalities"] = map[string][]string{"input": {"text", "image"}}
 	}
 	if mi.SupportsReasoning {
 		entry["supports_reasoning"] = true
@@ -449,6 +451,31 @@ func applyModelInfoFields(entry map[string]any, mi upstream.ModelInfo) map[strin
 		entry["reasoning_summary"] = mi.ReasoningSummary
 	}
 	return entry
+}
+
+// applyModelEffortFields 让两种目录字段共用上游档位与默认档的查找规则。
+func applyModelEffortFields(entry map[string]any, realm, id string, remoteEfforts []string, remoteDefault string) {
+	efforts, def := upstream.EffortListing(realm, id, remoteEfforts, remoteDefault)
+	if efforts == nil {
+		return
+	}
+	entry["reasoning_supported_efforts"] = efforts
+	if def != "" {
+		entry["reasoning_default_effort"] = def
+	}
+
+	compatible := make([]string, 0, len(efforts))
+	for _, effort := range efforts {
+		// 关闭思考需要单独验证协议映射，只在兼容字段中省略关闭档。
+		switch strings.ToLower(strings.TrimSpace(effort)) {
+		case "", "off", "none":
+			continue
+		}
+		compatible = append(compatible, effort)
+	}
+	if len(compatible) > 0 {
+		entry["supported_reasoning_levels"] = compatible
+	}
 }
 
 // modelList 模型列表：CN 模型输出统一加 "cn:" 前缀（gateway 路由协议，与 resolveModel
@@ -476,14 +503,7 @@ func (h *Handler) modelList() []map[string]any {
 		}
 		// 上游模型对象全字段透出（name/描述/标签/倍率/能力旗标等，空值省略）。
 		entry = applyModelInfoFields(entry, mi)
-		// effort 能力透出——远端 supportedEfforts 权威，缺失落到 CN 静态兜底表
-		// （客户端可发现档位，不再盲传）。无档位 → 省略字段。
-		if efforts, def := upstream.EffortListing("cn", mi.ID, mi.Efforts, mi.DefaultEffort); efforts != nil {
-			entry["reasoning_supported_efforts"] = efforts
-			if def != "" {
-				entry["reasoning_default_effort"] = def
-			}
-		}
+		applyModelEffortFields(entry, "cn", mi.ID, mi.Efforts, mi.DefaultEffort)
 		return entry
 	}
 	for _, mi := range h.fetchDynamicModels() {
@@ -538,12 +558,7 @@ func (h *Handler) modelList() []map[string]any {
 			if mo, ok := upstream.MaxOutputTokensListingV4(id, remoteOut, h.cfg.Upstream.HTTP); ok {
 				entry["max_output_tokens"] = mo
 			}
-			if efforts, def := upstream.EffortListing("global", id, globalEfforts[id], globalDefaults[id]); efforts != nil {
-				entry["reasoning_supported_efforts"] = efforts
-				if def != "" {
-					entry["reasoning_default_effort"] = def
-				}
-			}
+			applyModelEffortFields(entry, "global", id, globalEfforts[id], globalDefaults[id])
 			out = append(out, entry)
 		}
 		// 跨域负载均衡打开时，再列一份不带前缀的名字放在最前：客户端从列表里选到的
@@ -557,6 +572,7 @@ func (h *Handler) modelList() []map[string]any {
 
 // bareModelEntries 由带前缀的条目生成不带前缀的条目（两域并集，按名字去重）。
 // 元数据取先出现的那条（国内版排在前面）；realms 标出这个名字会分到哪些域；
+// 视觉与思考档位字段只声明各可选域共有的能力，以便请求切换域时仍可用。
 // is_default 不带过来，免得列表里出现两个默认模型。
 func bareModelEntries(prefixed []map[string]any) []map[string]any {
 	idx := map[string]int{}
@@ -568,7 +584,9 @@ func bareModelEntries(prefixed []map[string]any) []map[string]any {
 			continue
 		}
 		if i, ok := idx[bare]; ok {
-			out[i]["realms"] = append(out[i]["realms"].([]string), realm)
+			merged := out[i]
+			merged["realms"] = append(merged["realms"].([]string), realm)
+			mergeBareCapabilities(merged, e)
 			continue
 		}
 		c := make(map[string]any, len(e)+1)
@@ -582,6 +600,55 @@ func bareModelEntries(prefixed []map[string]any) []map[string]any {
 		out = append(out, c)
 	}
 	return out
+}
+
+func intersectStrings(a, b []string) []string {
+	return slices.DeleteFunc(slices.Clone(a), func(item string) bool {
+		return !slices.Contains(b, item)
+	})
+}
+
+func mergeBareCapabilities(merged, e map[string]any) {
+	mergedModalities, _ := merged["modalities"].(map[string][]string)
+	realmModalities, _ := e["modalities"].(map[string][]string)
+	mergedVision := merged["supports_images"] == true || slices.Contains(mergedModalities["input"], "image")
+	realmVision := e["supports_images"] == true || slices.Contains(realmModalities["input"], "image")
+	if !mergedVision || !realmVision {
+		delete(merged, "supports_images")
+		if mergedVision || realmVision || mergedModalities != nil || realmModalities != nil {
+			merged["modalities"] = map[string][]string{"input": {"text"}}
+		}
+	}
+
+	if merged["can_disable_thinking"] != true || e["can_disable_thinking"] != true {
+		delete(merged, "can_disable_thinking")
+	}
+
+	efforts, _ := merged["reasoning_supported_efforts"].([]string)
+	realmEfforts, _ := e["reasoning_supported_efforts"].([]string)
+	commonEfforts := intersectStrings(efforts, realmEfforts)
+	if len(commonEfforts) == 0 {
+		delete(merged, "reasoning_supported_efforts")
+		delete(merged, "reasoning_default_effort")
+	} else {
+		merged["reasoning_supported_efforts"] = commonEfforts
+		if def, _ := merged["reasoning_default_effort"].(string); def != "" && !slices.Contains(commonEfforts, def) {
+			if realmDef, _ := e["reasoning_default_effort"].(string); realmDef != "" && slices.Contains(commonEfforts, realmDef) {
+				merged["reasoning_default_effort"] = realmDef
+			} else {
+				merged["reasoning_default_effort"] = commonEfforts[0]
+			}
+		}
+	}
+
+	levels, _ := merged["supported_reasoning_levels"].([]string)
+	realmLevels, _ := e["supported_reasoning_levels"].([]string)
+	commonLevels := intersectStrings(levels, realmLevels)
+	if len(commonLevels) == 0 {
+		delete(merged, "supported_reasoning_levels")
+	} else {
+		merged["supported_reasoning_levels"] = commonLevels
+	}
 }
 
 // fetchGlobalModels 返回 global 模型名单（纯动态探测结果）及被探测账号。

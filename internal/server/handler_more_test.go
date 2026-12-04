@@ -161,6 +161,7 @@ func TestApplyModelInfoFields(t *testing.T) {
 		"id": "cn:m", "name": "模型", "description": "[x0.05 credit] 中文描述",
 		"credits": "x0.05 credits", "tags": []string{"a"}, "vendor": "zai",
 		"is_default": true, "supports_images": true, "supports_reasoning": true,
+		"modalities":           map[string][]string{"input": {"text", "image"}},
 		"can_disable_thinking": true, "supports_tool_call": true, "only_reasoning": true,
 		"max_allowed_size": int64(12345), "reasoning_effort": "high", "reasoning_summary": "auto",
 	}
@@ -184,6 +185,25 @@ func jsonEqual(a, b any) bool {
 	ra, _ := json.Marshal(a)
 	rb, _ := json.Marshal(b)
 	return string(ra) == string(rb)
+}
+
+func TestApplyModelEffortFieldsKeepsLegacyOff(t *testing.T) {
+	entry := map[string]any{}
+	applyModelEffortFields(entry, "cn", "fixture-model", []string{"off", "none", "low", "high", "max"}, "off")
+	want := map[string]any{
+		"reasoning_supported_efforts": []string{"off", "none", "low", "high", "max"},
+		"reasoning_default_effort":    "off",
+		"supported_reasoning_levels":  []string{"low", "high", "max"},
+	}
+	if !jsonEqual(entry, want) {
+		t.Errorf("关闭思考仅从兼容档位省略：got %v, want %v", entry, want)
+	}
+
+	offOnly := map[string]any{}
+	applyModelEffortFields(offOnly, "cn", "fixture-model", []string{"off"}, "")
+	if !jsonEqual(offOnly, map[string]any{"reasoning_supported_efforts": []string{"off"}}) {
+		t.Errorf("没有可映射的档位时应省略兼容字段：%v", offOnly)
+	}
 }
 
 // TestSoftCooldownPriority 热改值 > 配置值 > 默认 600s。
@@ -504,7 +524,7 @@ func TestModelListGlobalAndCrossRealm(t *testing.T) {
 	resetModelsCache(t)
 	up := newFakeUpstream(t, func(string) (int, string, bool) {
 		return 200, `{"code":0,"data":{"models":[{"id":"g-model","maxInputTokens":1000,"maxOutputTokens":8192,
-			"supportsImages":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high"}}]}}`, false
+			"supportsImages":true,"reasoning":{"supportedEfforts":["high","xhigh"],"defaultEffort":"high"}}]}}`, false
 	})
 	up.ChatBaseGlobal = up.ChatBaseCN // global 探测也落到假上游
 	up.BillingBaseGlobal = up.BillingBaseCN
@@ -540,11 +560,21 @@ func TestModelListGlobalAndCrossRealm(t *testing.T) {
 	if prefixed["supports_images"] != true || prefixed["context_length"] != float64(1000) {
 		t.Errorf("富字段 = %v", prefixed)
 	}
-	if efforts, ok := prefixed["reasoning_supported_efforts"].([]any); !ok || len(efforts) != 2 {
-		t.Errorf("effort 字段 = %v", prefixed["reasoning_supported_efforts"])
-	}
 	if bare == nil || bare["realms"] == nil {
-		t.Errorf("跨域裸名条目缺失: %v", resp.Data)
+		t.Fatalf("跨域裸名条目缺失: %v", resp.Data)
+	}
+	for _, model := range []map[string]any{prefixed, bare} {
+		for _, field := range []string{"reasoning_supported_efforts", "supported_reasoning_levels"} {
+			if !jsonEqual(model[field], []string{"high", "xhigh"}) {
+				t.Errorf("%s %s = %v", model["id"], field, model[field])
+			}
+		}
+		if model["reasoning_default_effort"] != "high" {
+			t.Errorf("%s 默认档位 = %v", model["id"], model["reasoning_default_effort"])
+		}
+		if !jsonEqual(model["modalities"], map[string][]string{"input": {"text", "image"}}) {
+			t.Errorf("%s modalities = %v", model["id"], model["modalities"])
+		}
 	}
 
 	// 无 global 账号：global 分支不输出（也不探测）。
