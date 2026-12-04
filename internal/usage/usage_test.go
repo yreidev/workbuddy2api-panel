@@ -453,3 +453,23 @@ func TestConcurrentSaveRetainsAccounting(t *testing.T) {
 		}
 	}
 }
+
+func TestAddNormalizesNonLocalZoneBeforeBucketing(t *testing.T) {
+	origLocal := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = origLocal })
+
+	cst := time.FixedZone("CST", 8*3600)
+	cstMidnight := time.Date(2026, 12, 3, 0, 0, 0, 0, cst) // 2026-12-02T16:00:00Z
+	before := cstMidnight.Add(-2 * time.Hour)              // 2026-12-02 22:00 CST = 14:00 UTC
+	after := cstMidnight.Add(time.Hour)                    // 2026-12-03 01:00 CST = 17:00 UTC
+
+	r := New("")
+	r.Add(before, "cn", "u1", "m", Delta{TotalTokens: 10, HasTotal: true, Key: "admin"}, true)
+	r.Add(after, "cn", "u1", "m", Delta{TotalTokens: 20, HasTotal: true, Key: "admin"}, true)
+
+	snap := r.SnapshotWindow(Window{From: cstMidnight, KeySet: true, Key: "admin"}, nil, nil)
+	if snap.Totals.Requests != 1 || snap.Totals.TotalTokens != 20 {
+		t.Fatalf("跨时区时间入桶未按 time.Local 对齐: %+v", snap.Totals)
+	}
+}

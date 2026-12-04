@@ -216,7 +216,7 @@ func (r *Recorder) Add(now time.Time, realm, uid, model string, d Delta, ok bool
 	if model == "" {
 		model = "(unknown)"
 	}
-	scope := "h:" + now.Format(hourLayout)
+	scope := "h:" + now.In(time.Local).Format(hourLayout)
 	key := bucketKey(scope, realm, uid, model, d.ModelRate, d.Key)
 
 	r.mu.Lock()
