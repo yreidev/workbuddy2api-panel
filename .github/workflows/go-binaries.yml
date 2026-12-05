@@ -309,6 +309,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: read          # 查本版关联的外部 Issue 提单人，写进致谢
       pull-requests: read   # 查本版合并的 PR 作者，写进致谢
     steps:
       - uses: actions/checkout@v4

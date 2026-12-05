@@ -102,20 +102,30 @@ test('main 发布入口保留排队中的推送', () => {
   assert.doesNotMatch(workflow, /cancel-in-progress: true/)
 })
 
-test('发布说明按合并的 PR @ 外部贡献者，不列所有者和机器人', (t) => {
+test('发布说明按合并的 PR 与关联 Issue @ 外部贡献者并附显式链接，不列所有者和机器人', (t) => {
   const { mkdirSync } = require('node:fs')
   const dir = mkdtempSync(join(tmpdir(), 'release-thanks-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const repo = join(dir, 'repo')
   const fixtures = join(dir, 'fixtures')
+  const issueFixtures = join(dir, 'issues')
   mkdirSync(fixtures)
+  mkdirSync(issueFixtures)
   const identity = { GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
     GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' }
   const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args],
     { encoding: 'utf8', env: { ...process.env, ...identity } }).trim()
   execFileSync('git', ['init', '-q', '-b', 'main', repo])
-  const commit = (message) => { git('commit', '-q', '--allow-empty', '-m', message); return git('rev-parse', 'HEAD') }
-  commit('base')
+  mkdirSync(join(repo, 'docs'))
+  const commit = (message, changelogLine = '') => {
+    if (changelogLine) {
+      writeFileSync(join(repo, 'docs/CHANGELOG.md'), changelogLine + '\n', { flag: 'a' })
+      git('add', 'docs/CHANGELOG.md')
+    }
+    git('commit', '-q', '--allow-empty', '-m', message)
+    return git('rev-parse', 'HEAD')
+  }
+  commit('base', '# 更新日志')
   git('tag', 'v1.0.0')
   const direct = commit('direct')
   git('checkout', '-q', '-b', 'topic')
@@ -123,30 +133,57 @@ test('发布说明按合并的 PR @ 外部贡献者，不列所有者和机器�
   git('checkout', '-q', 'main')
   git('merge', '-q', '--no-ff', '-m', 'merge', 'topic')
   const merge = git('rev-parse', 'HEAD')
-  const squash = commit('squash')
+  const squash = commit('fix(chat): 修问题 (#17) 与不存在编号 (#999)', '- 条目（[#18](https://github.com/fixture/project/issues/18)、[#19](https://github.com/fixture/project/issues/19)、[#20](https://github.com/fixture/project/issues/20)、[#21](https://github.com/fixture/project/issues/21)）')
   const tip = commit('another')
   const pull = (number, login, { type = 'User', merged = true, base = 'fixture/project' } = {}) =>
     ({ number, merged_at: merged ? '2026-12-04T00:00:00Z' : null, base: { repo: { full_name: base } }, user: { login, type } })
+  const issue = (number, login, { type = 'User', isPR = false } = {}) =>
+    ({ number, user: { login, type }, ...(isPR ? { pull_request: {} } : {}) })
   const fixture = (sha, pulls) => writeFileSync(join(fixtures, sha), JSON.stringify(pulls))
   fixture(merge, [pull(15, 'nukewarrior')])
   fixture(head, [pull(15, 'nukewarrior')])
   fixture(squash, [pull(8, 'helper'), pull(9, 'Fixture'), pull(10, 'renovate[bot]', { type: 'Bot' }),
     pull(11, 'drafter', { merged: false }), pull(12, 'elsewhere', { base: 'other/project' })])
   fixture(tip, [pull(16, 'helper')])
+  writeFileSync(join(issueFixtures, '17'), JSON.stringify(issue(17, 'e4glet')))
+  writeFileSync(join(issueFixtures, '18'), JSON.stringify(issue(18, '9527La')))
+  writeFileSync(join(issueFixtures, '19'), JSON.stringify(issue(19, 'Fixture')))
+  writeFileSync(join(issueFixtures, '20'), JSON.stringify(issue(20, 'github-actions[bot]', { type: 'Bot' })))
+  writeFileSync(join(issueFixtures, '21'), JSON.stringify(issue(21, 'unmerged-pr-user', { isPR: true })))
   writeFileSync(join(dir, 'gh'), `#!/bin/sh
-sha=\${2#*/commits/}; sha=\${sha%/pulls}
-test "$sha" != "$FAIL" || exit 1
-if [ -f "$FIXTURES/$sha" ]; then cat "$FIXTURES/$sha"; else echo '[]'; fi
+case "$2" in
+  */commits/*/pulls)
+    sha=\${2#*/commits/}; sha=\${sha%/pulls}
+    test "$sha" != "$FAIL" || exit 1
+    if [ -f "$FIXTURES/$sha" ]; then cat "$FIXTURES/$sha"; else echo '[]'; fi
+    ;;
+  */issues/*)
+    num=\${2##*/issues/}
+    if [ "$num" = "$FAIL_ISSUE" ]; then echo "HTTP 500" >&2; exit 1; fi
+    if [ -f "$ISSUE_FIXTURES/$num" ]; then cat "$ISSUE_FIXTURES/$num"; else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+    ;;
+esac
 `, { mode: 0o700 })
-  const run = (prev, sha, fail = '') => execFileSync('bash', [join(__dirname, 'release-thanks.sh'), prev, sha], {
+  const run = (prev, sha, fail = '', failIssue = '') => execFileSync('bash', [join(__dirname, 'release-thanks.sh'), prev, sha], {
     cwd: repo, encoding: 'utf8', stdio: 'pipe',
-    env: { ...process.env, PATH: dir + ':' + process.env.PATH, FIXTURES: fixtures, FAIL: fail, GITHUB_REPOSITORY: 'fixture/project' },
+    env: { ...process.env, PATH: dir + ':' + process.env.PATH, FIXTURES: fixtures, ISSUE_FIXTURES: issueFixtures,
+      FAIL: fail, FAIL_ISSUE: failIssue, GITHUB_REPOSITORY: 'fixture/project' },
   })
-  assert.equal(run('v1.0.0', tip), '- 贡献者：感谢 @helper（#8、#16）、@nukewarrior（#15）\n')
+  assert.equal(
+    run('v1.0.0', tip),
+    '- 贡献者：感谢 @helper（[#8](https://github.com/fixture/project/pull/8)、[#16](https://github.com/fixture/project/pull/16)）、' +
+    '@nukewarrior（[#15](https://github.com/fixture/project/pull/15)）、' +
+    '@e4glet（[#17](https://github.com/fixture/project/issues/17)）、' +
+    '@9527La（[#18](https://github.com/fixture/project/issues/18)）\n',
+  )
   assert.equal(run('v1.0.0', direct), '')
   assert.equal(run('', tip), '')
   assert.throws(() => run('v1.0.0', tip, squash))
+  assert.throws(() => run('v1.0.0', tip, '', '17'))
   const workflow = readFileSync(join(__dirname, '../workflows/go-binaries.yml'), 'utf8')
   assert.match(workflow, /bash \.github\/scripts\/release-thanks\.sh "\$PREV" "\$GITHUB_SHA"/)
-  assert.match(readFileSync(join(__dirname, '../workflows/main-release.yml'), 'utf8'), /^      pull-requests: read$/m)
+  assert.match(workflow, /^      issues: read/m)
+  const mainRelease = readFileSync(join(__dirname, '../workflows/main-release.yml'), 'utf8')
+  assert.match(mainRelease, /^      issues: read$/m)
+  assert.match(mainRelease, /^      pull-requests: read$/m)
 })
