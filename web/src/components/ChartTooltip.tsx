@@ -3,7 +3,65 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 // 统一的语义化图表提示气泡：与 HeroUI 浮层配色、圆角和深浅色主题保持一致。
-import type { ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
+import { placeChartTooltip } from '../lib/chart'
+
+export function ChartTooltipPortal({ chartRef, scrollRef, coordinate, children }: {
+  chartRef: RefObject<HTMLElement | null>
+  scrollRef?: RefObject<HTMLElement | null>
+  coordinate?: { x?: number; y?: number }
+  children: ReactNode
+}) {
+  const tipRef = useRef<HTMLDivElement>(null)
+  const applyRef = useRef<() => void>(() => {})
+  const x = coordinate?.x
+  const y = coordinate?.y
+
+  useLayoutEffect(() => {
+    const apply = () => {
+      const tip = tipRef.current
+      const chart = chartRef.current
+      if (!tip || !chart) return
+      const pos = placeChartTooltip(
+        chart.getBoundingClientRect(),
+        { x, y },
+        { width: tip.offsetWidth, height: tip.offsetHeight },
+        { width: window.innerWidth, height: window.innerHeight },
+        scrollRef?.current?.getBoundingClientRect(),
+      )
+      if (!pos) {
+        tip.style.visibility = 'hidden'
+        return
+      }
+      tip.style.transform = `translate3d(${Math.round(pos.left)}px, ${Math.round(pos.top)}px, 0)`
+      tip.style.visibility = 'visible'
+    }
+    applyRef.current = apply
+    apply()
+  })
+
+  useLayoutEffect(() => {
+    const onViewportChange = () => applyRef.current()
+    window.addEventListener('scroll', onViewportChange, true)
+    window.addEventListener('resize', onViewportChange)
+    return () => {
+      window.removeEventListener('scroll', onViewportChange, true)
+      window.removeEventListener('resize', onViewportChange)
+    }
+  }, [chartRef, scrollRef])
+
+  if (typeof document === 'undefined') return null
+  return createPortal(
+    <div
+      ref={tipRef}
+      style={{ position: 'fixed', top: 0, left: 0, visibility: 'hidden', pointerEvents: 'none', zIndex: 50 }}
+    >
+      {children}
+    </div>,
+    document.body,
+  )
+}
 
 export function ChartTooltipCard({ title, footer, className = '', children }: {
   title: ReactNode

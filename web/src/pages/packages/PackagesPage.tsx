@@ -5,7 +5,7 @@
 // 积分构成：积分到期分布（按剩余天数、账号分色）、账号对比卡片、单账号逐包明细。
 // 数据逐账号实时查上游（慢），与账号池页的到期提醒共用一份缓存：第一次进来自动查，之后切回来直接用缓存
 // 并标出数据年龄，点「刷新」才实时查（同上游 8391a05）。
-import { memo, useCallback, useMemo } from 'react'
+import { memo, useCallback, useMemo, useRef, type RefObject } from 'react'
 import { Accordion, Card, Chip, Label, ListBox, Select, Table } from '@heroui/react'
 import { useReducedMotion } from 'motion/react'
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
@@ -22,7 +22,7 @@ import {
 import { useAccountNames, useConfig, useOverview, usePackages, useProviders } from '../../lib/queries'
 import { targetName } from '../../lib/targets'
 import type { CreditPackage, PackageAccount } from '../../lib/types'
-import { ChartTooltipCard, ChartTooltipRow } from '../../components/ChartTooltip'
+import { ChartTooltipCard, ChartTooltipPortal, ChartTooltipRow } from '../../components/ChartTooltip'
 import { BusyButton, Empty, Loaded } from '../../components/Feedback'
 import { Hint } from '../../components/Hint'
 import { Panel } from '../../components/Panel'
@@ -96,26 +96,32 @@ function sourceColors(list: PackageAccount[]) {
 
 interface ExpiryRow { label: string; total: string; days: number; row: CreditDayRow; [uid: string]: unknown }
 
-function ExpiryTip({ active, payload, colors }: TipProps & { colors: Map<string, string> }) {
+function ExpiryTip({ active, payload, coordinate, colors, chartRef, scrollRef }: TipProps & {
+  colors: Map<string, string>
+  chartRef: RefObject<HTMLDivElement | null>
+  scrollRef: RefObject<HTMLDivElement | null>
+}) {
   const r = payload?.[0]?.payload as ExpiryRow | undefined
   if (!active || !r) return null
   const segs = r.row.segments
   return (
-    <ChartTooltipCard
-      title={`${r.label} · 共 ${r.total} 积分`}
-      footer={segs.length > 8 ? `…另有 ${segs.length - 8} 段` : undefined}
-      className="max-w-80"
-    >
-      {segs.slice(0, 8).map((s, i) => (
-        <ChartTooltipRow
-          key={i}
-          color={colors.get(s.uid) ?? VIZ_OTHER}
-          label={`${s.accountName} · ${s.source}`}
-          value={fmtTok(s.amount)}
-          sub={`到期 ${pkExpiryDateTime(s.expiresAt)}（${pkExpiryText(s.expiresAt)}）`}
-        />
-      ))}
-    </ChartTooltipCard>
+    <ChartTooltipPortal chartRef={chartRef} scrollRef={scrollRef} coordinate={coordinate}>
+      <ChartTooltipCard
+        title={`${r.label} · 共 ${r.total} 积分`}
+        footer={segs.length > 8 ? `…另有 ${segs.length - 8} 段` : undefined}
+        className="max-w-80"
+      >
+        {segs.slice(0, 8).map((s, i) => (
+          <ChartTooltipRow
+            key={i}
+            color={colors.get(s.uid) ?? VIZ_OTHER}
+            label={`${s.accountName} · ${s.source}`}
+            value={fmtTok(s.amount)}
+            sub={`到期 ${pkExpiryDateTime(s.expiresAt)}（${pkExpiryText(s.expiresAt)}）`}
+          />
+        ))}
+      </ChartTooltipCard>
+    </ChartTooltipPortal>
   )
 }
 
@@ -129,6 +135,8 @@ function CompareAgeDesc({ count, updatedAt }: { count: number; updatedAt: number
 // now 取数据拉取时刻：剩余天数按查询那一刻算，与旧版一致；memo + useMemo 稳定引用，切换明细排序不重播柱状图动画
 const ExpiryDistribution = memo(function ExpiryDistribution({ list, now }: { list: PackageAccount[]; now: number }) {
   const reducedMotion = useReducedMotion()
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const chartRef = useRef<HTMLDivElement>(null)
   const summary = useMemo(() => summarizeCreditDays(list, now), [list, now])
   const colors = useMemo(() => pkAccountColorMap(list), [list])
   const uids = useMemo(
@@ -140,7 +148,10 @@ const ExpiryDistribution = memo(function ExpiryDistribution({ list, now }: { lis
     for (const s of row.segments) d[s.uid] = ((d[s.uid] as number | undefined) ?? 0) + s.amount
     return d
   }), [summary])
-  const renderTip = useCallback((props: TipProps) => <ExpiryTip {...props} colors={colors} />, [colors])
+  const renderTip = useCallback(
+    (props: TipProps) => <ExpiryTip {...props} colors={colors} chartRef={chartRef} scrollRef={scrollRef} />,
+    [colors],
+  )
   // 图例：前 8 个账号各占一色；第 9 个起同为「其他」灰，合并成一项（名字在悬停明细里）
   const inChart = list.filter((a) => uids.includes(a.uid))
   const legend = inChart.filter((a) => colors.get(a.uid) !== VIZ_OTHER)
@@ -155,19 +166,21 @@ const ExpiryDistribution = memo(function ExpiryDistribution({ list, now }: { lis
         <span className="flex-1 text-center">各账号该批剩余</span>
         <span className="w-16 shrink-0 text-right">剩余积分</span>
       </div>
-      <div className="max-h-72 overflow-y-auto overscroll-contain">
-        <ResponsiveContainer width="100%" height={data.length * 30 + 8}>
-          <BarChart data={data} layout="vertical" margin={{ top: 4, right: 0, bottom: 4, left: 0 }} barCategoryGap={9}>
-            <XAxis type="number" hide />
-            <YAxis yAxisId="days" type="category" dataKey="label" width={64} tick={tick} tickLine={false} axisLine={false} />
-            <YAxis yAxisId="total" type="category" dataKey="total" orientation="right" width={64} tick={{ ...tick, fontFamily: 'ui-monospace, monospace' }} tickLine={false} axisLine={false} />
-            <Tooltip content={renderTip} cursor={{ fill: 'var(--surface-secondary)' }} />
-            {uids.map((uid) => (
-              // 不按剩余天数调透明度：天数已由行标签表示，再淡化会让账号色（按不透明校验过）在快到期的几行里分不清
-              <Bar key={uid} yAxisId="days" dataKey={uid} stackId="c" fill={colors.get(uid)} stroke="var(--surface)" strokeWidth={1} isAnimationActive={!reducedMotion} animationDuration={420} />
-            ))}
-          </BarChart>
-        </ResponsiveContainer>
+      <div ref={scrollRef} className="max-h-72 overflow-x-hidden overflow-y-auto overscroll-contain">
+        <div ref={chartRef}>
+          <ResponsiveContainer width="100%" height={data.length * 30 + 8}>
+            <BarChart data={data} layout="vertical" margin={{ top: 4, right: 0, bottom: 4, left: 0 }} barCategoryGap={9}>
+              <XAxis type="number" hide />
+              <YAxis yAxisId="days" type="category" dataKey="label" width={64} tick={tick} tickLine={false} axisLine={false} />
+              <YAxis yAxisId="total" type="category" dataKey="total" orientation="right" width={64} tick={{ ...tick, fontFamily: 'ui-monospace, monospace' }} tickLine={false} axisLine={false} />
+              <Tooltip axisId="days" content={renderTip} cursor={{ fill: 'var(--surface-secondary)' }} wrapperStyle={{ display: 'none' }} isAnimationActive={false} />
+              {uids.map((uid) => (
+                // 不按剩余天数调透明度：天数已由行标签表示，再淡化会让账号色（按不透明校验过）在快到期的几行里分不清
+                <Bar key={uid} yAxisId="days" dataKey={uid} stackId="c" fill={colors.get(uid)} stroke="var(--surface)" strokeWidth={1} isAnimationActive={!reducedMotion} animationDuration={420} />
+              ))}
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
       </div>
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
         {legend.map((a) => (
