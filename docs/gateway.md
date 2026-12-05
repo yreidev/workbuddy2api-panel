@@ -205,11 +205,16 @@ Claude Code、Codex 等客户端会在系统提示词里放固定模板句，上
 
 名单来自本次请求声明的工具和会话历史里出现过的工具名。另有三条前提：本回合上游没有给出任何结构化调用、块内不夹带正文、非流式要求 `finish_reason` 为 `stop`。**任何一条不满足都原样透出**，未闭合、参数畸形、超长（>256KB）一律不动。
 
+此外，当上游在长上下文或思维链切分中只往 `content` 漏出无配对开始标签的**孤立结束标签**（`</PIPE>DSML<PIPE> invoke>`、`</PIPE>DSML<PIPE> calls>`、`</PIPE>DSML<PIPE> parameter>`）时：
+- 若本回合已有可见正文或工具调用，网关仅剥离孤立结束标签并记一行 `WARN` 日志，避免脏标记落进客户端会话历史；
+- 若剥离后整条回复既无可见正文也无任何 `tool_calls`，网关按上游残缺流报错收尾（流式发 `error` 帧，Responses 转成 `response.failed`、Anthropic 转成 `error`；非流式回 `502 upstream_parse`），写入请求记录的 `error` 字段且不冷却账号，避免客户端静默空转。
+
 命中与否各记一行日志，便于排查：
 
 ```text
 INFO: [server] stream ...: repaired N native tool call(s) from assistant text (tool names known=K)
 WARN: [server] stream ...: saw M native tool call block(s) but repaired none (tool names known=K)
+WARN: [server] stream ...: stripped K orphan native tool call closing tag(s) ... (tool names known=K)
 ```
 
 ## 流式输出

@@ -470,3 +470,94 @@ func readAll(r *http.Request) ([]byte, error) {
 	r.Body = io.NopCloser(bytes.NewReader(b))
 	return b, err
 }
+
+// TestResponsesOrphanClosingTagsFailsInsteadOfSilentTurn 覆盖 issue #16 端到端链路：
+// 上游仅吐出孤立的 DSML 闭合标记而无配对开始标记与结构化 tool_calls 时，
+//   - 流式 /v1/responses 转成 response.failed（不发 response.completed），请求记录记 stream_error，账号不冷却；
+//   - 非流式 /v1/responses 回 502 upstream_parse，请求记录记 http_error；
+//   - 带正常可见正文时仅剥离孤立闭合标记，照常 response.completed。
+func TestResponsesOrphanClosingTagsFailsInsteadOfSilentTurn(t *testing.T) {
+	const pipe = "\uFF5C\uFF5C"
+	orphanText := "\n</" + pipe + "DSML" + pipe + " invoke>\n</" + pipe + "DSML" + pipe + " calls>"
+	orphanJSON, _ := json.Marshal(orphanText)
+	orphanSSE := chunk(`{"role":"assistant","reasoning_content":"先想一下"}`, "") +
+		chunk(`{"content":`+string(orphanJSON)+`}`, "") +
+		chunk(`{}`, "stop") + usageTail
+
+	t.Run("stream_orphan_only_emits_response_failed", func(t *testing.T) {
+		rlog := reqlog.New(reqlog.Config{})
+		t.Cleanup(rlog.Close)
+		p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999})
+		up := newFakeUpstream(t, func(string) (int, string, bool) { return 200, orphanSSE, true })
+		h := NewHandler(Config{Pool: p, Upstream: up, RequestLog: rlog})
+
+		rec := post(h, "/v1/responses", codexBody)
+		body := rec.Body.String()
+		if strings.Contains(body, "\uFF5C") {
+			t.Fatalf("响应流仍残留 DSML 闭合标记: %s", body)
+		}
+		if strings.Contains(body, "response.completed") {
+			t.Fatalf("纯孤立闭合标记不得发 response.completed 造成客户端空转: %s", body)
+		}
+		if !strings.Contains(body, "event: response.failed") || !strings.Contains(body, "orphan native tool call") {
+			t.Fatalf("应发出 response.failed 说明原因: %s", body)
+		}
+		snap := rlog.Snapshot()
+		if len(snap.Recent) != 1 || snap.Recent[0].Outcome != reqlog.OutcomeStreamError || !strings.Contains(snap.Recent[0].Error, "orphan") {
+			t.Fatalf("请求记录未记 stream_error: %+v", snap.Recent)
+		}
+		if p.Pick() == nil {
+			t.Fatal("模型偶发孤立标记不应冷却账号")
+		}
+	})
+
+	t.Run("nonstream_orphan_only_returns_502", func(t *testing.T) {
+		rlog := reqlog.New(reqlog.Config{})
+		t.Cleanup(rlog.Close)
+		p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999})
+		up := newFakeUpstream(t, func(string) (int, string, bool) { return 200, orphanSSE, true })
+		h := NewHandler(Config{Pool: p, Upstream: up, RequestLog: rlog})
+
+		nonStreamBody := strings.Replace(codexBody, `"stream":true`, `"stream":false`, 1)
+		rec := post(h, "/v1/responses", nonStreamBody)
+		if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "orphan native tool call") {
+			t.Fatalf("非流式应回 502: code=%d body=%s", rec.Code, rec.Body)
+		}
+		snap := rlog.Snapshot()
+		if len(snap.Recent) != 1 || snap.Recent[0].Outcome != reqlog.OutcomeHTTPError {
+			t.Fatalf("请求记录未记 http_error: %+v", snap.Recent)
+		}
+	})
+
+	t.Run("stream_with_visible_prose_strips_and_completes", func(t *testing.T) {
+		withProse, _ := json.Marshal("已完成检查。" + orphanText)
+		proseSSE := chunk(`{"role":"assistant"}`, "") +
+			chunk(`{"content":`+string(withProse)+`}`, "") +
+			chunk(`{}`, "stop") + usageTail
+		h, _ := bridgeHandler(t, 200, proseSSE, true)
+
+		rec := post(h, "/v1/responses", codexBody)
+		body := rec.Body.String()
+		if strings.Contains(body, "\uFF5C") {
+			t.Fatalf("响应流仍残留 DSML 闭合标记: %s", body)
+		}
+		if !strings.Contains(body, "已完成检查。") || !strings.Contains(body, "response.completed") {
+			t.Fatalf("带可见正文时应正常完成: %s", body)
+		}
+	})
+
+	t.Run("anthropic_stream_orphan_only_emits_error_without_message_stop", func(t *testing.T) {
+		h, _ := bridgeHandler(t, 200, orphanSSE, true)
+		rec := post(h, "/v1/messages", strings.Replace(claudeBody, "%s", "true", 1))
+		body := rec.Body.String()
+		if strings.Contains(body, "\uFF5C") {
+			t.Fatalf("Anthropic 流仍残留 DSML 闭合标记: %s", body)
+		}
+		if strings.Contains(body, "message_stop") {
+			t.Fatalf("纯孤立闭合标记流不得提前发出 message_stop: %s", body)
+		}
+		if !strings.Contains(body, "event: error") || !strings.Contains(body, "orphan native tool call") {
+			t.Fatalf("Anthropic 流应发出 error 事件说明原因: %s", body)
+		}
+	})
+}

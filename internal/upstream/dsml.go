@@ -39,8 +39,11 @@
 //   - 本回合上游没有给出任何结构化 tool_calls（不覆盖真实调用）；
 //   - 非流式路径额外要求 finish_reason 为 stop（length 表示正文被截断，不作解释）。
 //
-// 任何一条不满足 → 原文逐字节原样透出。修复层绝不吞字节：所有「拿不准」的分支都
-// 走回吐路径。
+// 除完整块还原外，上游在长上下文/思维链切分偶发只往 content 漏出无配对开始标签的
+// 孤立闭合标记（</PIPE>DSML<PIPE> invoke> / calls> / parameter>）：此时无法还原工具
+// 调用，但放任透出会污染客户端历史并在无可见正文时造成回合静默空转。因此块外遇到完整
+// 的孤立闭合标记一律剥离并单独计入 Orphan；其余所有「拿不准」的分支（未闭合块、半截
+// 前缀、块内夹带正文、参数畸形）仍逐字节原样回吐。
 package upstream
 
 import (
@@ -95,13 +98,16 @@ type MarkupCall struct {
 // MarkupRepair 是流式与非流式共用的标记修复状态机。
 // 非并发安全：一条响应流一个实例。零值不可用，请用 NewMarkupRepair 构造。
 type MarkupRepair struct {
-	allowed      map[string]bool
-	allowUnknown bool
-	hold         string // 已确认可能属于标记、但还不足以判定的尾部缓冲
-	inBlock      bool   // 已消费掉 markupOpen，正在块内部累积
-	seen         int    // 识别到的标记块数（含被拒绝的）
-	rejected     int    // 识别到但未转换的块数（观测/排障用）
-	converted    int    // 已还原的调用数（观测用）
+	allowed        map[string]bool
+	allowUnknown   bool
+	hold           string // 已确认可能属于标记、但还不足以判定的尾部缓冲
+	inBlock        bool   // 已消费掉 markupOpen，正在块内部累积
+	seen           int    // 识别到的标记块数（含被拒绝的）
+	rejected       int    // 识别到但未转换的块数（观测/排障用）
+	converted      int    // 已还原的调用数（观测用）
+	orphan         int    // 块外剥离的孤立闭合标记数（观测/排障用）
+	hasVisibleText bool   // 透出的正文里是否出现过非空白可见字符
+	hasToolCalls   bool   // 非流式聚合响应里是否已有原生结构化 tool_calls
 }
 
 // NewMarkupRepair 按客户端声明的工具名构造修复器。
@@ -145,11 +151,25 @@ func (r *MarkupRepair) Rejected() int {
 	return r.rejected
 }
 
+// Orphan 返回本次流里在块外剥离掉的孤立闭合标记总数（观测/排障用）。
+func (r *MarkupRepair) Orphan() int {
+	if r == nil {
+		return 0
+	}
+	return r.orphan
+}
+
+// OrphanOnly 报告本次响应是否「剥离过孤立闭合标记，但整条响应既无可见正文也无工具调用」。
+// 调用方据此识别上游只吐出孤立闭合标记的残缺工具调用流，避免客户端静默空转。
+func (r *MarkupRepair) OrphanOnly() bool {
+	return r.Enabled() && r.orphan > 0 && r.converted == 0 && !r.hasToolCalls && !r.hasVisibleText
+}
+
 // Feed 吃进一段正文增量，返回「应当作为正文透出的部分」与「还原出来的工具调用」。
 // 调用方必须把返回的正文按原顺序写出，并把返回的调用按出现顺序转成 tool_call。
 //
 // 不变量：所有 Feed 的入参拼接后，等于「所有返回的正文 + Flush() + 被成功转换的
-// 标记块原文」。即除了被转换掉的标记块本身，一个字节都不会丢。
+// 标记块原文 + 被剥离的孤立闭合标记原文」。
 func (r *MarkupRepair) Feed(text string) (string, []MarkupCall) {
 	if !r.Enabled() {
 		return text, nil
@@ -160,20 +180,24 @@ func (r *MarkupRepair) Feed(text string) (string, []MarkupCall) {
 	var calls []MarkupCall
 	for {
 		if !r.inBlock {
-			i := markupStartCandidate(s)
+			i, tok, partial := markupNextToken(s)
 			if i < 0 {
 				emit.WriteString(s)
 				break
 			}
-			if len(s)-i < len(markupOpen) {
-				// 起点被截断在增量边界（上游把标记切成了两片）：留到下一片再判定。
+			if partial {
+				// 候选标记被截断在增量边界（上游把标记切成了两片）：留到下一片再判定。
 				emit.WriteString(s[:i])
 				r.hold = s[i:]
 				break
 			}
 			emit.WriteString(s[:i])
-			s = s[i+len(markupOpen):]
-			r.inBlock = true
+			s = s[i+len(tok):]
+			if tok == markupOpen {
+				r.inBlock = true
+			} else {
+				r.orphan++
+			}
 			continue
 		}
 		k := strings.Index(s, markupClose)
@@ -203,7 +227,11 @@ func (r *MarkupRepair) Feed(text string) (string, []MarkupCall) {
 		emit.WriteString(inner)
 		emit.WriteString(markupClose)
 	}
-	return emit.String(), calls
+	out := emit.String()
+	if strings.TrimSpace(out) != "" {
+		r.hasVisibleText = true
+	}
+	return out, calls
 }
 
 // Flush 在响应流结束时调用：把仍未判定的尾部缓冲原文交还。未闭合的块连同起始标记
@@ -218,29 +246,41 @@ func (r *MarkupRepair) Flush() string {
 	}
 	r.hold = ""
 	r.inBlock = false
+	if strings.TrimSpace(out) != "" {
+		r.hasVisibleText = true
+	}
 	return out
 }
 
-// markupStartCandidate 返回 s 中最早的「可能是 markupOpen 起点」的下标：该位置之后
-// 要么正好是完整的 markupOpen，要么是 markupOpen 的一个前缀（被增量边界截断）。
-// 没有候选返回 -1。
-func markupStartCandidate(s string) int {
+var markupOuterTokens = [...]string{
+	markupOpen,
+	markupClose,
+	markupInvokeClose,
+	markupParamClose,
+}
+
+// markupNextToken 扫描块外文本 s 中最早出现的 DSML 块外候选标记（markupOpen 或孤立闭合标记）：
+//   - 命中完整标记：返回 (i, tok, false)；
+//   - 尾部是某个候选标记的前缀（被流式增量边界截断）：返回 (i, "", true)；
+//   - 无候选：返回 (-1, "", false)。
+func markupNextToken(s string) (idx int, token string, partial bool) {
 	for i := 0; i < len(s); i++ {
 		if s[i] != '<' {
 			continue
 		}
 		rest := s[i:]
-		if len(rest) >= len(markupOpen) {
-			if rest[:len(markupOpen)] == markupOpen {
-				return i
+		for _, tok := range markupOuterTokens {
+			if len(rest) >= len(tok) && rest[:len(tok)] == tok {
+				return i, tok, false
 			}
-			continue
 		}
-		if strings.HasPrefix(markupOpen, rest) {
-			return i
+		for _, tok := range markupOuterTokens {
+			if len(rest) < len(tok) && strings.HasPrefix(tok, rest) {
+				return i, "", true
+			}
 		}
 	}
-	return -1
+	return -1, "", false
 }
 
 // parseMarkupBlock 解析 calls 块内部（外层起止标记之间的内容）。
@@ -410,7 +450,7 @@ func ToolNameAllowlist(body []byte) map[string]bool {
 // 不完整，本来也解析不出来，这里只是把语义写明确）。
 //
 // 工具名判定按 allowed/allowUnknown 走严格或弱判定（见 NewMarkupRepair）。
-// 返回本次使用的修复器，调用方据 Converted/Seen/Rejected 记观测。
+// 返回本次使用的修复器，调用方据 Converted/Seen/Rejected/Orphan/OrphanOnly 记观测或判残缺。
 func RepairAggregatedResponse(resp map[string]any, allowed map[string]bool, allowUnknown bool) *MarkupRepair {
 	r := NewMarkupRepair(allowed, allowUnknown)
 	if !r.Enabled() {
@@ -430,18 +470,29 @@ func RepairAggregatedResponse(resp map[string]any, allowed map[string]bool, allo
 			continue
 		}
 		if len(messageToolCalls(msg)) > 0 {
+			r.hasToolCalls = true
 			continue
 		}
 		if fr, _ := c["finish_reason"].(string); fr != "stop" {
+			if txt, _ := msg["content"].(string); strings.TrimSpace(txt) != "" {
+				r.hasVisibleText = true
+			}
 			continue
 		}
 		text, _ := msg["content"].(string)
 		if text == "" || !strings.Contains(text, markupPipe) {
+			if strings.TrimSpace(text) != "" {
+				r.hasVisibleText = true
+			}
 			continue
 		}
+		beforeOrphan := r.orphan
 		emit, calls := r.Feed(text)
 		emit += r.Flush()
 		if len(calls) == 0 {
+			if r.orphan > beforeOrphan {
+				msg["content"] = emit
+			}
 			continue
 		}
 		msg["content"] = emit

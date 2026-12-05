@@ -1199,3 +1199,45 @@ func TestStreamWithoutMarkupRepairIsUnchanged(t *testing.T) {
 		t.Fatalf("未声明 tools 时输出被改动\nbase=%s\ngot =%s", base.Body.String(), disabled.Body.String())
 	}
 }
+
+// TestStreamMarkupRepairOrphanOnlyFailsStream 整条流除空白外只有孤立闭合标记且无 tool_calls：
+// 剥离标记、扣住 stop 收尾并在流尾改发 error 帧 + 返回 IsOrphanMarkupError（issue #16）。
+func TestStreamMarkupRepairOrphanOnlyFailsStream(t *testing.T) {
+	chunks := []string{"\n" + markupInvokeClose[:10], markupInvokeClose[10:] + "\n" + markupClose}
+	raw := upstreamSSEWithContent(chunks, "stop")
+
+	repair := NewMarkupRepair(testTools, true)
+	rec := httptest.NewRecorder()
+	err := StreamHint(rec, strings.NewReader(raw), nil, WithMarkupRepair(repair))
+	if !IsOrphanMarkupError(err) {
+		t.Fatalf("err = %v, want IsOrphanMarkupError", err)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, markupPipe) {
+		t.Fatalf("流中仍残留 DSML 标记: %s", body)
+	}
+	if strings.Contains(body, `"finish_reason":"stop"`) {
+		t.Fatalf("残缺流不得提前发出 finish_reason=stop: %s", body)
+	}
+	if !strings.Contains(body, `"code":"upstream_parse"`) || !strings.Contains(body, "data: [DONE]") {
+		t.Fatalf("应写出 upstream_parse 错误帧与 [DONE]: %s", body)
+	}
+}
+
+// TestStreamMarkupRepairOrphanWithProseCompletes 含可见正文时仅剥离孤立闭合标记，正常 stop 收尾。
+func TestStreamMarkupRepairOrphanWithProseCompletes(t *testing.T) {
+	raw := upstreamSSEWithContent([]string{"已完成检查。\n" + markupInvokeClose + "\n" + markupClose}, "stop")
+
+	repair := NewMarkupRepair(testTools, true)
+	rec := httptest.NewRecorder()
+	if err := StreamHint(rec, strings.NewReader(raw), nil, WithMarkupRepair(repair)); err != nil {
+		t.Fatalf("含可见正文时不应报错: %v", err)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, markupPipe) {
+		t.Fatalf("流中仍残留 DSML 标记: %s", body)
+	}
+	if !strings.Contains(body, `"finish_reason":"stop"`) {
+		t.Fatalf("应正常保留 finish_reason=stop: %s", body)
+	}
+}

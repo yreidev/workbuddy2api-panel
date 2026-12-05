@@ -1518,6 +1518,16 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.outcome = reqlog.OutcomeStreamError
 				st.errMsg = "upstream returned an empty stream (200 with no frames)"
 				log.Printf("WARN: [server] stream acct=%s model=%s: empty upstream stream (200+0 frames)", logfmt.Label(acct.UID, acct.Nickname), bareModel)
+			case upstream.IsOrphanMarkupError(sErr):
+				// 上游只吐出孤立的 DSML 闭合标记（剥离后既无可见正文也无任何 tool_calls）：
+				// StreamHint 已在流尾写 error 帧（Responses 翻成 response.failed，Anthropic
+				// 翻成 error），防止客户端回合静默空转；此处记为 stream_error 供面板排障，
+				// 但不冷却账号（属模型偶发长上下文截断幻觉，非账号限流或失效）。
+				st.status = http.StatusBadGateway
+				st.outcome = reqlog.OutcomeStreamError
+				st.errMsg = fmt.Sprintf("upstream returned %d orphan native tool call closing tag(s) without call body", repair.Orphan())
+				log.Printf("WARN: [server] stream acct=%s model=%s: stripped %d orphan native tool call closing tag(s) with empty response (tool names known=%d)",
+					logfmt.Label(acct.UID, acct.Nickname), bareModel, repair.Orphan(), len(declaredTools))
 			case errFrame != "":
 				// 上游以 error 帧报错（6004 限流 / 内容拦截 / 审核）：按帧内容分类并
 				// 处置账号——**不记成功、不清 11102 负缓存、不绑粘性**。此前这些动作
@@ -1572,6 +1582,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				log.Printf("WARN: [server] stream acct=%s model=%s: saw %d native tool call block(s) but repaired none (tool names known=%d)",
 					logfmt.Label(acct.UID, acct.Nickname), bareModel, m, len(declaredTools))
 			}
+			if k := repair.Orphan(); k > 0 && !upstream.IsOrphanMarkupError(sErr) {
+				log.Printf("WARN: [server] stream acct=%s model=%s: stripped %d orphan native tool call closing tag(s) from assistant text (tool names known=%d)",
+					logfmt.Label(acct.UID, acct.Nickname), bareModel, k, len(declaredTools))
+			}
 			st.ttfb = stats.TTFB()
 			// usage 缺失时保留 chatStat.toks 的 -1 哨兵（观测缺失 → 显示 "-"），
 			// 不写入零值——否则「没观测到 usage」被伪造成「测得 0 token」，
@@ -1605,12 +1619,38 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 只在「没有结构化 tool_calls」且「finish_reason 为 stop」时生效（见 dsml.go）；
 		// 名单为空时走弱判定（tools 声明在中转环节丢失是常态）。
 		mrepair := upstream.RepairAggregatedResponse(resp, declaredTools, true)
+		if mrepair.OrphanOnly() {
+			credit, _, hasCredit := usageCreditTotal(resp)
+			if usage, ok := resp["usage"].(map[string]any); ok {
+				if hit, miss, okC := upstream.UsageCacheTokens(usage); okC {
+					st.cacheHit, st.cacheMiss, st.hasCache = int64(hit), int64(miss), true
+				}
+			}
+			recordAttempt(acct.UID, usageDeltaFromResponse(resp), credit, hasCredit, attemptStarted, 0)
+			if hasCredit {
+				st.credit = credit
+				st.hasCredit = true
+			}
+			msg := fmt.Sprintf("upstream returned %d orphan native tool call closing tag(s) without call body", mrepair.Orphan())
+			log.Printf("WARN: [server] non-stream acct=%s model=%s: stripped %d orphan native tool call closing tag(s) with empty response (tool names known=%d)",
+				logfmt.Label(acct.UID, acct.Nickname), bareModel, mrepair.Orphan(), len(declaredTools))
+			writeOpenAIError(w, http.StatusBadGateway, "upstream_parse", msg)
+			st.status = http.StatusBadGateway
+			st.outcome = reqlog.OutcomeHTTPError
+			st.toks = completionTokens(resp)
+			st.errMsg = msg
+			return
+		}
 		if n := mrepair.Converted(); n > 0 {
 			log.Printf("INFO: [server] non-stream model=%s: repaired %d native tool call(s) from assistant text (tool names known=%d)",
 				bareModel, n, len(declaredTools))
 		} else if m := mrepair.Seen(); m > 0 {
 			log.Printf("WARN: [server] non-stream model=%s: saw %d native tool call block(s) but repaired none (tool names known=%d)",
 				bareModel, m, len(declaredTools))
+		}
+		if k := mrepair.Orphan(); k > 0 {
+			log.Printf("WARN: [server] non-stream acct=%s model=%s: stripped %d orphan native tool call closing tag(s) from assistant text (tool names known=%d)",
+				logfmt.Label(acct.UID, acct.Nickname), bareModel, k, len(declaredTools))
 		}
 		if rememberTurn {
 			h.turns.Remember(sessKey, turn, chatMeta.ConversationRequestID, upstream.ResponseToolCallIDs(resp))
