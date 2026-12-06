@@ -8,6 +8,14 @@
 
 条目按「新增 / 变更 / 弃用 / 移除 / 修复 / 安全」分组。面板的更新提醒读的就是这份文件，发版规则见[发版与版本号](releasing.md)。
 
+## [1.16.0-beta.4] - 2026-12-06
+
+预发布测试版，向下兼容 `1.16.0-beta.3`，升级后不用改配置，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.0-beta.4`，固定下载链接与 `latest` 仍指向最近的正式版；面板将更新通道切至 `prerelease` 后可检测并一键更新本版本。
+
+### 修复
+
+- 修复 Trae 国内版账号每日签到因沿用网页端请求头与 `req_source=3` 稳定报 `code=9004`、以及 36 位 UUIDv4 设备 ID 无法通过上游 15／16 位数字 `did` 校验报 `code=9074` 的问题：签到请求对齐官方桌面端协议，新发起 Trae 网页授权默认生成 16 位十进制数字 `device_id`；已有旧账号可重新网页授权登录，或在「账号池 → 设置 → Trae 签到设备 ID（did）」中直接粘贴本地 Trae CN／TRAE SOLO CN 客户端 `User/globalStorage/storage.json`（或 `iCubeAuthInfo://icube-dc:<did>`，修改不影响已保存凭证的刷新密钥；每台设备每日限签 1 个账号，同设备签第 2 个号会拦截提示 `code=9095`）（[#19](https://github.com/yreidev/workbuddy2api-panel/issues/19)），详见[多平台上游](multi-platform.md)与[官方客户端对照](official-client.md)。
+
 ## [1.16.0-beta.3] - 2026-12-05
 
 预发布测试版，向下兼容 `1.16.0-beta.2`，升级后不用改配置，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.0-beta.3`，固定下载链接与 `latest` 仍指向最近的正式版；面板将更新通道切至 `prerelease` 后可检测并一键更新本版本。
