@@ -271,9 +271,39 @@ export function cstDay(nowMs: number): string {
   return new Date(nowMs + 8 * 3600_000).toISOString().slice(0, 10)
 }
 
-/** 平台账号是否支持网关每日签到（当前仅 Trae 国内版开放官方网页签到接口） */
+/** 平台账号是否支持网关每日签到（当前仅 Trae 国内版开放官方桌面端每日签到接口） */
 export function supportsProviderCheckin(targets: readonly string[]): boolean {
   return targets.includes('traework:cn') || targets.includes('traecode:cn')
+}
+
+const TRAE_STORAGE_DID_PREFIX = 'iCubeAuthInfo://icube-dc:'
+
+/**
+ * 从用户粘贴的文本（纯数字、iCubeAuthInfo://icube-dc:<did> 键名或整份 storage.json）中提取唯一的 15～19 位正整数 did；
+ * 若包含该前缀但无法唯一提取合法数字，原样返回以交由后端给出具体校验报错。
+ */
+export function normalizeTraeDeviceIdInput(raw: string): string {
+  const s = raw.trim()
+  if (!s || /^[1-9]\d{14,18}$/.test(s)) return s
+  const ids = new Set<string>()
+  if (s.startsWith('{')) {
+    try {
+      const obj = JSON.parse(s) as unknown
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        for (const k of Object.keys(obj)) {
+          if (k.startsWith(TRAE_STORAGE_DID_PREFIX)) ids.add(k.slice(TRAE_STORAGE_DID_PREFIX.length).trim())
+        }
+      }
+    } catch { /* 非完整 JSON 走下方键名提取 */ }
+  }
+  if (!ids.size) {
+    for (const m of s.matchAll(/iCubeAuthInfo:\/\/icube-dc:(\d+)/g)) ids.add(m[1])
+  }
+  if (ids.size === 1) {
+    const [only] = ids
+    if (/^[1-9]\d{14,18}$/.test(only)) return only
+  }
+  return raw
 }
 
 export function providerCheckinDoneToday(c: ProviderCheckinStatus | undefined, nowMs: number): boolean {

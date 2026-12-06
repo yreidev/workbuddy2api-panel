@@ -356,6 +356,9 @@ func TestProviderCheckinPanelAndBatch(t *testing.T) {
 	p, _ := newPanelFor(t, Config{Providers: manager})
 	autoWantCode(t, postJSON(t, p, "/panel/api/providers/accounts/missing/checkin", `{}`), 404)
 	autoWantCode(t, postJSON(t, p, "/panel/api/providers/accounts/"+qoderID+"/checkin", `{}`), 422)
+	autoWantCode(t, postJSON(t, p, "/panel/api/providers/accounts/"+traeID, `{"name":"Trae号","checkin_device_id":"bad-did"}`), 409)
+	autoWantCode(t, postJSON(t, p, "/panel/api/providers/accounts/"+traeID, `{"name":"Trae号","checkin_device_id":"iCubeAuthInfo://icube-dc:7483920192837465"}`), 200)
+	autoWantCode(t, postJSON(t, p, "/panel/api/providers/login", `{"target":"traework:cn","device_id":"bad-did"}`), 400)
 
 	res := postJSON(t, p, "/panel/api/providers/accounts/"+traeID+"/checkin", `{}`)
 	autoWantCode(t, res, 200)

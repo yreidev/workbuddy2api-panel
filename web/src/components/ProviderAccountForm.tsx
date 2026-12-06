@@ -7,6 +7,7 @@ import { ArrowUpRightFromSquare, Copy } from '@gravity-ui/icons'
 import { Button, Description, Input, Label, ListBox, Select, Tabs, TextArea, TextField, toast, Typography } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { post } from '../lib/api'
+import { normalizeTraeDeviceIdInput, supportsProviderCheckin } from '../lib/accounts'
 import { copyText } from '../lib/clipboard'
 import { toastError } from '../lib/hooks'
 import { qk, useProxies } from '../lib/queries'
@@ -24,9 +25,11 @@ export function ProviderAccountForm({ target }: { target: string }) {
   const [credential, setCredential] = useState('')
   const [name, setName] = useState('')
   const [proxyID, setProxyID] = useState('')
+  const [deviceID, setDeviceID] = useState('')
   const [login, setLogin] = useState<Login | null>(null)
   const [callback, setCallback] = useState('')
   const [busy, setBusy] = useState(false)
+  const canCheckin = supportsProviderCheckin([target])
   const invalidateMutated = () => {
     void qc.invalidateQueries({ queryKey: qk.providers })
     void qc.invalidateQueries({ queryKey: qk.models })
@@ -100,8 +103,15 @@ export function ProviderAccountForm({ target }: { target: string }) {
       <Tabs.Panel id="login" className="pt-4">
         <div className="flex flex-col gap-4">
           {proxyPicker}
+          {canCheckin && (
+            <TextField value={deviceID} onChange={(v) => setDeviceID(v.includes('iCubeAuthInfo://icube-dc:') ? normalizeTraeDeviceIdInput(v) : v)}>
+              <Label>Trae 设备 ID（did，可选）</Label>
+              <Input placeholder="留空自动生成；签到需官方客户端 15～16 位数字 did" />
+              <Description>可粘贴本地 Trae CN 客户端 User/globalStorage/storage.json 中的 iCubeAuthInfo://icube-dc:&lt;did&gt; 或整份文件内容；每台设备每日限签 1 个账号。</Description>
+            </TextField>
+          )}
           <div className="flex flex-wrap gap-2">
-            <BusyButton busy={busy} isDisabled={requireBound && !proxyID} onPress={() => void run(async () => { setLogin(await post<Login>('providers/login', { target, proxy_id: proxyID })); setCallback('') })}>网页授权登录</BusyButton>
+            <BusyButton busy={busy} isDisabled={requireBound && !proxyID} onPress={() => void run(async () => { setLogin(await post<Login>('providers/login', { target, proxy_id: proxyID, device_id: canCheckin ? normalizeTraeDeviceIdInput(deviceID).trim() : '' })); setCallback('') })}>网页授权登录</BusyButton>
           </div>
           {login && <div className="flex flex-col gap-3 rounded-lg border border-separator p-3">
             <p className="text-sm">在浏览器打开 {targetName(login.target)} 官方授权页并完成登录：</p>

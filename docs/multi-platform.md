@@ -115,7 +115,7 @@ Qoder 国际版读取模型目录时，连接失败或 HTTP 502／503／504 会�
 | 入口 | 多平台行为 |
 |---|---|
 | 添加账号、账号池 | 六个目标统一入口；产品、地区、分组、名称筛选；多通道账号只计一次 |
-| 账号设置与批量操作 | 暂停／恢复、停用／解冻、分组、优先级、不接的完整模型名（支持 `*`）、显式代理、移除；刷新保护不可用解冻绕过，在途账号不可改动 |
+| 账号设置与批量操作 | 暂停／恢复、停用／解冻、分组、优先级、不接的完整模型名（支持 `*`）、显式代理、Trae 国内版签到设备 ID（`did`）、移除；刷新保护不可用解冻绕过，在途账号不可改动 |
 | 凭证导出与导入 | 管理员显式导出选中账号的全部产品通道，响应 `Cache-Control: no-store`；重新导入 JSON 数组逐项报告结果，已有账号保留设置，新账号恢复文件中的设置；导出文件含真实凭证，需妥善保管 |
 | 模型与档位 | `/panel/api/models` 合并全部启用平台目录并按完整模型名去重；重新获取强制刷新；一个目标失败时保留其他结果并展示错误，全部失败报 502、没有启用账号报 503 |
 | 模型元数据与状态 | 显示产品、地区和完整调用名，支持产品／地区筛选；不从 WorkBuddy 复制价格或思考能力；新平台的工具标签表示适配协议，真实能力仍需验收；状态取最近请求，HTTP 200 中途流错误仍显示失败 |
@@ -125,7 +125,7 @@ Qoder 国际版读取模型目录时，连接失败或 HTTP 502／503／504 会�
 | 代理 | 授权、导入、刷新、目录与推理统一使用账号显式代理；账号卡片显示代理阻断，代理页显示新平台绑定；不自动套用 WorkBuddy 默认池与容量策略 |
 | 配置与运行日志 | 共用服务、鉴权、日志、测活排程和三协议入口；平台账号参数在账号设置中维护，运行日志保持同一入口 |
 | 积分构成 | Trae 国内账号额度、Qoder 国内／国际额度按账号独立展示，含余额、已用、总额、更新时间及返回的额度包／周期；WorkBuddy 到期图继续仅统计自己的积分 |
-| 每日签到 | Trae 国内版（`traework:cn`／`traecode:cn`，同账号双通道只签一次）接入定时自动签到与「全部签到」（跟随 `schedule.checkin_enabled`、`checkin_hours` 与 `include_disabled_in_tasks`），面板标题栏「Trae 一键签到」对当前未停止派发的 Trae 国内版账号执行签到，已停止派发的号仍可单号或勾选「批量操作 → 签到」手动执行；领取成功后自动刷新该号官方额度并解除临时冷却，签到状态保存在 `providers.json` 的 `last_checkin` 并写入任务日志。Qoder 因官方自 2026-11-19 取消免费号每日领分且 Sash 领取接口不在 CLI 协议内、受设备信任分桶风控限制，暂不接入 |
+| 每日签到 | Trae 国内版（`traework:cn`／`traecode:cn`，同账号双通道只签一次）按官方桌面端主进程协议接入定时自动签到与「全部签到」（跟随 `schedule.checkin_enabled`、`checkin_hours` 与 `include_disabled_in_tasks`），面板标题栏「Trae 一键签到」对当前未停止派发的 Trae 国内版账号执行签到，已停止派发的号仍可单号或勾选「批量操作 → 签到」手动执行；由于上游校验字节设备服务注册的 15／16 位十进制数字 `did` 且每台设备每日限签 1 个账号（未注册 ID 易触发 `code=9074`、同设备第 2 个号触发 `did_checked_in`／`code=9095`），可在浏览器登录或账号设置中粘贴本地官方 Trae CN／TRAE SOLO CN 客户端 `User/globalStorage/storage.json`（或 `iCubeAuthInfo://icube-dc:<did>`）绑定真实 `did`，修改此项不会影响已保存凭证的刷新密钥；领取成功后自动刷新该号官方额度并解除临时冷却，签到状态保存在 `providers.json` 的 `last_checkin` 并写入任务日志。Qoder 因官方自 2026-11-19 取消免费号每日领分且 Sash 领取接口不在 CLI 协议内、受设备信任分桶风控限制，暂不接入 |
 | 积分获取、成长任务 | 「积分获取」流水与成长任务仍为 WorkBuddy 专属；Trae 签到记录在账号卡片独立展示，不折算或混入 WorkBuddy 积分流水 |
 
 新增管理员接口：`POST /panel/api/providers/accounts/{id}/checkin` 对单个 Trae 国内版账号执行签到并返回最新 `checkin` 状态（不支持的平台回 422）；`POST /panel/api/providers/batch`，请求为 `{"ids":["账号 ID"],"action":"pause"}`，逐号返回 `results`、成功数 `ok` 和 `failed`。支持 `checkin`、`pause`、`resume`、`disable`、`revive`、`priority`、`join_group`、`leave_group`、`block_models`、`unblock_models`、`proxy`、`remove`、`liveness`；分别使用 `priority`、`group`、`models` 或 `proxy_id` 参数。`POST /panel/api/providers/export` 接受 `ids`，返回可逐项导入的 `accounts` 数组。上述接口均只允许管理员访问。

@@ -144,6 +144,7 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
                   ) : (
                     <span className="text-xs text-muted">尚未执行过签到</span>
                   )}
+                  {a.checkin_device_id && <span className="font-mono text-xs text-muted">签到 did：{a.checkin_device_id}</span>}
                   {a.last_checkin?.quota_error && <span className="break-all text-xs text-warning">刷新额度：{a.last_checkin.quota_error}</span>}
                 </div>
                 <BusyButton size="sm" variant="secondary" busy={checkingIn} onPress={() => void runCheckin()}>{doneToday ? '重新检查签到' : '立即签到'}</BusyButton>

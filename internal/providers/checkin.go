@@ -60,7 +60,7 @@ type CheckinStatus struct {
 }
 
 type checkinAdapter interface {
-	Checkin(context.Context, string, Credential) (CheckinStatus, error)
+	Checkin(context.Context, string, Credential, string) (CheckinStatus, error)
 }
 
 type checkinFlight struct {
@@ -70,16 +70,17 @@ type checkinFlight struct {
 	err           error
 }
 
-// SupportsCheckin 判断平台账号的目标集合是否支持签到（当前仅 Trae 国内版开放官方网页签到接口）。
+// SupportsCheckin 判断平台账号的目标集合是否支持签到（当前仅 Trae 国内版开放官方桌面端每日签到接口）。
 func SupportsCheckin(targets []string) bool {
 	return slices.Contains(targets, "traework:cn") || slices.Contains(targets, "traecode:cn")
 }
 
 func checkinTarget(targets []string) string {
-	for _, t := range targets {
-		if t == "traework:cn" || t == "traecode:cn" {
-			return t
-		}
+	if slices.Contains(targets, "traecode:cn") {
+		return "traecode:cn"
+	}
+	if slices.Contains(targets, "traework:cn") {
+		return "traework:cn"
 	}
 	return ""
 }
@@ -93,10 +94,23 @@ func traePayHeaders(c Credential) http.Header {
 	h.Set("Content-Type", "application/json")
 	h.Set("Origin", "https://work.trae.cn")
 	h.Set("Sec-Fetch-Site", "same-site")
-	// fetchEntitlementUsage 与 CheckinCredits 直接调用 fetch，不经过会话请求的自定义头拦截器。
+	// fetchEntitlementUsage 直接调用网页端 fetch，不经过会话请求的自定义头拦截器。
 	h.Del("X-Trae-Client-Type")
 	h.Del("X-Trae-User-Timezone")
 	h.Del("X-Preferenced-Language")
+	return h
+}
+
+// traeCheckinHeaders 对齐官方 Trae CN 3.4.28 主进程 _requestCheckinCredits（electron.net.fetch + _applyUgDeviceHeaders）。
+func traeCheckinHeaders(c Credential, deviceID string) http.Header {
+	h := traeAuthHeaders(c)
+	h.Del("X-Cloudide-Token")
+	h.Set("Authorization", "Cloud-IDE-JWT "+c.AccessToken)
+	h.Set("X-Device-Id", deviceID)
+	h.Set("X-Device-Type", "linux")
+	h.Set("X-Os-Version", "Linux")
+	h.Set("X-App-Version", traeVersion)
+	h.Set("X-Rust-Request-Timeout", "30000")
 	return h
 }
 
@@ -143,29 +157,30 @@ func normalizeCheckinStatus(c *CheckinStatus) *CheckinStatus {
 	return &out
 }
 
-func checkTraeBusinessCode(obj map[string]any, step string) error {
+func checkTraeBusinessCode(obj map[string]any, step string) (int64, string, error) {
 	if obj == nil {
-		return nil
+		return 0, "", nil
 	}
 	rawCode, exists := obj["code"]
 	if !exists || rawCode == nil {
-		return nil
+		return 0, "", nil
 	}
 	code, ok := rawCode.(float64)
 	if !ok || math.IsNaN(code) || math.IsInf(code, 0) || code != math.Trunc(code) {
-		return fmt.Errorf("Trae %s响应的 code 字段不是有效整数", step)
+		return 0, "", fmt.Errorf("Trae %s响应的 code 字段不是有效整数", step)
 	}
-	if int64(code) != 0 {
+	intCode := int64(code)
+	if intCode != 0 {
 		msg := cleanCheckinText(text(obj["message"]))
 		if msg == "" {
 			msg = cleanCheckinText(text(obj["msg"]))
 		}
 		if msg != "" {
-			return fmt.Errorf("Trae %s业务拒绝 (code=%d): %s", step, int64(code), msg)
+			return intCode, msg, fmt.Errorf("Trae %s业务拒绝 (code=%d): %s", step, intCode, msg)
 		}
-		return fmt.Errorf("Trae %s业务拒绝 (code=%d)", step, int64(code))
+		return intCode, "", fmt.Errorf("Trae %s业务拒绝 (code=%d)", step, intCode)
 	}
-	return nil
+	return 0, "", nil
 }
 
 func traeCheckinPost(ctx context.Context, client *http.Client, endpoint string, body []byte, headers http.Header) (map[string]any, error) {
@@ -195,21 +210,22 @@ func traeCheckinPost(ctx context.Context, client *http.Client, endpoint string, 
 	return obj, nil
 }
 
-// Checkin 对齐官方 work.trae.cn CheckinCredits：先查 status，enable 且未签时再发 claim。
-func (t *Trae) Checkin(ctx context.Context, _ string, c Credential) (CheckinStatus, error) {
+// Checkin 对齐官方 Trae CN 桌面端主进程 _requestCheckinCredits：先查 status（校验 enable、checked_in、did_checked_in），未签时再发 claim。
+func (t *Trae) Checkin(ctx context.Context, _ string, c Credential, checkinDeviceID string) (CheckinStatus, error) {
 	base := t.PayBase
 	if base == "" {
 		base = "https://api.trae.cn"
 	}
-	h := traePayHeaders(c)
-	ctx = upstream.WithClientProfile(ctx, upstream.ProfileTraeWork)
-	payload := []byte(`{"req_source":3}`)
+	did, explicitDID := resolveTraeCheckinDeviceID(checkinDeviceID, c)
+	h := traeCheckinHeaders(c, did)
+	ctx = upstream.WithClientProfile(ctx, upstream.ProfileTraeAuth)
+	payload := []byte(`{"req_source":1}`)
 
 	statusObj, err := traeCheckinPost(ctx, t.HTTP, base+"/trae/api/v2/ug/checkin_credits/status", payload, h)
 	if err != nil {
 		return CheckinStatus{}, fmt.Errorf("Trae 签到状态查询: %w", err)
 	}
-	if err := checkTraeBusinessCode(statusObj, "签到状态查询"); err != nil {
+	if _, _, err := checkTraeBusinessCode(statusObj, "签到状态查询"); err != nil {
 		return CheckinStatus{}, err
 	}
 	enable, okEnable := statusObj["enable"].(bool)
@@ -234,13 +250,26 @@ func (t *Trae) Checkin(ctx context.Context, _ string, c Credential) (CheckinStat
 			Message:      "今日已签到",
 		}, nil
 	}
+	if didCheckedIn, ok := statusObj["did_checked_in"].(bool); ok && didCheckedIn {
+		return CheckinStatus{}, errors.New("Trae 签到预检拒绝: 该设备 ID (did) 今日已为其他账号签到，每台设备每日限签 1 个号")
+	}
 
 	claimObj, err := traeCheckinPost(ctx, t.HTTP, base+"/trae/api/v2/ug/checkin_credits/claim", payload, h)
 	if err != nil {
 		return CheckinStatus{}, fmt.Errorf("Trae 签到领取: %w", err)
 	}
-	if err := checkTraeBusinessCode(claimObj, "签到领取"); err != nil {
-		return CheckinStatus{}, err
+	if code, msg, err := checkTraeBusinessCode(claimObj, "签到领取"); err != nil {
+		switch {
+		case code == 9095:
+			return CheckinStatus{}, errors.New("Trae 签到领取业务拒绝 (code=9095): 该设备 ID (did) 今日已为其他账号签到，每台设备每日限签 1 个号")
+		case code == 9074 && !explicitDID:
+			if msg != "" {
+				return CheckinStatus{}, fmt.Errorf("Trae 签到领取业务拒绝 (code=9074): %s（请重新网页授权登录，或在账号设置填写客户端 storage.json 的 did）", msg)
+			}
+			return CheckinStatus{}, errors.New("Trae 签到领取业务拒绝 (code=9074)：请重新网页授权登录，或在账号设置填写客户端 storage.json 的 did")
+		default:
+			return CheckinStatus{}, err
+		}
 	}
 	if claimObj != nil {
 		if credits == nil {
@@ -348,7 +377,16 @@ func (m *Manager) checkinAccount(ctx context.Context, id string, skipDoneToday b
 					if !ok {
 						err = ErrCheckinUnsupported
 					} else {
-						status, err = adapter.Checkin(rctx, target, credential)
+						checkinDID := account.CheckinDeviceID
+						m.mu.Lock()
+						for _, cur := range m.data.Accounts {
+							if cur.ID == id {
+								checkinDID = cur.CheckinDeviceID
+								break
+							}
+						}
+						m.mu.Unlock()
+						status, err = adapter.Checkin(rctx, target, credential, checkinDID)
 					}
 				}
 			}

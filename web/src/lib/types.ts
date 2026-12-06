@@ -97,6 +97,7 @@ export interface ProviderAccount {
   paused?: boolean
   blocked_models?: string[]
   liveness_model?: string
+  checkin_device_id?: string
   account_id: string
   name: string
   targets: string[]

@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   accountHealth, accountName, activeRateLimits, batchParam, batchSummary, blockedLabel, cardSortKey, creditPercent, creditsText, cstDay, filterAccounts, groupLine, isFrozen,
-  livenessModels, livenessSummary, namesOf, NO_GROUP, notesOf, parseCardSort, poolCredits, providerCheckinDoneToday, providerCheckinSummary, rateLimitInfo, relabel, sortAccounts, supportsProviderCheckin,
+  livenessModels, livenessSummary, namesOf, NO_GROUP, normalizeTraeDeviceIdInput, notesOf, parseCardSort, poolCredits, providerCheckinDoneToday, providerCheckinSummary, rateLimitInfo, relabel, sortAccounts, supportsProviderCheckin,
 } from './accounts'
 import type { Account, Model } from './types'
 
@@ -275,5 +275,15 @@ describe('providerCheckin', () => {
     expect(providerCheckinSummary({ checked_at: '', status: 'already', credits: 100 })).toBe('今日已签到（+100 credits）')
     expect(providerCheckinSummary({ checked_at: '', status: 'unavailable', message: '官方未开放每日签到' })).toBe('官方未开放每日签到')
     expect(providerCheckinSummary({ checked_at: '', status: 'failed', message: 'HTTP 502' })).toBe('签到失败：HTTP 502')
+  })
+
+  it('从纯数字、iCubeAuthInfo 键名与 storage.json 中提取唯一 Trae 数字 did', () => {
+    expect(normalizeTraeDeviceIdInput('  7483920192837465  ')).toBe('7483920192837465')
+    expect(normalizeTraeDeviceIdInput('"iCubeAuthInfo://icube-dc:7483920192837465"')).toBe('7483920192837465')
+    expect(normalizeTraeDeviceIdInput('"iCubeAuthInfo://icube-dc:7483920192837465": "encrypted=="')).toBe('7483920192837465')
+    expect(normalizeTraeDeviceIdInput('{"iCubeAuthInfo://icube.cloudide":"enc","iCubeAuthInfo://icube-dc:7483920192837465":"kp"}')).toBe('7483920192837465')
+    // 多个不同 did 原样保留交由后端返回冲突报错
+    const multi = '{"iCubeAuthInfo://icube-dc:7483920192837465":"1","iCubeAuthInfo://icube-dc:8483920192837466":"2"}'
+    expect(normalizeTraeDeviceIdInput(multi)).toBe(multi)
   })
 })

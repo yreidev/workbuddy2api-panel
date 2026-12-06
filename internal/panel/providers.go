@@ -347,14 +347,16 @@ func (p *Panel) providerModels(w http.ResponseWriter, r *http.Request) {
 }
 func (p *Panel) providerLogin(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Target  string `json:"target"`
-		ProxyID string `json:"proxy_id"`
+		Target   string `json:"target"`
+		ProxyID  string `json:"proxy_id"`
+		DeviceID string `json:"device_id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in); err != nil {
+	// 允许用户直接把官方客户端 storage.json 粘贴到 device_id 字段提取 did。
+	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&in); err != nil {
 		writeErr(w, 400, "缺少 target")
 		return
 	}
-	login, err := p.cfg.Providers.StartLogin(in.Target, in.ProxyID)
+	login, err := p.cfg.Providers.StartLoginWithDevice(in.Target, in.ProxyID, in.DeviceID)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

@@ -30,19 +30,20 @@ import (
 var traeCallbackAddr = "127.0.0.1:1024"
 
 type Login struct {
-	ProxyID       string
-	mu            sync.Mutex
-	Target        string    `json:"target"`
-	State         string    `json:"state"`
-	URL           string    `json:"url"`
-	ExpiresAt     time.Time `json:"expires_at"`
-	AccountID     string    `json:"account_id,omitempty"`
-	verifier      string
-	credential    Credential
-	lastPoll      time.Time
-	localCallback bool
-	deviceToken   string
-	done          atomic.Bool
+	ProxyID         string
+	mu              sync.Mutex
+	Target          string    `json:"target"`
+	State           string    `json:"state"`
+	URL             string    `json:"url"`
+	ExpiresAt       time.Time `json:"expires_at"`
+	AccountID       string    `json:"account_id,omitempty"`
+	verifier        string
+	credential      Credential
+	lastPoll        time.Time
+	localCallback   bool
+	deviceToken     string
+	checkinDeviceID string
+	done            atomic.Bool
 }
 
 type LoginView struct {
@@ -60,8 +61,23 @@ func loginView(l *Login) LoginView {
 }
 
 func (m *Manager) StartLogin(target, proxyID string) (LoginView, error) {
+	return m.StartLoginWithDevice(target, proxyID, "")
+}
+
+func (m *Manager) StartLoginWithDevice(target, proxyID, rawDeviceID string) (LoginView, error) {
 	if !targets.Valid(target) || targets.WorkBuddy(target) {
 		return LoginView{}, errors.New("未知登录平台")
+	}
+	var explicitDID string
+	if strings.TrimSpace(rawDeviceID) != "" {
+		if !SupportsCheckin([]string{target}) {
+			return LoginView{}, errors.New("仅 Trae 国内版登录支持指定设备 ID")
+		}
+		var err error
+		explicitDID, err = ParseTraeDeviceID(rawDeviceID)
+		if err != nil {
+			return LoginView{}, err
+		}
 	}
 	if _, err := m.route(context.Background(), proxyID); err != nil {
 		return LoginView{}, err
@@ -73,7 +89,19 @@ func (m *Manager) StartLogin(target, proxyID string) (LoginView, error) {
 	verifier := base64.RawURLEncoding.EncodeToString(b[:])
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-	l := &Login{ProxyID: proxyID, Target: target, State: uuid.NewString(), ExpiresAt: time.Now().Add(15 * time.Minute), verifier: verifier, credential: Credential{MachineID: uuid.NewString(), DeviceID: uuid.NewString(), ClientID: "ono9krqynydwx5"}}
+	deviceID := uuid.NewString()
+	if strings.HasPrefix(target, "trae") {
+		if explicitDID != "" {
+			deviceID = explicitDID
+		} else {
+			did, err := newTraeDeviceID()
+			if err != nil {
+				return LoginView{}, err
+			}
+			deviceID = did
+		}
+	}
+	l := &Login{ProxyID: proxyID, Target: target, State: uuid.NewString(), ExpiresAt: time.Now().Add(15 * time.Minute), verifier: verifier, checkinDeviceID: explicitDID, credential: Credential{MachineID: uuid.NewString(), DeviceID: deviceID, ClientID: "ono9krqynydwx5"}}
 	if strings.HasPrefix(target, "qoder:") {
 		site, _, client := qoderSite(target)
 		q := url.Values{"challenge": {challenge}, "challenge_method": {"S256"}, "nonce": {l.State}, "machine_id": {l.credential.MachineID}, "client_id": {client}}
@@ -448,7 +476,7 @@ func (m *Manager) CompleteLogin(ctx context.Context, state, callback string) (Lo
 		}
 	}
 	l.credential = c
-	id, err := m.Import(ctx, AccountInput{Target: l.Target, ProxyID: l.ProxyID, Credential: c})
+	id, err := m.Import(ctx, AccountInput{Target: l.Target, ProxyID: l.ProxyID, CheckinDeviceID: l.checkinDeviceID, Credential: c})
 	if err != nil {
 		return LoginView{}, fmt.Errorf("%s 保存授权账号: %w", l.Target, err)
 	}

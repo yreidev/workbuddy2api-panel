@@ -283,7 +283,7 @@ func (p *profileHTTP2) RoundTrip(r *http.Request) (*http.Response, error) {
 		} else if p.profile == ProfileTraeWork {
 			r.Header[req.HeaderOderKey] = []string{"content-length", "x-trae-user-timezone", "sec-ch-ua-platform", "authorization", "x-trae-client-type", "sec-ch-ua", "x-preferenced-language", "sec-ch-ua-mobile", "user-agent", "accept", "content-type", "origin", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "referer", "accept-encoding", "accept-language", "priority"}
 		} else {
-			r.Header[req.HeaderOderKey] = []string{"content-length", "content-type", "x-cloudide-token", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "user-agent", "accept-encoding", "accept-language", "priority"}
+			r.Header[req.HeaderOderKey] = []string{"content-length", "content-type", "x-cloudide-token", "authorization", "x-device-id", "x-device-brand", "x-device-type", "x-os-version", "x-app-version", "x-rust-request-timeout", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "user-agent", "accept-encoding", "accept-language", "priority"}
 		}
 	}
 	resp, err := p.Transport.RoundTrip(r)

@@ -81,7 +81,7 @@ func (m *Manager) Export(ids []string) ([]AccountInput, error) {
 			credential := a.Credential
 			// 导出再导入时视为迁移的设备身份，不能在新机器上自动覆盖它。
 			credential.MachineLocal = false
-			out = append(out, AccountInput{Target: target, Name: a.Name, Groups: slices.Clone(a.Groups), Priority: a.Priority, Disabled: a.Disabled, Paused: a.Paused, BlockedModels: slices.Clone(a.BlockedModels), LivenessModel: a.LivenessModel, ProxyID: a.ProxyID, Credential: credential})
+			out = append(out, AccountInput{Target: target, Name: a.Name, Groups: slices.Clone(a.Groups), Priority: a.Priority, Disabled: a.Disabled, Paused: a.Paused, BlockedModels: slices.Clone(a.BlockedModels), LivenessModel: a.LivenessModel, CheckinDeviceID: a.CheckinDeviceID, ProxyID: a.ProxyID, Credential: credential})
 		}
 	}
 	return out, nil

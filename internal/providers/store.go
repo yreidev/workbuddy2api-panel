@@ -62,57 +62,60 @@ type Credential struct {
 
 type Account struct {
 	// 两个 Trae 通道导出相同凭证。用摘要识别同一份备份，继续使用账号已保存的令牌。
-	ImportDigest  string          `json:"import_digest,omitempty"`
-	BindingEpoch  string          `json:"binding_epoch,omitempty"` // 删除后重新导入同一身份时，旧绑定失效。
-	Paused        bool            `json:"paused,omitempty"`
-	BlockedModels []string        `json:"blocked_models,omitempty"`
-	LivenessModel string          `json:"liveness_model,omitempty"`
-	ProxyID       string          `json:"proxy_id,omitempty"`
-	ID            string          `json:"account_id"`
-	Targets       []string        `json:"targets"`
-	Name          string          `json:"name"`
-	Groups        []string        `json:"groups,omitempty"`
-	Priority      int             `json:"priority"`
-	Disabled      bool            `json:"disabled"`
-	Credential    Credential      `json:"credential"`
-	LastLiveness  *LivenessResult `json:"last_liveness,omitempty"`
-	LastCheckin   *CheckinStatus  `json:"last_checkin,omitempty"`
-	Quota         *QuotaSnapshot  `json:"quota,omitempty"`
+	ImportDigest    string          `json:"import_digest,omitempty"`
+	BindingEpoch    string          `json:"binding_epoch,omitempty"` // 删除后重新导入同一身份时，旧绑定失效。
+	Paused          bool            `json:"paused,omitempty"`
+	BlockedModels   []string        `json:"blocked_models,omitempty"`
+	LivenessModel   string          `json:"liveness_model,omitempty"`
+	CheckinDeviceID string          `json:"checkin_device_id,omitempty"`
+	ProxyID         string          `json:"proxy_id,omitempty"`
+	ID              string          `json:"account_id"`
+	Targets         []string        `json:"targets"`
+	Name            string          `json:"name"`
+	Groups          []string        `json:"groups,omitempty"`
+	Priority        int             `json:"priority"`
+	Disabled        bool            `json:"disabled"`
+	Credential      Credential      `json:"credential"`
+	LastLiveness    *LivenessResult `json:"last_liveness,omitempty"`
+	LastCheckin     *CheckinStatus  `json:"last_checkin,omitempty"`
+	Quota           *QuotaSnapshot  `json:"quota,omitempty"`
 }
 
 type AccountView struct {
-	ManualDisabled bool            `json:"manual_disabled"`
-	Paused         bool            `json:"paused"`
-	BlockedModels  []string        `json:"blocked_models,omitempty"`
-	LivenessModel  string          `json:"liveness_model,omitempty"`
-	ProxyID        string          `json:"proxy_id,omitempty"`
-	ID             string          `json:"account_id"`
-	Targets        []string        `json:"targets"`
-	Name           string          `json:"name"`
-	Groups         []string        `json:"groups"`
-	Priority       int             `json:"priority"`
-	Disabled       bool            `json:"disabled"`
-	InFlight       int             `json:"in_flight"`
-	CoolUntil      time.Time       `json:"cool_until,omitzero"`
-	Error          string          `json:"error,omitempty"`
-	Models         []Model         `json:"models"`
-	Validated      bool            `json:"validated"`
-	LastLiveness   *LivenessResult `json:"last_liveness,omitempty"`
-	LastCheckin    *CheckinStatus  `json:"last_checkin,omitempty"`
-	Quota          *QuotaStatus    `json:"quota,omitempty"`
+	ManualDisabled  bool            `json:"manual_disabled"`
+	Paused          bool            `json:"paused"`
+	BlockedModels   []string        `json:"blocked_models,omitempty"`
+	LivenessModel   string          `json:"liveness_model,omitempty"`
+	CheckinDeviceID string          `json:"checkin_device_id,omitempty"`
+	ProxyID         string          `json:"proxy_id,omitempty"`
+	ID              string          `json:"account_id"`
+	Targets         []string        `json:"targets"`
+	Name            string          `json:"name"`
+	Groups          []string        `json:"groups"`
+	Priority        int             `json:"priority"`
+	Disabled        bool            `json:"disabled"`
+	InFlight        int             `json:"in_flight"`
+	CoolUntil       time.Time       `json:"cool_until,omitzero"`
+	Error           string          `json:"error,omitempty"`
+	Models          []Model         `json:"models"`
+	Validated       bool            `json:"validated"`
+	LastLiveness    *LivenessResult `json:"last_liveness,omitempty"`
+	LastCheckin     *CheckinStatus  `json:"last_checkin,omitempty"`
+	Quota           *QuotaStatus    `json:"quota,omitempty"`
 }
 
 type AccountInput struct {
-	Paused        bool       `json:"paused,omitempty"`
-	BlockedModels []string   `json:"blocked_models,omitempty"`
-	LivenessModel string     `json:"liveness_model,omitempty"`
-	ProxyID       string     `json:"proxy_id,omitempty"`
-	Target        string     `json:"target"`
-	Name          string     `json:"name"`
-	Groups        []string   `json:"groups"`
-	Priority      int        `json:"priority"`
-	Disabled      bool       `json:"disabled"`
-	Credential    Credential `json:"credential"`
+	Paused          bool       `json:"paused,omitempty"`
+	BlockedModels   []string   `json:"blocked_models,omitempty"`
+	LivenessModel   string     `json:"liveness_model,omitempty"`
+	CheckinDeviceID string     `json:"checkin_device_id,omitempty"`
+	ProxyID         string     `json:"proxy_id,omitempty"`
+	Target          string     `json:"target"`
+	Name            string     `json:"name"`
+	Groups          []string   `json:"groups"`
+	Priority        int        `json:"priority"`
+	Disabled        bool       `json:"disabled"`
+	Credential      Credential `json:"credential"`
 }
 
 type Usage struct {
@@ -353,7 +356,7 @@ func (m *Manager) List() []AccountView {
 			copied := cloneCheckinStatus(*a.LastCheckin)
 			lastCheckin = &copied
 		}
-		out = append(out, AccountView{ID: a.ID, ManualDisabled: a.Disabled, Paused: a.Paused, BlockedModels: slices.Clone(a.BlockedModels), LivenessModel: a.LivenessModel, ProxyID: a.ProxyID, Targets: slices.Clone(a.Targets), Name: a.Name, Groups: append([]string{}, a.Groups...), Priority: a.Priority, Disabled: a.Disabled || rt.blocked, InFlight: rt.inFlight, CoolUntil: rt.coolUntil, Error: rt.lastError, Models: models, LastLiveness: a.LastLiveness, LastCheckin: lastCheckin, Quota: quotaStatus(a, rt)})
+		out = append(out, AccountView{ID: a.ID, ManualDisabled: a.Disabled, Paused: a.Paused, BlockedModels: slices.Clone(a.BlockedModels), LivenessModel: a.LivenessModel, CheckinDeviceID: a.CheckinDeviceID, ProxyID: a.ProxyID, Targets: slices.Clone(a.Targets), Name: a.Name, Groups: append([]string{}, a.Groups...), Priority: a.Priority, Disabled: a.Disabled || rt.blocked, InFlight: rt.inFlight, CoolUntil: rt.coolUntil, Error: rt.lastError, Models: models, LastLiveness: a.LastLiveness, LastCheckin: lastCheckin, Quota: quotaStatus(a, rt)})
 	}
 	return out
 }
@@ -382,8 +385,15 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 			return "", errors.New("导入的测活模型不属于该账号的产品与地区")
 		}
 	}
+	checkinDID, err := ParseTraeDeviceID(in.CheckinDeviceID)
+	if err != nil {
+		return "", err
+	}
+	if checkinDID != "" && !SupportsCheckin([]string{in.Target}) {
+		return "", errors.New("仅 Trae 国内版账号支持配置签到设备 ID")
+	}
 	c := in.Credential
-	for name, value := range map[string]string{"machine_id": c.MachineID, "machine_token": c.MachineToken, "machine_code": c.MachineCode, "machine_type": c.MachineType, "machine_os": c.MachineOS, "machine_hostname": c.MachineHostname} {
+	for name, value := range map[string]string{"device_id": c.DeviceID, "machine_id": c.MachineID, "machine_token": c.MachineToken, "machine_code": c.MachineCode, "machine_type": c.MachineType, "machine_os": c.MachineOS, "machine_hostname": c.MachineHostname} {
 		if !httpguts.ValidHeaderFieldValue(value) {
 			return "", fmt.Errorf("设备字段 %s 包含非法 HTTP 头字符", name)
 		}
@@ -410,7 +420,17 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 		c.MachineID = uuid.NewString()
 	}
 	if c.DeviceID == "" {
-		c.DeviceID = uuid.NewString()
+		if checkinDID != "" {
+			c.DeviceID = checkinDID
+		} else if strings.HasPrefix(in.Target, "trae") {
+			did, err := newTraeDeviceID()
+			if err != nil {
+				return "", err
+			}
+			c.DeviceID = did
+		} else {
+			c.DeviceID = uuid.NewString()
+		}
 	}
 	if c.ClientID == "" {
 		c.ClientID = "ono9krqynydwx5"
@@ -516,7 +536,6 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 		ctx = routed
 	}
 	adapter := m.adapters[strings.Split(in.Target, ":")[0]]
-	var err error
 	if needsQoderUMID {
 		c, err = m.qoderIdentity(ctx, in.Target, proxyID, c)
 		if err != nil {
@@ -616,6 +635,9 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 			if in.Name != "" {
 				a.Name = in.Name
 			}
+			if checkinDID != "" {
+				a.CheckinDeviceID = checkinDID
+			}
 			m.data.Accounts[i] = a
 			if err = m.saveLocked(); err != nil {
 				m.data.Accounts[i] = old
@@ -634,7 +656,7 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 	if name == "" {
 		name = "新平台账号"
 	}
-	a := Account{ImportDigest: importDigest, ID: id, BindingEpoch: uuid.NewString(), ProxyID: in.ProxyID, Name: name, Targets: []string{in.Target}, Credential: c, Groups: slices.Clone(in.Groups), Priority: in.Priority, Disabled: in.Disabled, Paused: in.Paused, BlockedModels: slices.Clone(in.BlockedModels), LivenessModel: in.LivenessModel}
+	a := Account{ImportDigest: importDigest, ID: id, BindingEpoch: uuid.NewString(), ProxyID: in.ProxyID, Name: name, Targets: []string{in.Target}, Credential: c, Groups: slices.Clone(in.Groups), Priority: in.Priority, Disabled: in.Disabled, Paused: in.Paused, BlockedModels: slices.Clone(in.BlockedModels), LivenessModel: in.LivenessModel, CheckinDeviceID: checkinDID}
 	m.data.Accounts = append(m.data.Accounts, a)
 	if err = m.saveLocked(); err != nil {
 		m.data.Accounts = m.data.Accounts[:len(m.data.Accounts)-1]
@@ -669,12 +691,20 @@ func (m *Manager) Update(id string, in AccountInput, remove bool) error {
 				return errors.New("批量与定时测活模型必须属于该账号的产品与地区")
 			}
 		}
+		checkinDID, err := ParseTraeDeviceID(in.CheckinDeviceID)
+		if err != nil {
+			return err
+		}
+		if checkinDID != "" && !SupportsCheckin(a.Targets) {
+			return errors.New("仅 Trae 国内版账号支持配置签到设备 ID")
+		}
 		if in.ProxyID != "" && in.ProxyID != a.ProxyID {
 			reprobe = in.ProxyID
 		}
 		a.ProxyID, a.Name = in.ProxyID, strings.TrimSpace(in.Name)
 		a.Groups, a.Priority, a.Disabled = slices.Clone(in.Groups), in.Priority, in.Disabled
 		a.Paused, a.BlockedModels, a.LivenessModel = in.Paused, slices.Clone(in.BlockedModels), in.LivenessModel
+		a.CheckinDeviceID = checkinDID
 		return nil
 	}, remove, false)
 	if err == nil && !remove {

@@ -3,10 +3,10 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 import { useMemo, useState } from 'react'
-import { Button, Checkbox, CheckboxGroup, Input, Label, Modal, Table, Tag, TagGroup, TextField, toast } from '@heroui/react'
+import { Button, Checkbox, CheckboxGroup, Description, Input, Label, Modal, Table, Tag, TagGroup, TextField, toast } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { post } from '../../lib/api'
-import { batchSummary, supportsProviderCheckin, type BatchResp } from '../../lib/accounts'
+import { batchSummary, normalizeTraeDeviceIdInput, supportsProviderCheckin, type BatchResp } from '../../lib/accounts'
 import { toastError, useNow } from '../../lib/hooks'
 import { providerCardUsage } from '../../lib/accountPool'
 import { providerChargeText } from '../../lib/billing'
@@ -164,12 +164,21 @@ function AccountForm({ account, onClose, onSaved }: { account: ProviderAccount; 
   const [paused, setPaused] = useState(account.paused ?? false)
   const [blockedModels, setBlockedModels] = useState(account.blocked_models ?? [])
   const [livenessModel, setLivenessModel] = useState(account.liveness_model ?? '')
+  const [checkinDeviceID, setCheckinDeviceID] = useState(account.checkin_device_id ?? '')
   const [busy, setBusy] = useState(false)
-  const save = async () => { setBusy(true); try { await post(`providers/accounts/${account.account_id}`, { name, groups: selected, priority, disabled, paused, blocked_models: blockedModels, liveness_model: livenessModel.trim(), proxy_id: proxyID }); onSaved(); onClose() } catch (e) { toastError(e) } finally { setBusy(false) } }
+  const canCheckin = supportsProviderCheckin(account.targets)
+  const save = async () => { setBusy(true); try { await post(`providers/accounts/${account.account_id}`, { name, groups: selected, priority, disabled, paused, blocked_models: blockedModels, liveness_model: livenessModel.trim(), checkin_device_id: canCheckin ? normalizeTraeDeviceIdInput(checkinDeviceID).trim() : '', proxy_id: proxyID }); onSaved(); onClose() } catch (e) { toastError(e) } finally { setBusy(false) } }
   return <><Modal.Body className="flex flex-col gap-4">
     <TextField value={name} onChange={setName}><Label>名称</Label><Input /></TextField>
     <PriorityField value={priority} onChange={setPriority} />
     <TargetSelect label="出站代理" value={proxyID || 'default'} onChange={(v) => setProxyID(v === 'default' ? '' : v)} targets={[{ id: 'default', name: '默认线路' }, ...proxies.map((p) => ({ id: p.id, name: p.name }))]} />
+    {canCheckin && (
+      <TextField value={checkinDeviceID} onChange={(v) => setCheckinDeviceID(v.includes('iCubeAuthInfo://icube-dc:') ? normalizeTraeDeviceIdInput(v) : v)}>
+        <Label>Trae 签到设备 ID（did）</Label>
+        <Input placeholder="官方客户端 15～16 位数字 did；留空使用账号默认设备 ID" />
+        <Description>可直接粘贴本地 Trae CN / TRAE SOLO CN 的 User/globalStorage/storage.json（或 iCubeAuthInfo://icube-dc:&lt;did&gt;）；修改此项不会影响已保存凭证的刷新密钥。</Description>
+      </TextField>
+    )}
     <Checkbox isSelected={disabled} onChange={setDisabled}><Checkbox.Content><Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>停止派发</Checkbox.Content></Checkbox>
     <Checkbox isSelected={paused} onChange={setPaused}><Checkbox.Content><Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>暂停选号</Checkbox.Content></Checkbox>
     <ModelComboBox label="批量与定时测活模型" ids={modelIds} inputValue={livenessModel} onInputChange={setLivenessModel} placeholder="选择完整模型名；留空不参与批量和定时测活" />
