@@ -8,6 +8,16 @@
 
 条目按「新增 / 变更 / 弃用 / 移除 / 修复 / 安全」分组。面板的更新提醒读的就是这份文件，发版规则见[发版与版本号](releasing.md)。
 
+## [1.16.0-beta.5] - 2026-12-07
+
+预发布测试版，向下兼容 `1.16.0-beta.4`，升级后不用改配置，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.0-beta.5`，固定下载链接与 `latest` 仍指向最近的正式版；面板将更新通道切至 `prerelease` 后可检测并一键更新本版本。
+
+### 新增
+
+- 新增渠道级禁用的模型（`models.blocked`，须带渠道前缀）与账号分组级「这组号不接的模型」（`blocked_models`，支持全渠道裸通配或带渠道前缀通配），均支持 `*` 通配且保存即生效，可在面板「模型与档位 → 渠道级禁用的模型」与「账号池 → 账号分组」中直接维护；`/v1/models` 同步过滤当前密钥权限范围内所有账号均确定性拒接的模型，临时软冷却不会隐藏模型（[#20](https://github.com/yreidev/workbuddy2api-panel/issues/20)、[#21](https://github.com/yreidev/workbuddy2api-panel/issues/21)），详见[配置](configuration.md#隐藏模型与渠道级禁用)、[接口说明](api.md#隐藏模型与渠道级禁用)与[管理面板](panel.md)。
+- 模型路由规则（`model_routes`）新增「覆盖目录模型」（`override_catalog`）开关：开启后即使裸模型名已存在于上游目录，也会强制改道至指定目标渠道（显式渠道前缀请求仍优先直通）；不含 `*` 通配且目标对当前调用者可见的精确路由名还会自动透出到 `GET /v1/models`（附带 `routed_to`），便于下游聚合网关直接拉取路由别名（[#21](https://github.com/yreidev/workbuddy2api-panel/issues/21)），详见[接口说明](api.md#模型路由)。
+- 新平台（Qoder／Trae）在首包前遇到明确套餐或模型无权错误（如 Qoder `MODEL_PAID_CONFIRM_REQUIRED`、`10404`、`100403`）时，自动将该完整模型名记入账号 `auto_blocked_models` 持久化，不把整号送进冷却并当场换下一个账号，全池无权时回 `400 model_unavailable`，单号测活成功或在面板账号详情／设置中移除即可解除；Qoder 配额耗尽码（`110`、`112`–`119`、`122`）对齐官方 CLI 按 `429` 冷却换号（[#20](https://github.com/yreidev/workbuddy2api-panel/issues/20)），详见[多平台上游](multi-platform.md)与[官方客户端对照](official-client.md#模型套餐权限与推理错误码2026-12-07)。
+
 ## [1.16.0-beta.4] - 2026-12-06
 
 预发布测试版，向下兼容 `1.16.0-beta.3`，升级后不用改配置，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.0-beta.4`，固定下载链接与 `latest` 仍指向最近的正式版；面板将更新通道切至 `prerelease` 后可检测并一键更新本版本。
