@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -355,16 +356,26 @@ func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
 		key = &current
 	}
 	live := h.loadLive()
+	var keyGroups []string
+	if key != nil {
+		keyGroups = key.Groups
+	}
 	allowed := make([]map[string]any, 0, len(data))
 	bareSources := []map[string]any{}
 	for _, model := range data {
 		id := model["id"].(string)
 		target, native, explicit := targets.Parse(id)
-		if _, hidden := live.HiddenModels[id]; hidden || !explicit {
+		if _, hidden := live.HiddenModels[id]; hidden || !explicit || live.IsChannelBlocked(target, native) {
 			continue
 		}
 		if key != nil && !key.AllowsTargetModel(target, native) {
 			continue
+		}
+		if targets.WorkBuddy(target) && h.cfg.Pool != nil {
+			realm := strings.TrimPrefix(target, "workbuddy:")
+			if hasAccounts, canServe := h.cfg.Pool.HasRoutableAccountForModel(realm, native, keyGroups); hasAccounts && !canServe {
+				continue
+			}
 		}
 		allowed = append(allowed, model)
 		if targets.WorkBuddy(target) && (key == nil || key.DefaultTarget == "" || key.DefaultTarget == target) {
@@ -375,10 +386,94 @@ func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.GlobalEnabled && crossRealmOn(live.CrossRealm) {
 		allowed = append(bareModelEntries(bareSources), allowed...)
 	}
+	allowed = h.applyRoutedModelEntries(r.Context(), live, allowed)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"object": "list",
 		"data":   allowed,
 	})
+}
+
+// applyRoutedModelEntries 将 model_routes 中不含 * 通配的精确规则透出到 /v1/models：
+// 仅当调用方实际请求该 match 名会命中路由、且路由目标在当前已过滤可见列表 allowed 中存在时，
+// 克隆目标模型元数据生成（或覆盖同名跨域裸名）条目，便于下游聚合网关直接拉取路由模型名。
+func (h *Handler) applyRoutedModelEntries(ctx context.Context, live livecfg.Snapshot, allowed []map[string]any) []map[string]any {
+	if len(live.ModelRoutes) == 0 || len(allowed) == 0 {
+		return allowed
+	}
+	byID := make(map[string]map[string]any, len(allowed))
+	for _, entry := range allowed {
+		if id, _ := entry["id"].(string); id != "" {
+			byID[id] = entry
+		}
+	}
+	seenMatch := make(map[string]bool, len(live.ModelRoutes))
+	var routedEntries []map[string]any
+	for _, rt := range live.ModelRoutes {
+		match := strings.TrimSpace(rt.Match)
+		if match == "" || strings.Contains(match, "*") {
+			continue
+		}
+		if _, _, explicit := targets.Parse(match); explicit {
+			continue
+		}
+		if _, bare := resolveModel(match); bare != match {
+			continue
+		}
+		lower := strings.ToLower(match)
+		if seenMatch[lower] {
+			continue
+		}
+		seenMatch[lower] = true
+		routed, ok := h.routeModel(ctx, match)
+		if !ok {
+			continue
+		}
+		targetEntry := h.lookupRoutedTargetEntry(ctx, live, routed, byID)
+		existingIdx := slices.IndexFunc(allowed, func(e map[string]any) bool {
+			id, _ := e["id"].(string)
+			return strings.EqualFold(id, match)
+		})
+		if targetEntry == nil {
+			// 若跨域裸名已被 override_catalog 规则改道至当前不可见/不存在的目标，移除失效的旧裸名条目。
+			if existingIdx >= 0 {
+				allowed = slices.Delete(allowed, existingIdx, existingIdx+1)
+			}
+			continue
+		}
+		cloned := maps.Clone(targetEntry)
+		cloned["id"] = match
+		cloned["routed_to"] = targetEntry["id"]
+		delete(cloned, "is_default")
+		delete(cloned, "realms")
+		if existingIdx >= 0 {
+			allowed[existingIdx] = cloned
+		} else {
+			routedEntries = append(routedEntries, cloned)
+		}
+	}
+	if len(routedEntries) > 0 {
+		allowed = append(routedEntries, allowed...)
+	}
+	return allowed
+}
+
+func (h *Handler) lookupRoutedTargetEntry(ctx context.Context, live livecfg.Snapshot, routed string, byID map[string]map[string]any) map[string]any {
+	resolved, target, native := h.targetModel(ctx, routed)
+	if target != "" {
+		return byID[targets.Public(target, native)]
+	}
+	if e, ok := byID[resolved]; ok {
+		return e
+	}
+	if e, ok := byID["cn:"+resolved]; ok {
+		return e
+	}
+	if h.cfg.GlobalEnabled && crossRealmOn(live.CrossRealm) {
+		if e, ok := byID["global:"+resolved]; ok {
+			return e
+		}
+	}
+	return nil
 }
 
 // fmtCreditsPrefix 从上游 credits 原文提取倍率并格式化为 "[x0.05 credit]"。
@@ -793,21 +888,22 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// bareModel 用于选号/粘性/出站 body 重写（前缀是网关侧路由协议，上游只认裸名）。
 	// 裸名 → ("cn", 原串)，CN 现状零回归。
 	realm, bareModel := resolveModel(peek.Model)
-	hidden := h.loadLive().HiddenModels
+	live := h.loadLive()
+	hidden := live.HiddenModels
 	// 测活（见 liveness.go）：钉死一个号只试一次，域跟着那个号走（模型名带它的域前缀），不跨域、不看 models.hidden。
 	pinned := livenessFrom(r.Context())
 	// 跨域负载均衡（pool.cross_realm，热生效）：只管不带前缀的模型名，带前缀的照旧钉死该域。
 	// 改写 realm 为目录里有这个模型的域；两域都有时合池为 ""，下方选号即在两域合池里挑；国内版优先时
 	// 先定成此刻该用的域，选号循环每次再按国内版有没有能接的号重定（cnFirstRealm）。
-	// models.hidden 里只藏了一个域的，当那个域没有这个模型。
+	// models.hidden 与 models.blocked 里只拦了一个域的，当那个域没有这个模型。
 	// tried 这次请求不再选的号：试过的号；客户端密钥绑了分组时，组外的号从一开始就算在里面（选号、排队、
 	// 国内版优先选域、会话粘性都跳过它们）。
 	tried, keyGroups := h.keyScope(r.Context())
 	crossRouted, cnFirst := false, false
-	if mode := h.loadLive().CrossRealm; pinned == "" && bareModel == peek.Model && bareModel != "" && h.cfg.GlobalEnabled && h.cfg.Upstream != nil && crossRealmOn(mode) {
+	if mode := live.CrossRealm; pinned == "" && bareModel == peek.Model && bareModel != "" && h.cfg.GlobalEnabled && h.cfg.Upstream != nil && crossRealmOn(mode) {
 		realm = crossRealmFor(bareModel, func(r, m string) bool {
 			_, hide := hidden[r+":"+m]
-			return !hide && h.cfg.Upstream.RealmHasModel(r, m)
+			return !hide && !live.IsChannelBlocked("workbuddy:"+r, m) && h.cfg.Upstream.RealmHasModel(r, m)
 		})
 		crossRouted = true
 		if realm == "" && mode == livecfg.CrossRealmCNFirst {
@@ -834,6 +930,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if _, hide := hidden[realm+":"+bareModel]; hide && pinned == "" {
 		writeOpenAIError(w, http.StatusBadRequest, "model_unavailable",
 			fmt.Sprintf("model %s is hidden by gateway configuration (models.hidden), try another model", peek.Model))
+		st.status, st.outcome = http.StatusBadRequest, reqlog.OutcomeHTTPError
+		return
+	}
+	if realm != "" && live.IsChannelBlocked("workbuddy:"+realm, bareModel) && pinned == "" {
+		writeOpenAIError(w, http.StatusBadRequest, "model_unavailable",
+			fmt.Sprintf("model %s is blocked on channel workbuddy:%s (models.blocked), try another model or channel", peek.Model, realm))
 		st.status, st.outcome = http.StatusBadRequest, reqlog.OutcomeHTTPError
 		return
 	}

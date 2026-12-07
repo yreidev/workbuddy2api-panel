@@ -11,8 +11,8 @@ import {
 import { useQueryClient } from '@tanstack/react-query'
 import { dateTime, fmtK, timeMs } from '../../lib/format'
 import {
-  EMPTY_MODEL_FILTER, filterModels, hiddenFromConfig, hiddenModelSet, modelAvailability, probeFor, type Capability, type EffortFilter,
-  type ModelAvailability, type ModelFilter, type ModelSort, type PromoFilter, type RealmFilter,
+  blockedFromConfig, EMPTY_MODEL_FILTER, filterModels, hiddenFromConfig, hiddenModelSet, isChannelBlockedModel, modelAvailability, probeFor,
+  type Capability, type EffortFilter, type ModelAvailability, type ModelFilter, type ModelSort, type PromoFilter, type RealmFilter,
 } from '../../lib/models'
 import { qk, useConfig, useModels, useOverview, useProbes, useRecentRequests } from '../../lib/queries'
 import type { Model, Probe } from '../../lib/types'
@@ -20,6 +20,7 @@ import { parseModelTarget, targetName } from '../../lib/targets'
 import { BusyButton, Empty, Loaded } from '../../components/Feedback'
 import { Hint } from '../../components/Hint'
 import { InfoTip, Panel } from '../../components/Panel'
+import { ChannelBlockedModels } from './ChannelBlockedModels'
 import { HiddenModels } from './HiddenModels'
 import { ModelRoutes } from './ModelRoutes'
 import { TargetSelect } from '../../components/TargetSelect'
@@ -105,9 +106,10 @@ function Efforts({ m }: { m: Model }) {
   return <span className="flex flex-wrap gap-1">{eff.map((e) => <Chip key={e} size="sm" variant="soft" color="warning">{e}</Chip>)}</span>
 }
 
-function ModelName({ m, hidden, showTarget }: { m: Model; hidden: boolean; showTarget: boolean }) {
+function ModelName({ m, hidden, channelBlocked, showTarget }: { m: Model; hidden: boolean; channelBlocked: boolean; showTarget: boolean }) {
   const caps: [string, 'success' | 'warning' | 'accent' | 'danger'][] = []
   if (hidden) caps.push(['对外隐藏', 'danger'])
+  if (channelBlocked) caps.push(['渠道禁用', 'danger'])
   if (m.enterprise_only) caps.push(['企业专属', 'accent'])
   if (m.is_default) caps.push(['默认', 'success'])
   if (m.supports_tool_call) caps.push([parseModelTarget(m.id).product === 'workbuddy' ? '工具' : '工具协议', 'warning'])
@@ -177,6 +179,7 @@ export function ModelsPage() {
   const probes = useProbes()
   const config = useConfig()
   const hidden = useMemo(() => hiddenModelSet(config.data ? hiddenFromConfig(config.data.config) : []), [config.data])
+  const channelBlockedList = useMemo(() => (config.data ? blockedFromConfig(config.data.config) : []), [config.data])
   const overview = useOverview()
   const recent = useRecentRequests()
   const avail = (m: Model) => modelAvailability(m.id, overview.data?.model_locks || [], recent.data || [], fmtEventTime)
@@ -203,6 +206,7 @@ export function ModelsPage() {
   return (
     <div className="flex flex-col gap-4">
       <ModelRoutes />
+      <ChannelBlockedModels />
       <HiddenModels />
       <Panel
         title="模型能力"
@@ -269,7 +273,7 @@ export function ModelsPage() {
                   <Table.Body>
                     {shown.map((m) => (
                       <Table.Row key={m.id} id={m.id}>
-                        <Table.Cell><div className="max-w-72"><ModelName m={m} hidden={hidden.has(m.id)} showTarget={multiProduct} /></div></Table.Cell>
+                        <Table.Cell><div className="max-w-72"><ModelName m={m} hidden={hidden.has(m.id)} channelBlocked={isChannelBlockedModel(m.id, channelBlockedList)} showTarget={multiProduct} /></div></Table.Cell>
                         <Table.Cell><AvailabilityCell av={avail(m)} /></Table.Cell>
                         <Table.Cell><RateCell m={m} /></Table.Cell>
                         <Table.Cell>{m.default_effort ? <Chip size="sm" variant="soft" color="success">{m.default_effort}</Chip> : <span className="text-muted">—</span>}</Table.Cell>
@@ -286,7 +290,7 @@ export function ModelsPage() {
             <div className="flex flex-col gap-3">
               {shown.map((m) => (
                 <Card key={m.id} variant="secondary" className="gap-3 p-4">
-                  <ModelName m={m} hidden={hidden.has(m.id)} showTarget={multiProduct} />
+                  <ModelName m={m} hidden={hidden.has(m.id)} channelBlocked={isChannelBlockedModel(m.id, channelBlockedList)} showTarget={multiProduct} />
                   <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
                     <dt className="text-muted">状态</dt><dd><AvailabilityCell av={avail(m)} /></dd>
                     <dt className="text-muted">积分倍率</dt><dd><RateCell m={m} /></dd>

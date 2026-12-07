@@ -5,6 +5,7 @@
 // 模型列表的筛选、排序与实测上限关联（纯函数，见 models.test.ts）。
 // 模型目录一次拉全（几十条），筛选排序都在前端做：改条件零延迟，也不会每调一次筛选就打一次上游。
 import type { Model, ModelLockRow, Probe, RequestEvent } from './types'
+import { globMatch } from './routes'
 import { parseModelTarget, targetName } from './targets'
 
 export type RealmFilter = 'all' | 'cn' | 'global'
@@ -113,6 +114,24 @@ export function hiddenModelSet(hidden: string[]): Set<string> {
   return out
 }
 
+/** 读配置里的 models.blocked：缺失或形状不对 → 空表，非字符串的项丢掉 */
+export function blockedFromConfig(cfg: Record<string, unknown>): string[] {
+  const models = cfg.models
+  if (!models || typeof models !== 'object') return []
+  const raw = (models as Record<string, unknown>).blocked
+  return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string') : []
+}
+
+/** 判断完整模型 id（如 global:gpt-5.5、traework:cn:glm-5.4）是否命中渠道级禁用规则（支持 * 通配，不区分大小写） */
+export function isChannelBlockedModel(id: string, blocked: readonly string[]): boolean {
+  const { target, native } = parseModelTarget(id)
+  if (!target || !native || !blocked.length) return false
+  return blocked.some((raw) => {
+    const p = parseModelTarget(raw.trim())
+    return p.target === target && !!p.native && globMatch(p.native, native)
+  })
+}
+
 /** 往隐藏名单里加一项：去两端空白，空的不加，已有的（原样相同）不重复加 */
 export function addHiddenModel(list: string[], raw: string): string[] {
   const m = raw.trim()
@@ -147,6 +166,9 @@ export function modelAvailability(
       return { label: '暂无可用号', color: 'default', tip: '没有号能用这个模型，但不是这个模型被限流：看看账号冷却和在途占用' }
     }
     const lower = reason.toLowerCase()
+    if (reason.includes('渠道屏蔽') || reason.includes('分组「')) {
+      return { label: '已屏蔽', color: 'danger', tip: '所有可选号均因分组或渠道规则不接此模型（' + reason + '）' }
+    }
     if (lower.startsWith('11158') || lower.includes('not allowed for user type')) {
       return { label: '无权限', color: 'danger', tip: '这一类账号不能用这个模型' + why }
     }

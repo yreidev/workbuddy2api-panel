@@ -19,12 +19,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/pool"
+	"github.com/yreidev/workbuddy2api-panel/internal/targets"
 )
 
 const (
 	// groupNameMax、groupNoteMax 分组名字、备注最长几个字。
-	groupNameMax = 20
-	groupNoteMax = 100
+	groupNameMax          = 20
+	groupNoteMax          = 100
+	groupBlockedModelsMax = 100
 )
 
 // groupView 分组列表的一项：多带限定了这个分组的密钥名字。
@@ -48,35 +50,47 @@ func (p *Panel) groupsList(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"groups": out})
 }
 
-// groupCreate POST /panel/api/groups：建分组，请求体 {"name","note"}。
+// groupCreate POST /panel/api/groups：建分组，请求体 {"name","note","blocked_models"}。
 func (p *Panel) groupCreate(w http.ResponseWriter, r *http.Request) {
-	name, note, ok := groupInput(w, r)
+	name, note, blocked, ok := groupInput(w, r)
 	if !ok {
 		return
 	}
-	g, err := p.cfg.Pool.CreateGroup(name, note)
+	var bm []string
+	if blocked != nil {
+		bm = *blocked
+	}
+	g, err := p.cfg.Pool.CreateGroupWithBlocked(name, note, bm)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	log.Printf("panel: 建分组 %s（%s）", g.Name, g.ID)
+	log.Printf("panel: 建分组 %s（%s）blocked=%d", g.Name, g.ID, len(g.BlockedModels))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "group": g})
 }
 
-// groupUpdate POST /panel/api/groups/{id}：改名字和备注，请求体同建分组。
+// groupUpdate POST /panel/api/groups/{id}：改名字、备注及可选的组级不接模型列表。
 func (p *Panel) groupUpdate(w http.ResponseWriter, r *http.Request) {
-	name, note, ok := groupInput(w, r)
+	name, note, blocked, ok := groupInput(w, r)
 	if !ok {
 		return
 	}
-	g, err := p.cfg.Pool.UpdateGroup(r.PathValue("id"), name, note)
+	var (
+		g   pool.Group
+		err error
+	)
+	if blocked == nil {
+		g, err = p.cfg.Pool.UpdateGroup(r.PathValue("id"), name, note)
+	} else {
+		g, err = p.cfg.Pool.UpdateGroupWithBlocked(r.PathValue("id"), name, note, *blocked)
+	}
 	switch {
 	case errors.Is(err, pool.ErrGroupNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())
 	case err != nil:
 		writeErr(w, http.StatusConflict, err.Error())
 	default:
-		log.Printf("panel: 改分组 %s（%s）", g.Name, g.ID)
+		log.Printf("panel: 改分组 %s（%s）blocked=%d", g.Name, g.ID, len(g.BlockedModels))
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "group": g})
 	}
 }
@@ -166,15 +180,46 @@ func (p *Panel) checkGroups(ids []string) error {
 	return nil
 }
 
-// groupInput 读建、改分组的请求体：名字去掉首尾空白后 1～20 个字，备注最多 100 个字，都不能有换行等控制字符。
-func groupInput(w http.ResponseWriter, r *http.Request) (name, note string, ok bool) {
+// normalizeGroupBlockedModels 校验分组级不接的模型列表：支持裸模型通配（对全渠道生效）或带合法渠道前缀（只对该渠道生效）。
+func normalizeGroupBlockedModels(models []string) ([]string, error) {
+	out := make([]string, 0, len(models))
+	for _, raw := range models {
+		m := strings.TrimSpace(raw)
+		switch {
+		case m == "":
+			continue
+		case strings.IndexFunc(m, unicode.IsSpace) >= 0:
+			return nil, fmt.Errorf("模型名里不能有空格：%s", m)
+		case len(m) > blockedModelMax:
+			return nil, fmt.Errorf("模型名最长 %d 个字符：%s", blockedModelMax, m)
+		}
+		if t, native, explicit := targets.Parse(m); explicit {
+			if native == "" {
+				return nil, fmt.Errorf("带渠道前缀时模型名不能为空：%s", m)
+			}
+			m = targets.Public(t, native)
+		}
+		if !slices.ContainsFunc(out, func(x string) bool { return strings.EqualFold(x, m) }) {
+			out = append(out, m)
+		}
+	}
+	if len(out) > groupBlockedModelsMax {
+		return nil, fmt.Errorf("一个分组最多填 %d 个不接的模型", groupBlockedModelsMax)
+	}
+	return out, nil
+}
+
+// groupInput 读建、改分组的请求体：名字去掉首尾空白后 1～20 个字，备注最多 100 个字，都不能有换行等控制字符；
+// blocked_models 省略时返回 nil（改分组时保留原列表不变）。
+func groupInput(w http.ResponseWriter, r *http.Request) (name, note string, blocked *[]string, ok bool) {
 	var body struct {
-		Name string `json:"name"`
-		Note string `json:"note"`
+		Name          string    `json:"name"`
+		Note          string    `json:"note"`
+		BlockedModels *[]string `json:"blocked_models"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求格式不对："+err.Error())
-		return "", "", false
+		return "", "", nil, false
 	}
 	name, note = strings.TrimSpace(body.Name), strings.TrimSpace(body.Note)
 	switch {
@@ -187,9 +232,17 @@ func groupInput(w http.ResponseWriter, r *http.Request) (name, note string, ok b
 	case strings.IndexFunc(name+note, unicode.IsControl) >= 0:
 		writeErr(w, http.StatusBadRequest, "分组名字和备注不能有换行或控制字符")
 	default:
-		return name, note, true
+		if body.BlockedModels != nil {
+			clean, err := normalizeGroupBlockedModels(*body.BlockedModels)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return "", "", nil, false
+			}
+			blocked = &clean
+		}
+		return name, note, blocked, true
 	}
-	return "", "", false
+	return "", "", nil, false
 }
 
 // priorityInput 读 {"priority":n}，n 要在 0～pool.MaxPriority。

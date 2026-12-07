@@ -117,7 +117,25 @@ func (p *Pool) RemoveBlockedModels(uid string, models []string) bool {
 	return true
 }
 
-// ModelRefused 号是不是确定不能用这个模型：名单挡住了，或者上游回过 11102（后端没有这个模型）还在避让期。
+// refusedModelLocked 综合单号名单、所属分组名单与渠道级屏蔽判断这个号是否不接 model。调用方持 p.mu。
+func (p *Pool) refusedModelLocked(e *entry, model string) *BlockedModel {
+	if model == "" {
+		return nil
+	}
+	if b := e.refusedBy(model); b != nil {
+		return b
+	}
+	target := "workbuddy:" + e.a.Realm()
+	if gname, pat, ok := p.groupBlocksModelLocked(e.groups, target, model); ok {
+		return &BlockedModel{Model: pat, Reason: "分组「" + gname + "」屏蔽"}
+	}
+	if p.channelBlocked != nil && p.channelBlocked(target, model) {
+		return &BlockedModel{Model: model, Reason: "渠道屏蔽 (models.blocked)"}
+	}
+	return nil
+}
+
+// ModelRefused 号是不是确定不能用这个模型：单号/分组/渠道名单挡住了，或者上游回过 11102（后端没有这个模型）还在避让期。
 // 测活自动挑模型时跳过这些。
 func (p *Pool) ModelRefused(uid, model string) bool {
 	p.mu.RLock()
@@ -126,7 +144,7 @@ func (p *Pool) ModelRefused(uid, model string) bool {
 	if !ok {
 		return false
 	}
-	if e.refusedBy(model) != nil {
+	if p.refusedModelLocked(e, model) != nil {
 		return true
 	}
 	mc, ok := e.modelCooldowns[model]

@@ -23,10 +23,12 @@ import (
 )
 
 type Error struct {
-	Status  int
-	Code    string
-	Retry   bool
-	Message string
+	Status         int
+	Code           string
+	Retry          bool
+	ModelForbidden bool
+	Message        string
+	InternalReason string
 }
 
 func (e *Error) Error() string {
@@ -139,6 +141,9 @@ func request(ctx context.Context, client *http.Client, method, endpoint string, 
 		if code == "" {
 			code = http.StatusText(resp.StatusCode)
 		}
+		if reason, ok := detectProviderModelForbidden(e, code); ok {
+			return nil, &Error{Status: http.StatusBadRequest, Code: "model_unavailable", ModelForbidden: true, Message: "当前账号套餐无权使用该模型", InternalReason: reason}
+		}
 		return nil, &Error{Status: resp.StatusCode, Code: code, Retry: resp.StatusCode == 429 || resp.StatusCode >= 500}
 	}
 	return resp, nil
@@ -188,9 +193,72 @@ func jsonRequest(ctx context.Context, client *http.Client, method, endpoint stri
 		return nil, fmt.Errorf("解析平台 JSON 响应: %w", err)
 	}
 	if code, ok := obj["code"]; ok && code != nil && fmt.Sprint(code) != "0" && fmt.Sprint(code) != "200" {
-		return nil, &Error{Status: 502, Code: safeCode(code)}
+		sc := safeCode(code)
+		if reason, forbidden := detectProviderModelForbidden(obj, sc); forbidden {
+			return nil, &Error{Status: http.StatusBadRequest, Code: "model_unavailable", ModelForbidden: true, Message: "当前账号套餐无权使用该模型", InternalReason: reason}
+		}
+		return nil, &Error{Status: 502, Code: sc}
 	}
 	return obj, nil
+}
+
+// detectProviderModelForbidden 仅在响应携带明确「当前账号等级/套餐无权调用该模型」业务标识时返回 true，
+// 普通 401/403 鉴权或泛指权限错误不触发自动屏蔽，避免误伤正常模型。
+func detectProviderModelForbidden(obj map[string]any, safe string) (string, bool) {
+	if obj == nil {
+		return "", false
+	}
+	sub := strings.TrimSpace(firstNonEmptyText(obj, "subCode", "sub_code"))
+	if sub == "MODEL_PAID_CONFIRM_REQUIRED" {
+		return sub, true
+	}
+	if safe == "11158" {
+		return "code=11158", true
+	}
+	msg := strings.TrimSpace(firstNonEmptyText(obj, "message", "msg", "detail"))
+	if nested := object(obj["error"]); nested != nil && msg == "" {
+		msg = strings.TrimSpace(firstNonEmptyText(nested, "message", "msg"))
+	}
+	if msg == "" {
+		return "", false
+	}
+	lower := strings.ToLower(msg)
+	hasModel := strings.Contains(lower, "model") || strings.Contains(msg, "模型")
+	if !hasModel {
+		return "", false
+	}
+	for _, marker := range []string{
+		"not allowed for user",
+		"not allowed for account",
+		"not available for free",
+		"not supported for current plan",
+		"upgrade to pro",
+		"requires pro",
+		"pro plan required",
+		"subscription required",
+		"套餐不支持",
+		"升级套餐",
+		"无权使用该模型",
+		"仅限付费",
+		"会员专享",
+	} {
+		if strings.Contains(lower, marker) || strings.Contains(msg, marker) {
+			if safe != "" && safe != "upstream_error" {
+				return "code=" + safe, true
+			}
+			return "plan_restricted", true
+		}
+	}
+	return "", false
+}
+
+func firstNonEmptyText(obj map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s := strings.TrimSpace(text(obj[k])); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 func number(v any) int64 {
 	switch n := v.(type) {

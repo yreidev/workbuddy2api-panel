@@ -13,12 +13,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/livecfg"
 	"github.com/yreidev/workbuddy2api-panel/internal/prompt"
+	"github.com/yreidev/workbuddy2api-panel/internal/targets"
 )
 
 // Config 顶层配置。
@@ -42,6 +45,10 @@ type Config struct {
 		// 前缀的只藏那个域，裸名两个域都藏；精确匹配、区分大小写。按经模型路由改写后实际发往
 		// 上游的模型判，和客户端密钥的模型白名单叠加。缺省为空。热生效。
 		Hidden []string `json:"hidden"`
+		// Blocked 渠道级禁用的模型：必填已注册渠道前缀（如 global:gpt-*、traework:cn:glm-5.4），
+		// 支持 * 通配、不区分大小写。该渠道下所有存量及新增账号均不接匹配模型；开启跨域负载均衡发裸名时
+		// 会自动避开被屏蔽的域。缺省为空。热生效。
+		Blocked []string `json:"blocked"`
 	} `json:"models"`
 
 	Panel struct {
@@ -774,6 +781,9 @@ func (c *Config) normalize() error {
 	if err := c.normalizeModelRoutes(); err != nil {
 		return err
 	}
+	if err := c.normalizeModelsBlocked(); err != nil {
+		return err
+	}
 	if err := c.normalizeDNSServers(); err != nil {
 		return err
 	}
@@ -864,6 +874,43 @@ func (c *Config) normalizeModelRoutes() error {
 			return fmt.Errorf("model_routes[%d]: target %q 不能带 *", i, rt.Target)
 		}
 	}
+	return nil
+}
+
+const (
+	modelsBlockedItemMax = 128
+	modelsBlockedMax     = 200
+)
+
+func (c *Config) normalizeModelsBlocked() error {
+	if len(c.Models.Blocked) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(c.Models.Blocked))
+	for i, raw := range c.Models.Blocked {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			continue
+		}
+		if strings.IndexFunc(m, unicode.IsSpace) >= 0 {
+			return fmt.Errorf("models.blocked[%d]: %q 不能有空白字符", i, m)
+		}
+		if len(m) > modelsBlockedItemMax {
+			return fmt.Errorf("models.blocked[%d]: %q 最长 %d 个字符", i, m, modelsBlockedItemMax)
+		}
+		target, native, explicit := targets.Parse(m)
+		if !explicit || native == "" {
+			return fmt.Errorf("models.blocked[%d]: %q 必须带渠道前缀（如 global:gpt-* 或 traework:cn:glm-5.4）", i, m)
+		}
+		canon := targets.Public(target, native)
+		if !slices.ContainsFunc(out, func(x string) bool { return strings.EqualFold(x, canon) }) {
+			out = append(out, canon)
+		}
+	}
+	if len(out) > modelsBlockedMax {
+		return fmt.Errorf("models.blocked: 最多填 %d 条", modelsBlockedMax)
+	}
+	c.Models.Blocked = out
 	return nil
 }
 

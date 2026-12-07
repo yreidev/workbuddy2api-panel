@@ -5,7 +5,7 @@
 // 客户端密钥的展示与表单整理（纯函数，见 keys.test.ts）。口径与网关 internal/apikeys 一致：
 // 上限按「已用 ≥ 上限」拦，0 或不填 = 不限；白名单只认 * 通配，按实际发上游的模型名（不带域前缀）匹配。
 import { chargeText, creditUnitName } from './billing'
-import { parseModelTarget, WORKBUDDY_TARGETS } from './targets'
+import { parseModelTarget, publicModelId, WORKBUDDY_TARGETS } from './targets'
 import { fmtCredit, fmtTok, timeMs } from './format'
 import { globMatch } from './routes'
 import type { ApiKey, KeyInput, KeyLimits, KeyUsage, UsageAgg } from './types'
@@ -148,19 +148,33 @@ export function validateKeyForm(f: KeyForm): string | null {
 export interface ModelPatternOptions {
   /** 仅允许非 WorkBuddy 平台完整模型名（须带 traework:cn: / traecode:cn: / qoder:cn: / qoder:global: 前缀） */
   providerOnly?: boolean
+  /** 分组级屏蔽：允许裸名/通配（作用于全渠道）或带任意已注册渠道前缀（仅作用于该渠道） */
+  allowGroupScoped?: boolean
+  /** 渠道级屏蔽：必须带已注册渠道前缀（含 cn: / global: / traework:cn: 等） */
+  requireTargetPrefix?: boolean
   /** 限定允许的上游前缀（如账号的 targets 或密钥的 allowed_targets） */
   allowedTargets?: readonly string[]
 }
 
-/** 往模型名单（密钥的白名单、账号不接的模型）里加一项：去首尾空白，校验上游前缀与空格，不区分大小写去重。
+/** 往模型名单（密钥的白名单、账号/分组/渠道不接的模型）里加一项：去首尾空白，校验上游前缀与空格，不区分大小写去重。
  * 返回新列表或错误文案 */
 export function addModelPattern(list: string[], raw: string, opts?: ModelPatternOptions): string[] | string {
-  const p = raw.trim()
+  let p = raw.trim()
   if (!p) return list
   const { target, native } = parseModelTarget(p)
   const isProviderTarget = !!target && !WORKBUDDY_TARGETS.includes(target)
   const allowed = opts?.allowedTargets?.length ? opts.allowedTargets : null
-  if (opts?.providerOnly) {
+  if (opts?.requireTargetPrefix) {
+    if (!target || !native) return '须带渠道前缀（如 global:gpt-* 或 traework:cn:glm-5.4）'
+    if (allowed && !allowed.includes(target)) return '上游前缀不在允许的上游范围内'
+    p = publicModelId(target, native)
+  } else if (opts?.allowGroupScoped) {
+    if (target) {
+      if (!native) return '带渠道前缀时模型名不能为空'
+      if (allowed && !allowed.includes(target)) return '上游前缀不在允许的上游范围内'
+      p = publicModelId(target, native)
+    }
+  } else if (opts?.providerOnly) {
     if (!isProviderTarget || !native) return '平台模型须带完整上游前缀（如 qoder:cn:模型名）'
     if (allowed && !allowed.includes(target)) return '上游前缀不在允许的上游范围内'
   } else if (p.includes(':')) {
@@ -175,7 +189,7 @@ export function addModelPattern(list: string[], raw: string, opts?: ModelPattern
   return [...list, p]
 }
 
-/** 按上游范围筛选目录里的模型候选：WorkBuddy 去掉域前缀，其他平台保留完整上游前缀 */
+/** 按上游范围筛选目录里的模型候选：WorkBuddy 默认去掉域前缀，分组级/渠道级按需保留完整前缀 */
 export function modelPatternCandidates(ids: readonly string[], opts?: ModelPatternOptions & { workbuddyOnly?: boolean }): string[] {
   const allowed = opts?.allowedTargets?.length ? opts.allowedTargets : null
   const out: string[] = []
@@ -186,7 +200,13 @@ export function modelPatternCandidates(ids: readonly string[], opts?: ModelPatte
     if (opts?.workbuddyOnly && !workbuddy) continue
     if (opts?.providerOnly && workbuddy) continue
     if (allowed && !allowed.includes(resolved)) continue
-    out.push(workbuddy ? native : id)
+    if (opts?.requireTargetPrefix) {
+      out.push(publicModelId(resolved, native))
+    } else if (opts?.allowGroupScoped) {
+      out.push(native, publicModelId(resolved, native))
+    } else {
+      out.push(workbuddy ? native : id)
+    }
   }
   return [...new Set(out)].sort()
 }

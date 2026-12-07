@@ -156,3 +156,39 @@ func TestKeyGroupsSaved(t *testing.T) {
 		t.Fatalf("应说出哪个分组不存在: %s", rec.Body)
 	}
 }
+
+// TestGroupBlockedModelsAPI 面板分组接口支持 blocked_models：规整去重、缺省保留原值、显式空数组清空，非法模式回 400。
+func TestGroupBlockedModelsAPI(t *testing.T) {
+	p, _ := groupsPanel(t)
+	rec := postJSON(t, p, "/panel/api/groups", `{"name":"免费池","blocked_models":[" GPT-5* ","cn:GLM-5.2","traework:cn:claude-*","gpt-5*"]}`)
+	autoWantCode(t, rec, http.StatusOK)
+	g := autoDecode(t, rec)["group"].(map[string]any)
+	id := g["id"].(string)
+	got := g["blocked_models"].([]any)
+	if len(got) != 3 || got[0] != "GPT-5*" || got[1] != "cn:GLM-5.2" || got[2] != "traework:cn:claude-*" {
+		t.Fatalf("新建分组 blocked_models = %v", got)
+	}
+
+	// 只改备注、不传 blocked_models 时保留原有规则。
+	rec = postJSON(t, p, "/panel/api/groups/"+id, `{"name":"免费池","note":"保留屏蔽"}`)
+	autoWantCode(t, rec, http.StatusOK)
+	if kept := autoDecode(t, rec)["group"].(map[string]any)["blocked_models"].([]any); len(kept) != 3 {
+		t.Fatalf("未传 blocked_models 时应保留原值: %v", kept)
+	}
+
+	// 显式传空数组清空。
+	rec = postJSON(t, p, "/panel/api/groups/"+id, `{"name":"免费池","blocked_models":[]}`)
+	autoWantCode(t, rec, http.StatusOK)
+	if cleared := autoDecode(t, rec)["group"].(map[string]any)["blocked_models"]; cleared != nil && len(cleared.([]any)) != 0 {
+		t.Fatalf("传空数组后应清空: %v", cleared)
+	}
+
+	// 空模型名、含空白字符、超长均回 400。
+	for _, bad := range []string{
+		`{"name":"bad1","blocked_models":["cn:"]}`,
+		`{"name":"bad2","blocked_models":["gpt 5"]}`,
+		`{"name":"bad3","blocked_models":["` + strings.Repeat("a", 129) + `"]}`,
+	} {
+		autoWantCode(t, postJSON(t, p, "/panel/api/groups", bad), http.StatusBadRequest)
+	}
+}

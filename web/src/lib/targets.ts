@@ -21,3 +21,11 @@ export function parseModelTarget(id: string) {
 }
 
 export const targetName = (target: string) => TARGETS.find((t) => t.id === target)?.name ?? target
+
+/** 与后端 targets.Public 一致：WorkBuddy 用 cn:/global: 短前缀，其他平台用完整 target: 前缀 */
+export function publicModelId(target: string, native: string): string {
+  if (WORKBUDDY_TARGETS.includes(target)) {
+    return target.slice('workbuddy:'.length) + ':' + native
+  }
+  return target + ':' + native
+}

@@ -1399,4 +1399,14 @@ Qoder 国内／国际的 `qoderUsage.userQuota` 的 total、used、remaining 和
 - 2026-11-19（台湾时间）核对企业版用量 OpenAPI。按会话查询需要 `statistics:read`，按会话返回 `total_cost` 和聚合后的 `model_call_count`。官方响应示例的一条明细包含两次模型调用，顶层 `request_id` 标识这次用量查询。个人版 Code 路径的单次扣费仍缺可用的关联字段。[企业版会话用量接口](https://docs.trae.cn/enterprise_query-usage-details-by-session-id?lang=zh)
 - Work 网页的 `getSettlementDelay` 为新消息安排两秒等待，历史消息可立即查。网关在流结束或中断时立即查询，第一次为空或为零时于查询开始两秒后补查一次，共用三秒期限。流中的 `usage.credit` 不作为费用来源，Token 用量照常处理。到期尚未结算时记未知，真实额度池隔离与逐包差额仍未确认。
 
+### 模型套餐权限与推理错误码（2026-12-07）
+
+2026-12-07（台湾时间）核对官方静态前端／CLI 产物，确认模型目录与套餐权限错误码边界：
+
+- **上游目录不含会员等级字段**：Trae Work 网页 `work-1402.b3bc0495.js`／`work-main.3b45430b.js`（`solo_work_remote` 模型配置对象仅含 `name`、`display_name`、`config_source`、`is_preset`、`multimodal`、`features` 等描述项）与 `@qodercn-ai/qoderclicn@1.1.104`（`bundle/qoderclicn.js` 中 `/algo/api/v2/model/list` 仅按 `enable` 布尔／数值筛选可用模型）均未在模型目录响应中下发按套餐／会员等级区分的机器可读权限字段。因此不能在网关写死静态等级黑名单，否则会误杀限免、试用包或上游动态调配。
+- **Qoder 明确模型无权与配额错误码**：`bundle/qoderclicn.js` 明确区分两类推理错误：
+  - 模型无权／不可用：`subCode === "MODEL_PAID_CONFIRM_REQUIRED"`（顶层或嵌在 `details[]`／`errors[]` 内）表示当前套餐无权调用该付费模型；`code` 为 `10404`（`modelNotAvailable`）或 `100403`（`customModelNotAvailable`）表示模型对该账号不可用。网关在首包前收到此类明确信号时，将对应完整模型名记入该账号的 `auto_blocked_models`、不把整号送进冷却并当场换号；单号测活通过或手动移除后解除。普通 `403`／`FORBIDDEN` 不归入此类，仍按 `502` 不重试处理且不向客户端透传原始 `message`。
+  - 配额与频控耗尽：业务码 `110`、`112`、`113`、`114`、`115`、`116`、`117`、`118`、`119`、`122` 在官方 CLI（`tRc`／`usageLimitExceeded`）中统一归为额度／次数耗尽，网关映射为 `429` 可重试错误，将账号冷却 30 秒并换号，不写入 `auto_blocked_models`。
+- **Trae 聊天套餐限制业务码**：Trae 网页静态包仅包含通用异常兜底展示，真实免费号调用高阶模型时上游返回的具体业务码（是否使用特定 `code`）尚未在真实账号上抓包实测（**未确认**）；网关当前仅对明确的 `11158`／`not allowed for user type` 等已知确定性信号自动记入 `auto_blocked_models`，对未确认的通用 4xx／5xx 不猜测自动拉黑，交由账号／分组／渠道级 `blocked_models` 规则治理。
+
 真实原始样本及消息归属校验保存在仓库外的私有验收材料中，文档不包含账号身份、令牌或实际额度数字。

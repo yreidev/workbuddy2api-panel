@@ -331,6 +331,10 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		UpdateChannel:        cfg.Panel.UpdateChannel,
 		ModelRoutes:          cfg.ModelRoutes,
 		HiddenModels:         livecfg.NormalizeHiddenModels(cfg.Models.Hidden),
+		ChannelBlocked:       livecfg.NormalizeChannelBlocked(cfg.Models.Blocked),
+	})
+	p.SetChannelBlocked(func(target, model string) bool {
+		return live.Load().IsChannelBlocked(target, model)
 	})
 	// 用量记录器：与 state 文件同目录，随 state_file 配置一起搬移。
 	// datapath 由 state 文件路径推出，避免再加一个配置项。
@@ -368,6 +372,13 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	}()
 	providerManager.SetProxies(proxyReg)
 	providerManager.SetUsage(rec)
+	providerManager.SetModelBlocked(func(target, model string, groups []string) bool {
+		if live.Load().IsChannelBlocked(target, model) {
+			return true
+		}
+		_, _, blocked := p.GroupBlocksModel(groups, target, model)
+		return blocked
+	})
 	if err := providerManager.EnableQoderUMID(up.EnvProxyURL()); err != nil {
 		return false, err
 	}
@@ -857,6 +868,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		UpdateChannel:        runtimeCfg.Panel.UpdateChannel,
 		ModelRoutes:          runtimeCfg.ModelRoutes,
 		HiddenModels:         livecfg.NormalizeHiddenModels(runtimeCfg.Models.Hidden),
+		ChannelBlocked:       livecfg.NormalizeChannelBlocked(runtimeCfg.Models.Blocked),
 	})
 	up.SanitizeFingerprints.Store(runtimeCfg.Features.SanitizeBlacklistFingerprints)
 	up.ModelOptimization.Store(runtimeCfg.Upstream.ModelOptimization)

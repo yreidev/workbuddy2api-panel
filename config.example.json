@@ -111,6 +111,7 @@
   },
   "model_routes": [],
   "models": {
-    "hidden": []
+    "hidden": [],
+    "blocked": []
   }
 }

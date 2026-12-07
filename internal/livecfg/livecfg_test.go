@@ -102,3 +102,32 @@ func TestNormalizeHiddenModels(t *testing.T) {
 		t.Error("cn: 前缀的条目不应藏国际版")
 	}
 }
+
+// TestNormalizeAndIsChannelBlocked 渠道级模型屏蔽：按已注册渠道前缀归组、转小写，支持 * 通配；无前缀或未知前缀忽略。
+func TestNormalizeAndIsChannelBlocked(t *testing.T) {
+	if got := NormalizeChannelBlocked(nil); got != nil {
+		t.Fatalf("空列表应返回 nil，got %v", got)
+	}
+	var empty Snapshot
+	if empty.IsChannelBlocked("workbuddy:cn", "glm-5.2") {
+		t.Fatal("空快照不应命中屏蔽")
+	}
+	snap := Snapshot{
+		ChannelBlocked: NormalizeChannelBlocked([]string{
+			" cn:GLM-* ",
+			"global:gpt-5.5",
+			"traework:cn:claude-*",
+			"bare-ignored",
+			"unknown:x",
+		}),
+	}
+	if !snap.IsChannelBlocked("workbuddy:cn", "GLM-5.2") || snap.IsChannelBlocked("workbuddy:global", "GLM-5.2") {
+		t.Fatal("cn:glm-* 应只拦国内版 WorkBuddy")
+	}
+	if !snap.IsChannelBlocked("workbuddy:global", "gpt-5.5") || snap.IsChannelBlocked("workbuddy:global", "gpt-5.4") {
+		t.Fatal("global:gpt-5.5 应精确匹配")
+	}
+	if !snap.IsChannelBlocked("traework:cn", "claude-sonnet-4-6") || snap.IsChannelBlocked("traecode:cn", "claude-sonnet-4-6") {
+		t.Fatal("traework:cn:claude-* 不应误拦 traecode:cn")
+	}
+}

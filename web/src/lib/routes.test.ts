@@ -34,12 +34,12 @@ describe('routesFromConfig / cleanRoutes / validateRoutes', () => {
   it('缺失、null、坏项', () => {
     expect(routesFromConfig({})).toEqual([])
     expect(routesFromConfig({ model_routes: null })).toEqual([])
-    expect(routesFromConfig({ model_routes: [{ match: 'a', target: 'b' }, null, 'x', { match: 'c' }] }))
-      .toEqual([{ match: 'a', target: 'b' }, { match: 'c', target: '' }])
+    expect(routesFromConfig({ model_routes: [{ match: 'a', target: 'b' }, null, 'x', { match: 'c', override_catalog: true }] }))
+      .toEqual([{ match: 'a', target: 'b' }, { match: 'c', target: '', override_catalog: true }])
   })
   it('整理与校验', () => {
-    const rs: ModelRoute[] = [{ match: ' a* ', target: ' m ' }, { match: '', target: '' }, { match: 'b', target: '' }]
-    expect(cleanRoutes(rs)).toEqual([{ match: 'a*', target: 'm' }, { match: 'b', target: '' }])
+    const rs: ModelRoute[] = [{ match: ' a* ', target: ' m ', override_catalog: true }, { match: '', target: '' }, { match: 'b', target: '', override_catalog: false }]
+    expect(cleanRoutes(rs)).toEqual([{ match: 'a*', target: 'm', override_catalog: true }, { match: 'b', target: '' }])
     expect(validateRoutes(rs)).toBe('第 2 条缺少目标模型')
     expect(validateRoutes([{ match: '', target: 'm' }])).toBe('第 1 条缺少匹配')
     expect(validateRoutes([{ match: 'a', target: 'm*' }])).toBe('第 1 条的目标模型不能带 *')
@@ -63,6 +63,19 @@ describe('explainRoute', () => {
   ])('%s', (name, want) => {
     expect(explainRoute(rs, name, catalog)).toEqual(want)
   })
+  it('override_catalog 覆盖目录已有同名裸模型', () => {
+    const rules: ModelRoute[] = [
+      { match: '*', target: 'cn:fallback' },
+      { match: 'glm-5.2', target: 'traecode:cn:GLM-5.2', override_catalog: true },
+    ]
+    expect(explainRoute(rules, 'glm-5.2', catalog)).toEqual({
+      kind: 'route',
+      index: 1,
+      target: 'traecode:cn:GLM-5.2',
+      override: true,
+    })
+    expect(explainRoute(rules, 'gpt-5.5', catalog)).toEqual({ kind: 'catalog' })
+  })
 })
 
 describe('shadowedBy', () => {
@@ -71,6 +84,14 @@ describe('shadowedBy', () => {
     expect(shadowedBy(r('claude-*', 'claude-*sonnet*', 'claude-*haiku*'))).toEqual([null, 0, 0])
     expect(shadowedBy(r('*', 'gpt-5'))).toEqual([null, 0])
     expect(shadowedBy(r('Claude-Haiku', 'claude-haiku'))).toEqual([null, 0])
+  })
+  it('前一条未开 override_catalog 不会遮挡后一条开启 override_catalog 的规则', () => {
+    expect(shadowedBy([
+      { match: '*', target: 'cn:fallback' },
+      { match: 'glm-5.2', target: 'traecode:cn:GLM-5.2', override_catalog: true },
+      { match: '*', target: 'global:all', override_catalog: true },
+      { match: 'gpt-5.5', target: 'qoder:cn:gpt-5.5', override_catalog: true },
+    ])).toEqual([null, null, null, 2])
   })
   it('窄的在前、互不包含、空匹配都不算', () => {
     expect(shadowedBy(r('claude-*haiku*', 'claude-*'))).toEqual([null, null])

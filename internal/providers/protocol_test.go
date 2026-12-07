@@ -867,3 +867,181 @@ func TestCatalogWaiterSurvivesOwnerCancellation(t *testing.T) {
 		t.Fatal("发起者取消影响了其他调用者", err, calls.Load())
 	}
 }
+
+// TestProviderModelForbiddenAutoBlocksAndRotates 新平台套餐无权模型（如 Qoder MODEL_PAID_CONFIRM_REQUIRED）：
+// 首包前自动记录到账号 AutoBlockedModels（持久化）、不把整号送进 30s 冷却、立即换下一个有权限的账号；
+// 全池都无权时返回 400 ModelForbidden；指定单号测活成功时自动解除该模型的自动屏蔽。
+func TestProviderModelForbiddenAutoBlocksAndRotates(t *testing.T) {
+	var allowFree atomic.Bool
+	var freeChats, paidChats atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		device := r.Header.Get("Cosy-MachineId")
+		switch r.URL.Path {
+		case "/algo/api/v2/model/list":
+			fmt.Fprint(w, `{"assistant":[{"key":"claude-opus","enable":true},{"key":"glm-free","enable":true}]}`)
+		case "/algo/api/v2/service/pro/sse/agent_chat_generation":
+			if device == "free-device" {
+				freeChats.Add(1)
+				raw, _ := io.ReadAll(r.Body)
+				decoded, _ := cosy.Decode(string(raw))
+				var reqBody map[string]any
+				_ = json.Unmarshal(decoded, &reqBody)
+				modelKey := text(object(reqBody["model_config"])["key"])
+				if modelKey == "claude-opus" && !allowFree.Load() {
+					inner := `{"code":"403","subCode":"MODEL_PAID_CONFIRM_REQUIRED","message":"paid plan required"}`
+					env, _ := json.Marshal(map[string]any{"statusCodeValue": 403, "body": inner})
+					fmt.Fprintf(w, "data: %s\n\n", env)
+					return
+				}
+				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"free-ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+				return
+			}
+			paidChats.Add(1)
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"paid-ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		case "/algo/api/v2/service/ask/finish":
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	storePath := filepath.Join(t.TempDir(), "providers.json")
+	m, _ := testManager(t, storePath)
+	m.adapters["qoder"] = &Qoder{HTTP: server.Client(), Base: server.URL}
+	add := func(device string, priority int) string {
+		t.Helper()
+		id, err := m.Import(t.Context(), AccountInput{
+			Target: "qoder:cn", Priority: priority,
+			Credential: Credential{UID: device, MachineID: device, UserType: "personal", AccessToken: "tok", ExpiresAt: time.Now().Add(time.Hour).Unix()},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	freeID := add("free-device", 0)
+	paidID := add("paid-device", 1)
+
+	// 1. 首次调 claude-opus：free-device 返回 MODEL_PAID_CONFIRM_REQUIRED → 自动记录并立即换到 paid-device 成功。
+	res, err := m.Execute(t.Context(), Request{Target: "qoder:cn", Model: "claude-opus", Body: []byte(plainChat), MaxRotate: 3}, discardFrame)
+	if err != nil || res.AccountID != paidID || res.Attempts != 2 || freeChats.Load() != 1 || paidChats.Load() != 1 {
+		t.Fatalf("首次换号预期落到付费号: res=%+v err=%v free=%d paid=%d", res, err, freeChats.Load(), paidChats.Load())
+	}
+	// free-device 不应整号冷却，仍可立即接免费模型 glm-free。
+	if !m.running[freeID].coolUntil.IsZero() {
+		t.Fatalf("套餐无权不应把整号送进冷却: coolUntil=%v", m.running[freeID].coolUntil)
+	}
+	resFree, err := m.Execute(t.Context(), Request{Target: "qoder:cn", Model: "glm-free", Body: []byte(plainChat), MaxRotate: 3}, discardFrame)
+	if err != nil || resFree.AccountID != freeID {
+		t.Fatalf("free-device 应继续接免费模型: res=%+v err=%v", resFree, err)
+	}
+
+	// 2. 第二次调 claude-opus：直接跳过已自动屏蔽的 free-device（Attempts=1）。
+	res2, err := m.Execute(t.Context(), Request{Target: "qoder:cn", Model: "claude-opus", Body: []byte(plainChat), MaxRotate: 3}, discardFrame)
+	if err != nil || res2.AccountID != paidID || res2.Attempts != 1 || freeChats.Load() != 2 {
+		t.Fatalf("自动屏蔽后应直接跳过免费号: res=%+v err=%v freeChats=%d", res2, err, freeChats.Load())
+	}
+
+	// 验证持久化到 providers.json。
+	reopened, _ := testManager(t, storePath)
+	var persistedAuto []AutoBlockedModel
+	for _, v := range reopened.List() {
+		if v.ID == freeID {
+			persistedAuto = v.AutoBlockedModels
+		}
+	}
+	if len(persistedAuto) != 1 || persistedAuto[0].Model != "qoder:cn:claude-opus" {
+		t.Fatalf("AutoBlockedModels 未持久化: %+v", persistedAuto)
+	}
+
+	// 3. 把 paid-device 暂停后，先用 unblock_models 手动解除 free-device 的自动屏蔽再调用：
+	// 单号新触发 ModelForbidden 且无备选号时，返回 Status=400 且 ModelForbidden=true（并重新写回 AutoBlockedModels）。
+	if err := m.Change(paidID, "pause", "", 0, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Change(freeID, "unblock_models", "", 0, []string{"qoder:cn:claude-opus"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, errAll := m.Execute(t.Context(), Request{Target: "qoder:cn", Model: "claude-opus", Body: []byte(plainChat), MaxRotate: 3}, discardFrame)
+	var upErr *Error
+	if !errors.As(errAll, &upErr) || upErr.Status != http.StatusBadRequest || !upErr.ModelForbidden {
+		t.Fatalf("全池套餐无权应返回 400 ModelForbidden，got: %v", errAll)
+	}
+
+	// 4. 升级套餐后对 free-device 做单号测活（TestAccountID），成功后自动清除 AutoBlockedModels。
+	allowFree.Store(true)
+	if _, err := m.Execute(t.Context(), Request{Target: "qoder:cn", Model: "claude-opus", Body: []byte(plainChat), TestAccountID: freeID}, discardFrame); err != nil {
+		t.Fatalf("单号测活应成功: %v", err)
+	}
+	for _, v := range m.List() {
+		if v.ID == freeID && len(v.AutoBlockedModels) != 0 {
+			t.Fatalf("单号测活成功后应清除 AutoBlockedModels: %+v", v.AutoBlockedModels)
+		}
+	}
+}
+
+// TestQoderQuotaCodesAndModelBlockedHook Qoder 官方配额耗尽码（如 115/122）按 429 Retry 冷却换号且不写 AutoBlockedModels；
+// Manager.SetModelBlocked 支持外部注入渠道级/分组级模型屏蔽规则。
+func TestQoderQuotaCodesAndModelBlockedHook(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		device := r.Header.Get("Cosy-MachineId")
+		switch r.URL.Path {
+		case "/algo/api/v2/model/list":
+			fmt.Fprint(w, `{"assistant":[{"key":"model-a","enable":true},{"key":"model-b","enable":true}]}`)
+		case "/algo/api/v2/service/pro/sse/agent_chat_generation":
+			if device == "quota-out" {
+				inner := `{"code":115,"message":"daily quota exceeded"}`
+				env, _ := json.Marshal(map[string]any{"statusCodeValue": 403, "body": inner})
+				fmt.Fprintf(w, "data: %s\n\n", env)
+				return
+			}
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		case "/algo/api/v2/service/ask/finish":
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	m, _ := testManager(t, "")
+	m.adapters["qoder"] = &Qoder{HTTP: server.Client(), Base: server.URL}
+	add := func(device, grp string, prio int) string {
+		id, err := m.Import(t.Context(), AccountInput{
+			Target: "qoder:cn", Groups: []string{grp}, Priority: prio,
+			Credential: Credential{UID: device, MachineID: device, UserType: "teams", AccessToken: "tok", ExpiresAt: time.Now().Add(time.Hour).Unix()},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	qID := add("quota-out", "g1", 0)
+	okID := add("healthy", "g2", 1)
+
+	res, err := m.Execute(t.Context(), Request{Target: "qoder:cn", Model: "model-a", Body: []byte(plainChat), MaxRotate: 3}, discardFrame)
+	if err != nil || res.AccountID != okID || res.Attempts != 2 {
+		t.Fatalf("配额码 115 应换到健康号: res=%+v err=%v", res, err)
+	}
+	if m.running[qID].coolUntil.IsZero() {
+		t.Fatal("配额耗尽码应触发账号冷却")
+	}
+	for _, v := range m.List() {
+		if v.ID == qID && len(v.AutoBlockedModels) != 0 {
+			t.Fatalf("配额耗尽不应写入 AutoBlockedModels: %+v", v.AutoBlockedModels)
+		}
+	}
+
+	// 外部屏蔽钩子：拦掉 model-b 后 Catalog 与 Execute 均不可用。
+	m.SetModelBlocked(func(target, model string, _ []string) bool {
+		return target == "qoder:cn" && model == "model-b"
+	})
+	cat := m.Catalog(t.Context(), nil)
+	for _, mod := range cat {
+		if mod["id"] == "qoder:cn:model-b" {
+			t.Fatalf("被钩子屏蔽的 model-b 不应出现在 Catalog: %+v", cat)
+		}
+	}
+	if _, err := m.Execute(t.Context(), Request{Target: "qoder:cn", Model: "model-b", Body: []byte(plainChat), MaxRotate: 3}, discardFrame); err == nil {
+		t.Fatal("被钩子屏蔽的 model-b 不应可执行")
+	}
+}

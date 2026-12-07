@@ -297,7 +297,11 @@ func (t *Trae) Chat(ctx context.Context, target string, c Credential, model Mode
 	return scanSSE(ctx, resp.Body, func(event string, data map[string]any) error {
 		switch event {
 		case "error":
-			return &Error{Status: 502, Code: safeCode(data["code"])}
+			sc := safeCode(data["code"])
+			if reason, forbidden := detectProviderModelForbidden(data, sc); forbidden {
+				return &Error{Status: http.StatusBadRequest, Code: "model_unavailable", ModelForbidden: true, Message: "当前账号套餐无权使用该模型", InternalReason: reason}
+			}
+			return &Error{Status: 502, Code: sc}
 		case "output":
 			delta := map[string]any{}
 			if v := data["response"]; v != nil {
@@ -438,7 +442,11 @@ func (t *Trae) workChat(ctx context.Context, c Credential, model Model, src map[
 	visible := ""
 	return scanSSE(ctx, resp.Body, func(event string, data map[string]any) error {
 		if event == "error" {
-			return &Error{Status: 502, Code: safeCode(data["code"])}
+			sc := safeCode(data["code"])
+			if reason, forbidden := detectProviderModelForbidden(data, sc); forbidden {
+				return &Error{Status: http.StatusBadRequest, Code: "model_unavailable", ModelForbidden: true, Message: "当前账号套餐无权使用该模型", InternalReason: reason}
+			}
+			return &Error{Status: 502, Code: sc}
 		}
 		if usage := object(data["usage"]); usage != nil {
 			delete(usage, "credit") // 推理流的费用字段没有单消息结算依据。

@@ -163,11 +163,12 @@ function AccountForm({ account, onClose, onSaved }: { account: ProviderAccount; 
   const [disabled, setDisabled] = useState(account.manual_disabled ?? account.disabled)
   const [paused, setPaused] = useState(account.paused ?? false)
   const [blockedModels, setBlockedModels] = useState(account.blocked_models ?? [])
+  const [autoBlockedModels, setAutoBlockedModels] = useState(account.auto_blocked_models ?? [])
   const [livenessModel, setLivenessModel] = useState(account.liveness_model ?? '')
   const [checkinDeviceID, setCheckinDeviceID] = useState(account.checkin_device_id ?? '')
   const [busy, setBusy] = useState(false)
   const canCheckin = supportsProviderCheckin(account.targets)
-  const save = async () => { setBusy(true); try { await post(`providers/accounts/${account.account_id}`, { name, groups: selected, priority, disabled, paused, blocked_models: blockedModels, liveness_model: livenessModel.trim(), checkin_device_id: canCheckin ? normalizeTraeDeviceIdInput(checkinDeviceID).trim() : '', proxy_id: proxyID }); onSaved(); onClose() } catch (e) { toastError(e) } finally { setBusy(false) } }
+  const save = async () => { setBusy(true); try { await post(`providers/accounts/${account.account_id}`, { name, groups: selected, priority, disabled, paused, blocked_models: blockedModels, auto_blocked_models: autoBlockedModels, liveness_model: livenessModel.trim(), checkin_device_id: canCheckin ? normalizeTraeDeviceIdInput(checkinDeviceID).trim() : '', proxy_id: proxyID }); onSaved(); onClose() } catch (e) { toastError(e) } finally { setBusy(false) } }
   return <><Modal.Body className="flex flex-col gap-4">
     <TextField value={name} onChange={setName}><Label>名称</Label><Input /></TextField>
     <PriorityField value={priority} onChange={setPriority} />
@@ -187,6 +188,16 @@ function AccountForm({ account, onClose, onSaved }: { account: ProviderAccount; 
       <TagGroup aria-label="账号不接的模型" onRemove={(keys) => setBlockedModels(blockedModels.filter((m) => !keys.has(m)))}><TagGroup.List items={blockedModels.map((id) => ({ id }))}>{(m) => <Tag id={m.id} textValue={m.id}>{m.id}</Tag>}</TagGroup.List></TagGroup>
       <ModelPatternInput value={blockedModels} onChange={setBlockedModels} providerOnly allowedTargets={account.targets} extraIds={modelIds} />
       <p className="text-xs text-muted">按完整产品／地区模型名匹配，支持 * 通配。</p>
+      {autoBlockedModels.length > 0 && (
+        <div className="mt-1 flex flex-col gap-1.5">
+          <span className="text-xs text-warning">上游拒绝自动屏蔽（点 × 解除，或用该模型单号测活通过自动解除）：</span>
+          <TagGroup aria-label="上游拒绝自动屏蔽的模型" onRemove={(keys) => setAutoBlockedModels(autoBlockedModels.filter((b) => !keys.has(b.model)))}>
+            <TagGroup.List items={autoBlockedModels.map((b) => ({ id: b.model, reason: b.reason }))}>
+              {(b) => <Tag id={b.id} textValue={b.id} className="font-mono">{b.id}{b.reason ? ` (${b.reason})` : ''}</Tag>}
+            </TagGroup.List>
+          </TagGroup>
+        </div>
+      )}
     </div>
     <CheckboxGroup value={selected} onChange={setSelected}><Label>账号分组（空 = 不分组）</Label>{groups.map((g) => <Checkbox key={g.id} value={g.id}><Checkbox.Content><Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>{g.name}</Checkbox.Content></Checkbox>)}</CheckboxGroup>
   </Modal.Body><Modal.Footer><Button variant="tertiary" onPress={onClose}>取消</Button><BusyButton busy={busy} onPress={() => void save()}>保存</BusyButton></Modal.Footer></>

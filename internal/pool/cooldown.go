@@ -388,14 +388,14 @@ func (p *Pool) ModelBlockedForRealm(model, realm string) ModelBlockStatus {
 		if !p.servesModel(e, model) {
 			continue // 按目录本就接不了这个模型（如企业专属模型之于个人号）：不算「能服务」
 		}
-		refused := e.refusedBy(model)
+		refused := p.refusedModelLocked(e, model)
 		if !e.modelCooled(now, model) && refused == nil {
 			// 还有账号能服务这个模型 → 不是模型级阻塞。
 			return ModelBlockStatus{}
 		}
 		st.Count++
-		if refused != nil && refused.Auto && st.Reason == "" {
-			st.Reason = refused.Reason // 名单里上游拒绝后自动加的：一直屏蔽，没有解封时刻
+		if refused != nil && refused.Reason != "" && st.Reason == "" {
+			st.Reason = refused.Reason // 名单里自动加的或分组/渠道屏蔽原因：一直屏蔽，没有解封时刻
 		}
 		if mc, ok := e.modelCooldowns[model]; ok {
 			if st.Reason == "" {

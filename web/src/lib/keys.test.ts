@@ -121,6 +121,12 @@ describe('模型白名单', () => {
     expect(modelPatternCandidates(ids, { providerOnly: true })).toEqual(['qoder:cn:qwen3', 'qoder:global:claude-4', 'traework:cn:doubao'])
     expect(modelPatternCandidates(ids, { providerOnly: true, allowedTargets: ['traework:cn'] })).toEqual(['traework:cn:doubao'])
     expect(modelPatternCandidates(ids, { allowedTargets: ['workbuddy:cn', 'qoder:global'] })).toEqual(['bare-wb', 'glm-5.2', 'qoder:global:claude-4'])
+    expect(addModelPattern([], 'gpt-*', { allowGroupScoped: true })).toEqual(['gpt-*'])
+    expect(addModelPattern([], 'workbuddy:global:gpt-*', { allowGroupScoped: true })).toEqual(['global:gpt-*'])
+    expect(addModelPattern([], 'traework:cn:glm-*', { allowGroupScoped: true })).toEqual(['traework:cn:glm-*'])
+    expect(addModelPattern([], 'global:', { allowGroupScoped: true })).toMatch(/不能为空/)
+    expect(addModelPattern([], 'gpt-*', { requireTargetPrefix: true })).toMatch(/须带渠道前缀/)
+    expect(addModelPattern([], 'workbuddy:global:gpt-*', { requireTargetPrefix: true })).toEqual(['global:gpt-*'])
   })
 })
 

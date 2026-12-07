@@ -17,6 +17,8 @@ export function ModelPatternInput({
   isDisabled,
   workbuddyOnly = false,
   providerOnly = false,
+  allowGroupScoped = false,
+  requireTargetPrefix = false,
   allowedTargets,
   extraIds,
   placeholder,
@@ -26,6 +28,8 @@ export function ModelPatternInput({
   isDisabled?: boolean
   workbuddyOnly?: boolean
   providerOnly?: boolean
+  allowGroupScoped?: boolean
+  requireTargetPrefix?: boolean
   allowedTargets?: readonly string[]
   extraIds?: readonly string[]
   placeholder?: string
@@ -35,14 +39,14 @@ export function ModelPatternInput({
   const catalog = useMemo(
     () => modelPatternCandidates(
       [...(models.data?.models || []).map((m) => m.id), ...(extraIds || [])],
-      { workbuddyOnly, providerOnly, allowedTargets: effectiveTargets },
+      { workbuddyOnly, providerOnly, allowGroupScoped, requireTargetPrefix, allowedTargets: effectiveTargets },
     ),
-    [models.data, extraIds, workbuddyOnly, providerOnly, effectiveTargets],
+    [models.data, extraIds, workbuddyOnly, providerOnly, allowGroupScoped, requireTargetPrefix, effectiveTargets],
   )
   const [text, setText] = useState('')
   const [hint, setHint] = useState('')
   const add = (raw: string) => {
-    const next = addModelPattern(value, raw, { providerOnly, allowedTargets: effectiveTargets })
+    const next = addModelPattern(value, raw, { providerOnly, allowGroupScoped, requireTargetPrefix, allowedTargets: effectiveTargets })
     if (typeof next === 'string') {
       setHint(next)
       return

@@ -60,62 +60,72 @@ type Credential struct {
 	UserType        string `json:"user_type,omitempty"`
 }
 
+// AutoBlockedModel 上游明确返回套餐/账号等级无权使用该模型时自动记录的屏蔽项。
+type AutoBlockedModel struct {
+	Model  string    `json:"model"`
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at"`
+}
+
 type Account struct {
 	// 两个 Trae 通道导出相同凭证。用摘要识别同一份备份，继续使用账号已保存的令牌。
-	ImportDigest    string          `json:"import_digest,omitempty"`
-	BindingEpoch    string          `json:"binding_epoch,omitempty"` // 删除后重新导入同一身份时，旧绑定失效。
-	Paused          bool            `json:"paused,omitempty"`
-	BlockedModels   []string        `json:"blocked_models,omitempty"`
-	LivenessModel   string          `json:"liveness_model,omitempty"`
-	CheckinDeviceID string          `json:"checkin_device_id,omitempty"`
-	ProxyID         string          `json:"proxy_id,omitempty"`
-	ID              string          `json:"account_id"`
-	Targets         []string        `json:"targets"`
-	Name            string          `json:"name"`
-	Groups          []string        `json:"groups,omitempty"`
-	Priority        int             `json:"priority"`
-	Disabled        bool            `json:"disabled"`
-	Credential      Credential      `json:"credential"`
-	LastLiveness    *LivenessResult `json:"last_liveness,omitempty"`
-	LastCheckin     *CheckinStatus  `json:"last_checkin,omitempty"`
-	Quota           *QuotaSnapshot  `json:"quota,omitempty"`
+	ImportDigest      string             `json:"import_digest,omitempty"`
+	BindingEpoch      string             `json:"binding_epoch,omitempty"` // 删除后重新导入同一身份时，旧绑定失效。
+	Paused            bool               `json:"paused,omitempty"`
+	BlockedModels     []string           `json:"blocked_models,omitempty"`
+	AutoBlockedModels []AutoBlockedModel `json:"auto_blocked_models,omitempty"`
+	LivenessModel     string             `json:"liveness_model,omitempty"`
+	CheckinDeviceID   string             `json:"checkin_device_id,omitempty"`
+	ProxyID           string             `json:"proxy_id,omitempty"`
+	ID                string             `json:"account_id"`
+	Targets           []string           `json:"targets"`
+	Name              string             `json:"name"`
+	Groups            []string           `json:"groups,omitempty"`
+	Priority          int                `json:"priority"`
+	Disabled          bool               `json:"disabled"`
+	Credential        Credential         `json:"credential"`
+	LastLiveness      *LivenessResult    `json:"last_liveness,omitempty"`
+	LastCheckin       *CheckinStatus     `json:"last_checkin,omitempty"`
+	Quota             *QuotaSnapshot     `json:"quota,omitempty"`
 }
 
 type AccountView struct {
-	ManualDisabled  bool            `json:"manual_disabled"`
-	Paused          bool            `json:"paused"`
-	BlockedModels   []string        `json:"blocked_models,omitempty"`
-	LivenessModel   string          `json:"liveness_model,omitempty"`
-	CheckinDeviceID string          `json:"checkin_device_id,omitempty"`
-	ProxyID         string          `json:"proxy_id,omitempty"`
-	ID              string          `json:"account_id"`
-	Targets         []string        `json:"targets"`
-	Name            string          `json:"name"`
-	Groups          []string        `json:"groups"`
-	Priority        int             `json:"priority"`
-	Disabled        bool            `json:"disabled"`
-	InFlight        int             `json:"in_flight"`
-	CoolUntil       time.Time       `json:"cool_until,omitzero"`
-	Error           string          `json:"error,omitempty"`
-	Models          []Model         `json:"models"`
-	Validated       bool            `json:"validated"`
-	LastLiveness    *LivenessResult `json:"last_liveness,omitempty"`
-	LastCheckin     *CheckinStatus  `json:"last_checkin,omitempty"`
-	Quota           *QuotaStatus    `json:"quota,omitempty"`
+	ManualDisabled    bool               `json:"manual_disabled"`
+	Paused            bool               `json:"paused"`
+	BlockedModels     []string           `json:"blocked_models,omitempty"`
+	AutoBlockedModels []AutoBlockedModel `json:"auto_blocked_models,omitempty"`
+	LivenessModel     string             `json:"liveness_model,omitempty"`
+	CheckinDeviceID   string             `json:"checkin_device_id,omitempty"`
+	ProxyID           string             `json:"proxy_id,omitempty"`
+	ID                string             `json:"account_id"`
+	Targets           []string           `json:"targets"`
+	Name              string             `json:"name"`
+	Groups            []string           `json:"groups"`
+	Priority          int                `json:"priority"`
+	Disabled          bool               `json:"disabled"`
+	InFlight          int                `json:"in_flight"`
+	CoolUntil         time.Time          `json:"cool_until,omitzero"`
+	Error             string             `json:"error,omitempty"`
+	Models            []Model            `json:"models"`
+	Validated         bool               `json:"validated"`
+	LastLiveness      *LivenessResult    `json:"last_liveness,omitempty"`
+	LastCheckin       *CheckinStatus     `json:"last_checkin,omitempty"`
+	Quota             *QuotaStatus       `json:"quota,omitempty"`
 }
 
 type AccountInput struct {
-	Paused          bool       `json:"paused,omitempty"`
-	BlockedModels   []string   `json:"blocked_models,omitempty"`
-	LivenessModel   string     `json:"liveness_model,omitempty"`
-	CheckinDeviceID string     `json:"checkin_device_id,omitempty"`
-	ProxyID         string     `json:"proxy_id,omitempty"`
-	Target          string     `json:"target"`
-	Name            string     `json:"name"`
-	Groups          []string   `json:"groups"`
-	Priority        int        `json:"priority"`
-	Disabled        bool       `json:"disabled"`
-	Credential      Credential `json:"credential"`
+	Paused            bool               `json:"paused,omitempty"`
+	BlockedModels     []string           `json:"blocked_models,omitempty"`
+	AutoBlockedModels []AutoBlockedModel `json:"auto_blocked_models,omitempty"`
+	LivenessModel     string             `json:"liveness_model,omitempty"`
+	CheckinDeviceID   string             `json:"checkin_device_id,omitempty"`
+	ProxyID           string             `json:"proxy_id,omitempty"`
+	Target            string             `json:"target"`
+	Name              string             `json:"name"`
+	Groups            []string           `json:"groups"`
+	Priority          int                `json:"priority"`
+	Disabled          bool               `json:"disabled"`
+	Credential        Credential         `json:"credential"`
 }
 
 type Usage struct {
@@ -204,6 +214,7 @@ type Manager struct {
 	callbackStop   chan struct{}
 	proxies        *proxies.Registry
 	usage          *usage.Recorder
+	modelBlocked   func(target, model string, groups []string) bool
 	qoderMachine   *qoderMachine
 }
 
@@ -356,7 +367,7 @@ func (m *Manager) List() []AccountView {
 			copied := cloneCheckinStatus(*a.LastCheckin)
 			lastCheckin = &copied
 		}
-		out = append(out, AccountView{ID: a.ID, ManualDisabled: a.Disabled, Paused: a.Paused, BlockedModels: slices.Clone(a.BlockedModels), LivenessModel: a.LivenessModel, CheckinDeviceID: a.CheckinDeviceID, ProxyID: a.ProxyID, Targets: slices.Clone(a.Targets), Name: a.Name, Groups: append([]string{}, a.Groups...), Priority: a.Priority, Disabled: a.Disabled || rt.blocked, InFlight: rt.inFlight, CoolUntil: rt.coolUntil, Error: rt.lastError, Models: models, LastLiveness: a.LastLiveness, LastCheckin: lastCheckin, Quota: quotaStatus(a, rt)})
+		out = append(out, AccountView{ID: a.ID, ManualDisabled: a.Disabled, Paused: a.Paused, BlockedModels: slices.Clone(a.BlockedModels), AutoBlockedModels: slices.Clone(a.AutoBlockedModels), LivenessModel: a.LivenessModel, CheckinDeviceID: a.CheckinDeviceID, ProxyID: a.ProxyID, Targets: slices.Clone(a.Targets), Name: a.Name, Groups: append([]string{}, a.Groups...), Priority: a.Priority, Disabled: a.Disabled || rt.blocked, InFlight: rt.inFlight, CoolUntil: rt.coolUntil, Error: rt.lastError, Models: models, LastLiveness: a.LastLiveness, LastCheckin: lastCheckin, Quota: quotaStatus(a, rt)})
 	}
 	return out
 }
@@ -704,6 +715,13 @@ func (m *Manager) Update(id string, in AccountInput, remove bool) error {
 		a.ProxyID, a.Name = in.ProxyID, strings.TrimSpace(in.Name)
 		a.Groups, a.Priority, a.Disabled = slices.Clone(in.Groups), in.Priority, in.Disabled
 		a.Paused, a.BlockedModels, a.LivenessModel = in.Paused, slices.Clone(in.BlockedModels), in.LivenessModel
+		if in.AutoBlockedModels != nil {
+			if len(in.AutoBlockedModels) == 0 {
+				a.AutoBlockedModels = nil
+			} else {
+				a.AutoBlockedModels = slices.Clone(in.AutoBlockedModels)
+			}
+		}
 		a.CheckinDeviceID = checkinDID
 		return nil
 	}, remove, false)
@@ -1065,6 +1083,11 @@ func (m *Manager) proxyHosts() map[string][]string {
 
 // SetUsage 在开始服务前接入共用时序账本；平台累计账本仍保留，旧记录不伪造时间。
 func (m *Manager) SetUsage(recorder *usage.Recorder) { m.usage = recorder }
+
+// SetModelBlocked 在开始服务前接入渠道级与分组级模型屏蔽判定；回调仅在 m.mu 锁外调用。
+func (m *Manager) SetModelBlocked(fn func(target, model string, groups []string) bool) {
+	m.modelBlocked = fn
+}
 
 type unboundRouteKey struct{}
 type boundRouteKey struct{}

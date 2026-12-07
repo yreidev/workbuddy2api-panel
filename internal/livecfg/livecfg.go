@@ -13,10 +13,13 @@
 package livecfg
 
 import (
-	"github.com/yreidev/workbuddy2api-panel/internal/targets"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/yreidev/workbuddy2api-panel/internal/glob"
+	"github.com/yreidev/workbuddy2api-panel/internal/targets"
 )
 
 // Snapshot 一次读取的不可变配置视图。
@@ -32,6 +35,9 @@ type Snapshot struct {
 	// HiddenModels 不对外的模型，键是带域前缀的全名（cn:x / global:x），见 NormalizeHiddenModels；
 	// nil = 不隐藏。只读共享，不得修改。
 	HiddenModels map[string]struct{}
+	// ChannelBlocked 渠道级禁用的模型模式表（target -> 原生模型通配模式列表，如 "workbuddy:global" -> ["gpt-*"]），
+	// 见 NormalizeChannelBlocked；nil = 无渠道级屏蔽。只读共享，不得修改。
+	ChannelBlocked map[string][]string
 }
 
 // pool.cross_realm 的三档（Snapshot.CrossRealm）：不带前缀的模型名怎么在两个域之间分。
@@ -74,10 +80,48 @@ func NormalizeHiddenModels(hidden []string) map[string]struct{} {
 	return out
 }
 
+// NormalizeChannelBlocked 把 models.blocked 的条目按已注册渠道归组为 target -> 原生模型通配列表。
+// 只认显式带渠道前缀的条目（如 global:gpt-*、traework:cn:glm-5.4），同渠道内按不区分大小写去重；空表返回 nil。
+func NormalizeChannelBlocked(blocked []string) map[string][]string {
+	var out map[string][]string
+	for _, m := range blocked {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			continue
+		}
+		target, native, explicit := targets.Parse(m)
+		native = strings.TrimSpace(native)
+		if !explicit || native == "" {
+			continue
+		}
+		if out == nil {
+			out = make(map[string][]string)
+		}
+		if !slices.ContainsFunc(out[target], func(x string) bool { return strings.EqualFold(x, native) }) {
+			out[target] = append(out[target], native)
+		}
+	}
+	return out
+}
+
+// IsChannelBlocked 报告指定渠道（如 workbuddy:global、traework:cn）是否全局屏蔽了该原生模型名。
+func (s Snapshot) IsChannelBlocked(target, native string) bool {
+	if native == "" || len(s.ChannelBlocked) == 0 {
+		return false
+	}
+	for _, pattern := range s.ChannelBlocked[target] {
+		if glob.Match(pattern, native) {
+			return true
+		}
+	}
+	return false
+}
+
 // ModelRoute 一条模型路由：客户端发来的模型名匹配 Match（只认 * 通配，不区分大小写）时改用 Target。
 type ModelRoute struct {
-	Match  string `json:"match"`
-	Target string `json:"target"`
+	Match           string `json:"match"`
+	Target          string `json:"target"`
+	OverrideCatalog bool   `json:"override_catalog,omitempty"`
 }
 
 // Holder 原子持有当前快照。

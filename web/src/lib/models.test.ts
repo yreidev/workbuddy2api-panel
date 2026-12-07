@@ -6,8 +6,8 @@
 // 上游能力是单选，这里是多选，单个能力的结果一致）。
 import { describe, expect, it } from 'vitest'
 import {
-  addHiddenModel, EMPTY_MODEL_FILTER, filterModels, hiddenFromConfig, hiddenModelSet, modelAvailability, probeFor, rateValue, type ModelFilter,
-  type ModelSort,
+  addHiddenModel, blockedFromConfig, EMPTY_MODEL_FILTER, filterModels, hiddenFromConfig, hiddenModelSet, isChannelBlockedModel, modelAvailability,
+  probeFor, rateValue, type ModelFilter, type ModelSort,
 } from './models'
 import type { Model, ModelLockRow, RequestEvent } from './types'
 
@@ -104,6 +104,17 @@ describe('models.hidden', () => {
     expect(addHiddenModel(['a'], 'a')).toEqual(['a'])
     expect(addHiddenModel(['a'], '  ')).toEqual(['a'])
   })
+  it('渠道级禁用读取与通配匹配', () => {
+    expect(blockedFromConfig({})).toEqual([])
+    expect(blockedFromConfig({ models: { blocked: ['global:gpt-*', 1, 'traework:cn:glm-5.4'] } })).toEqual([
+      'global:gpt-*', 'traework:cn:glm-5.4',
+    ])
+    const rules = ['global:gpt-*', 'traework:cn:glm-5.4']
+    expect(isChannelBlockedModel('global:gpt-5.5', rules)).toBe(true)
+    expect(isChannelBlockedModel('cn:gpt-5.5', rules)).toBe(false)
+    expect(isChannelBlockedModel('traework:cn:GLM-5.4', rules)).toBe(true)
+    expect(isChannelBlockedModel('traecode:cn:glm-5.4', rules)).toBe(false)
+  })
 })
 
 describe('modelAvailability', () => {
@@ -125,6 +136,8 @@ describe('modelAvailability', () => {
     expect(label('global:m', [lock({ state: 'partial', servable: 1, locked: 1 })], ok)).toBe('部分可用')
     expect(label('global:m', [lock({ state: 'starved' })], ok)).toBe('暂无可用号')
     expect(label('global:m', [lock({ reason: '11158 model not allowed for account type' })], ok)).toBe('无权限')
+    expect(label('global:m', [lock({ reason: '分组「免费号」屏蔽' })], ok)).toBe('已屏蔽')
+    expect(label('global:m', [lock({ reason: '渠道屏蔽 (models.blocked)' })], ok)).toBe('已屏蔽')
     expect(label('global:m', [lock({ reason: '11102 model not available' })], ok)).toBe('上游无此模型')
     expect(label('global:m', [lock({ reason: '6004 model rate limit' })], ok)).toBe('限流中')
     expect(label('cn:m', [lock({ realm: 'cn', reason: '11158 x' })], [])).toBe('无权限')

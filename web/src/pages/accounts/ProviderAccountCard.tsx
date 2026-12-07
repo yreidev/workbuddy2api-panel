@@ -159,6 +159,11 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
                 </Disclosure.Content>
               </Disclosure>
               {!!a.blocked_models?.length && <p className="break-all text-xs text-muted">不接的模型：{a.blocked_models.join('、')}</p>}
+              {!!a.auto_blocked_models?.length && (
+                <p className="break-all text-xs text-warning">
+                  上游拒绝自动屏蔽：{a.auto_blocked_models.map((b) => b.reason ? `${b.model} (${b.reason})` : b.model).join('、')}
+                </p>
+              )}
               <div className="flex flex-wrap gap-1">
                 {a.targets.map((t) => <BusyButton key={t} size="sm" variant="secondary" busy={busy} onPress={() => onRefreshModels(t)}>刷新 {targetName(t)} 模型</BusyButton>)}
               </div>

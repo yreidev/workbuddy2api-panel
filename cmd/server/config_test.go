@@ -974,13 +974,13 @@ func TestServerReadTimeout(t *testing.T) {
 	}
 }
 
-// TestModelRoutes 模型路由：去两端空白；match / target 空着、target 带 * 都在加载时报错。
+// TestModelRoutes 模型路由：去两端空白、保留 override_catalog；match / target 空着、target 带 * 都在加载时报错。
 func TestModelRoutes(t *testing.T) {
-	c, err := ParseConfig([]byte(`{"model_routes":[{"match":" claude-* ","target":" glm-5.2"}]}`))
+	c, err := ParseConfig([]byte(`{"model_routes":[{"match":" claude-* ","target":" glm-5.2","override_catalog":true},{"match":"gpt-9","target":"glm-5.2"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.ModelRoutes) != 1 || c.ModelRoutes[0].Match != "claude-*" || c.ModelRoutes[0].Target != "glm-5.2" {
+	if len(c.ModelRoutes) != 2 || c.ModelRoutes[0].Match != "claude-*" || c.ModelRoutes[0].Target != "glm-5.2" || !c.ModelRoutes[0].OverrideCatalog || c.ModelRoutes[1].OverrideCatalog {
 		t.Errorf("routes=%+v", c.ModelRoutes)
 	}
 	for raw, want := range map[string]string{
@@ -990,6 +990,28 @@ func TestModelRoutes(t *testing.T) {
 	} {
 		if _, err := ParseConfig([]byte(raw)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err=%v want %q", raw, err, want)
+		}
+	}
+}
+
+// TestModelsBlocked 渠道级模型屏蔽配置：规整渠道前缀与大小写去重；裸名、未知渠道或含空白字符在加载时报错。
+func TestModelsBlocked(t *testing.T) {
+	c, err := ParseConfig([]byte(`{"models":{"blocked":[" cn:GLM-* ","workbuddy:global:GPT-5.5","traework:cn:claude-*","workbuddy:cn:glm-*"," "]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"cn:GLM-*", "global:GPT-5.5", "traework:cn:claude-*"}
+	if !reflect.DeepEqual(c.Models.Blocked, want) {
+		t.Fatalf("Models.Blocked=%v want %v", c.Models.Blocked, want)
+	}
+	for raw, wantErr := range map[string]string{
+		`{"models":{"blocked":["glm-5.2"]}}`:    "必须带渠道前缀",
+		`{"models":{"blocked":["unknown:x"]}}`:  "必须带渠道前缀",
+		`{"models":{"blocked":["cn:"]}}`:        "必须带渠道前缀",
+		`{"models":{"blocked":["cn:glm 5.2"]}}`: "不能有空白字符",
+	} {
+		if _, err := ParseConfig([]byte(raw)); err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("%s: err=%v want %q", raw, err, wantErr)
 		}
 	}
 }

@@ -73,8 +73,15 @@ func (h *Handler) providerChat(w http.ResponseWriter, r *http.Request, body []by
 		st.clientIP, st.userAgent = tr.clientIP, tr.userAgent
 	}
 	defer st.done()
-	if _, hidden := h.loadLive().HiddenModels[targets.Public(target, model)]; hidden {
+	live := h.loadLive()
+	if _, hidden := live.HiddenModels[targets.Public(target, model)]; hidden {
 		writeOpenAIError(w, 400, "model_unavailable", "模型已被网关隐藏")
+		st.status = 400
+		st.outcome = reqlog.OutcomeHTTPError
+		return
+	}
+	if live.IsChannelBlocked(target, model) && livenessFrom(r.Context()) == "" {
+		writeOpenAIError(w, 400, "model_unavailable", "该渠道已禁用此模型")
 		st.status = 400
 		st.outcome = reqlog.OutcomeHTTPError
 		return

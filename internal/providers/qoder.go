@@ -151,16 +151,30 @@ func (q *Qoder) user(ctx context.Context, target string, c Credential) (Credenti
 func qoderStatusError(root map[string]any) error {
 	for _, field := range []string{"code", "statusCodeValue"} {
 		if code := root[field]; code != nil && fmt.Sprint(code) != "0" && fmt.Sprint(code) != "200" {
-			// 官方 SSE 会把 10605/RESOURCE_LIMIT 再包成两层 JSON 字符串和 403。
-			// 只识别明确的业务码与 subCode，不能把普通权限拒绝误判成可重试。
+			// 官方 SSE 会把 10605/RESOURCE_LIMIT 或业务子码再包成多层 JSON 字符串和 403。
+			// 只识别明确的业务码与 subCode，不能把普通权限拒绝误判成可重试或模型屏蔽。
+			outerCode := safeCode(code)
 			current := root
 			for depth := 0; depth < 4; depth++ {
-				if fmt.Sprint(current["code"]) == "10605" && text(current["subCode"]) == "RESOURCE_LIMIT" {
+				innerCode := fmt.Sprint(current["code"])
+				subCode := text(current["subCode"])
+				if innerCode == "10605" && subCode == "RESOURCE_LIMIT" {
 					status, err := decodeQoderQueue(current)
 					if err != nil {
 						return err
 					}
 					return &qoderQueuedError{status: status}
+				}
+				if subCode == "MODEL_PAID_CONFIRM_REQUIRED" || hasQoderDetailSubCode(current, "MODEL_PAID_CONFIRM_REQUIRED") {
+					return &Error{Status: http.StatusBadRequest, Code: "model_unavailable", ModelForbidden: true, Message: "当前账号套餐无权使用该模型", InternalReason: "MODEL_PAID_CONFIRM_REQUIRED"}
+				}
+				switch innerCode {
+				case "10404", "100403":
+					return &Error{Status: http.StatusBadRequest, Code: "model_unavailable", ModelForbidden: true, Message: "当前账号不可用该模型", InternalReason: "code=" + innerCode}
+				case "110", "112", "113", "114", "115", "116", "117", "118", "119", "122":
+					// 官方 CLI (@qodercn-ai/qoderclicn@1.1.104) 配额/限流业务码集合（tRc / usageLimitExceeded）：
+					// 当前账号额度耗尽或限流，允许冷却本号并切换池内其他账号。
+					return &Error{Status: http.StatusTooManyRequests, Code: safeCode(innerCode), Retry: true, Message: "当前账号配额受限或已用尽"}
 				}
 				value := current["body"]
 				if value == nil {
@@ -177,10 +191,25 @@ func qoderStatusError(root map[string]any) error {
 				}
 				current = next
 			}
-			return &Error{Status: 502, Code: safeCode(code), Retry: fmt.Sprint(code) == "10605"}
+			return &Error{Status: 502, Code: outerCode, Retry: fmt.Sprint(code) == "10605"}
 		}
 	}
 	return nil
+}
+
+func hasQoderDetailSubCode(node map[string]any, targetSubCode string) bool {
+	for _, key := range []string{"details", "errors"} {
+		items, ok := node[key].([]any)
+		if !ok {
+			continue
+		}
+		for _, item := range items {
+			if text(object(item)["subCode"]) == targetSubCode {
+				return true
+			}
+		}
+	}
+	return false
 }
 func qoderValue(root map[string]any) (any, error) {
 	if err := qoderStatusError(root); err != nil {

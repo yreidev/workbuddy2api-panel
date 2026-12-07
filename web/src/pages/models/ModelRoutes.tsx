@@ -6,7 +6,7 @@
 // 规则存 config.json 的 model_routes，保存即热生效；匹配口径与网关一致（lib/routes.ts）。
 import { useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp, Plus, TrashBin } from '@gravity-ui/icons'
-import { Button, Input, Label, Surface, TextField, toast } from '@heroui/react'
+import { Button, Input, Label, Surface, Switch, TextField, toast } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useBlocker } from '@tanstack/react-router'
 import { post } from '../../lib/api'
@@ -25,10 +25,10 @@ export function ModelRoutes() {
   return (
     <Panel
       title="模型路由"
-      desc="客户端发来的模型名不在上游目录里时（比如 Claude Code、Codex 的默认模型名），从上往下找第一条匹配的规则，改用它的目标模型。"
+      desc="把客户端发来的模型名按规则改写到指定渠道与目标模型；开启「覆盖目录模型」后，即使上游目录已有同名裸模型也会锁定改写。"
       actions={
         <InfoTip label="匹配规则">
-          {'只认 * 通配（任意长度），不区分大小写。\nWorkBuddy 目录中的裸名直通；带产品／地区前缀的模型也不改。\n目标可选择全部平台的完整模型名，例如 qoder:cn:模型名。保存后立即生效，三个入口（chat/completions、messages、responses）都按这张表改写；客户端密钥的上游与分组限制仍然生效。'}
+          {'只认 * 通配（任意长度），不区分大小写。\n带产品／地区前缀的模型名（如 cn:、global:、traework:cn:）视为调用方明确指定，直通不改。\n默认仅改写目录里没有的名字；勾上「覆盖目录模型」后，目录已有的同名裸模型也按本条锁定到目标渠道（不可用时不跨平台回退）。\n不含 * 通配的精确规则在目标可见时也会同步列出到 /v1/models。保存后立即生效，客户端密钥的上游与分组限制仍然生效。'}
         </InfoTip>
       }
       contentClassName="flex flex-col gap-3"
@@ -107,6 +107,16 @@ function RoutesForm({ saved }: { saved: ModelRoute[] }) {
                   placeholder="从目录选，或手填"
                   className="min-w-48 flex-1"
                 />
+                <Switch
+                  isSelected={!!r.override_catalog}
+                  onChange={(v) => setRow(i, { override_catalog: v || undefined })}
+                  className="shrink-0 pb-1.5"
+                >
+                  <Switch.Content className="text-xs">
+                    <Switch.Control><Switch.Thumb /></Switch.Control>
+                    覆盖目录模型
+                  </Switch.Content>
+                </Switch>
                 <div className="ml-auto flex shrink-0 gap-1 pb-0.5">
                   <Button isIconOnly size="sm" variant="ghost" aria-label="上移" isDisabled={i === 0} onPress={() => move(i, -1)}><ArrowUp /></Button>
                   <Button isIconOnly size="sm" variant="ghost" aria-label="下移" isDisabled={i === rows.length - 1} onPress={() => move(i, 1)}><ArrowDown /></Button>
@@ -159,8 +169,8 @@ function Verdict({ v, catalogReady }: { v: RouteVerdict; catalogReady: boolean }
   const text = (() => {
     switch (v.kind) {
       case 'prefixed': return '带产品／地区前缀，原样发给指定上游，不走路由。'
-      case 'catalog': return '上游目录里有这个模型，直通，不走路由。'
-      case 'route': return `命中第 ${v.index + 1} 条，改用 ${v.target || '（目标还没填）'}。`
+      case 'catalog': return '上游目录里有这个模型，直通（如需锁定指定渠道，可添加规则并勾上「覆盖目录模型」）。'
+      case 'route': return `命中第 ${v.index + 1} 条${v.override ? '（覆盖目录模型）' : ''}，改用 ${v.target || '（目标还没填）'}。`
       case 'none': return catalogReady ? '目录里没有，也没有规则命中：会报「模型不存在」。' : '模型目录还没取到，判断不了是否在目录里；没有规则命中。'
     }
   })()

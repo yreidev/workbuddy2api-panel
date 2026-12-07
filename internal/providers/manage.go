@@ -51,6 +51,15 @@ func (m *Manager) Change(id, action, group string, priority int, models []string
 			}
 		case "unblock_models":
 			a.BlockedModels = slices.DeleteFunc(slices.Clone(a.BlockedModels), func(model string) bool { return slices.Contains(models, model) })
+			if len(a.AutoBlockedModels) > 0 {
+				next := slices.DeleteFunc(slices.Clone(a.AutoBlockedModels), func(b AutoBlockedModel) bool {
+					return slices.ContainsFunc(models, func(m string) bool { return strings.EqualFold(strings.TrimSpace(m), b.Model) })
+				})
+				if len(next) == 0 {
+					next = nil
+				}
+				a.AutoBlockedModels = next
+			}
 		default:
 			return fmt.Errorf("不支持的平台账号操作：%s", action)
 		}

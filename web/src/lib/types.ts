@@ -91,11 +91,18 @@ export interface Account {
   proxy_blocked?: string
 }
 
+export interface ProviderAutoBlockedModel {
+  model: string
+  reason?: string
+  at: string
+}
+
 /** Trae、Qoder 账号的面板视图，不包含凭证。 */
 export interface ProviderAccount {
   manual_disabled?: boolean
   paused?: boolean
   blocked_models?: string[]
+  auto_blocked_models?: ProviderAutoBlockedModel[]
   liveness_model?: string
   checkin_device_id?: string
   account_id: string
@@ -179,6 +186,7 @@ export interface Group {
   id: string
   name: string
   note?: string
+  blocked_models?: string[]
   created_at: string
   /** 组里几个号 */
   accounts: number
