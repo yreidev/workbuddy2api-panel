@@ -6,7 +6,8 @@
 // 上游能力是单选，这里是多选，单个能力的结果一致）。
 import { describe, expect, it } from 'vitest'
 import {
-  addHiddenModel, blockedFromConfig, EMPTY_MODEL_FILTER, filterModels, hiddenFromConfig, hiddenModelSet, isChannelBlockedModel, modelAvailability,
+  addHiddenModel, blockedFromConfig, EMPTY_MODEL_FILTER, filterModels, hiddenFromConfig, hiddenModelSet, isChannelBlockedModel,
+  isGroupBlockedModel, isPoolBlockedModel, modelAvailability, modelBlockState,
   probeFor, rateValue, type ModelFilter, type ModelSort,
 } from './models'
 import type { Model, ModelLockRow, RequestEvent } from './types'
@@ -114,6 +115,40 @@ describe('models.hidden', () => {
     expect(isChannelBlockedModel('cn:gpt-5.5', rules)).toBe(false)
     expect(isChannelBlockedModel('traework:cn:GLM-5.4', rules)).toBe(true)
     expect(isChannelBlockedModel('traecode:cn:glm-5.4', rules)).toBe(false)
+  })
+  it('模型能力列表默认隐藏已屏蔽模型，开启 showBlocked 后才显示', () => {
+    const groups = [{ id: 'g-free', blocked_models: ['gpt-*', 'traework:cn:glm-5.4'] }]
+    expect(isGroupBlockedModel('workbuddy:global', 'gpt-5', ['g-free'], groups)).toBe(true)
+    expect(isGroupBlockedModel('workbuddy:cn', 'glm-5.4', ['g-free'], groups)).toBe(false)
+    expect(isGroupBlockedModel('traework:cn', 'glm-5.4', ['g-free'], groups)).toBe(true)
+
+    const wbAccounts = [{ realm: 'global' as const, groups: ['g-free'] }]
+    const providerAccounts = [{
+      targets: ['traework:cn'],
+      disabled: false,
+      groups: ['g-free'],
+      auto_blocked_models: [{ model: 'traework:cn:qwen4-max' }],
+    }]
+    expect(isPoolBlockedModel({ id: 'global:gpt-5' }, wbAccounts, providerAccounts, groups)).toBe(true)
+    expect(isPoolBlockedModel({ id: 'global:deepseek-v3' }, wbAccounts, providerAccounts, groups)).toBe(false)
+    expect(isPoolBlockedModel({ id: 'traework:cn:qwen4-max' }, wbAccounts, providerAccounts, groups)).toBe(true)
+
+    const hidden = hiddenModelSet(['cn:hy3'])
+    const channelBlocked = ['cn:auto']
+    const catalog: Model[] = [
+      { id: 'cn:glm-5.2' },
+      { id: 'cn:hy3' },
+      { id: 'cn:auto' },
+      { id: 'global:gpt-5' },
+    ]
+    const blockOf = (m: Model) => modelBlockState(m, { hidden, channelBlocked, wbAccounts, providerAccounts, groups })
+    expect(filterModels(catalog, EMPTY_MODEL_FILTER, 'default', (m) => blockOf(m).blocked).map((m) => m.id)).toEqual(['cn:glm-5.2'])
+    expect(filterModels(catalog, { ...EMPTY_MODEL_FILTER, showBlocked: true }, 'default', (m) => blockOf(m).blocked).map((m) => m.id)).toEqual([
+      'cn:glm-5.2', 'cn:hy3', 'cn:auto', 'global:gpt-5',
+    ])
+    expect(modelAvailability('cn:auto', [], [], () => '', blockOf({ id: 'cn:auto' }))?.label).toBe('已禁用')
+    expect(modelAvailability('global:gpt-5', [], [], () => '', blockOf({ id: 'global:gpt-5' }))?.label).toBe('已屏蔽')
+    expect(modelAvailability('cn:hy3', [], [], () => '', blockOf({ id: 'cn:hy3' }))?.label).toBe('已隐藏')
   })
 })
 

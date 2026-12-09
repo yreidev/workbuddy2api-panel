@@ -4,9 +4,9 @@
 
 // 模型列表的筛选、排序与实测上限关联（纯函数，见 models.test.ts）。
 // 模型目录一次拉全（几十条），筛选排序都在前端做：改条件零延迟，也不会每调一次筛选就打一次上游。
-import type { Model, ModelLockRow, Probe, RequestEvent } from './types'
+import type { Account, Group, Model, ModelLockRow, Probe, RequestEvent } from './types'
 import { globMatch } from './routes'
-import { parseModelTarget, targetName } from './targets'
+import { parseModelTarget, publicModelId, targetName } from './targets'
 
 export type RealmFilter = 'all' | 'cn' | 'global'
 export type Capability = 'tools' | 'vision' | 'reasoning' | 'default'
@@ -25,9 +25,11 @@ export interface ModelFilter {
   caps: Capability[]
   effort: EffortFilter
   promo: PromoFilter
+  /** 是否在模型能力列表中显示已屏蔽/已禁用/对外隐藏的模型（默认 false 收起不显示） */
+  showBlocked?: boolean
 }
 
-export const EMPTY_MODEL_FILTER: ModelFilter = { q: '', realm: 'all', caps: [], effort: '', promo: '' }
+export const EMPTY_MODEL_FILTER: ModelFilter = { q: '', realm: 'all', caps: [], effort: '', promo: '', showBlocked: false }
 
 /** 模型 id 带域前缀（cn:glm-5.2 / global:gpt-5），就是调用时要填的完整 model 值 */
 export const modelRealm = (id: string) => parseModelTarget(id).region
@@ -78,8 +80,12 @@ export function sortModels(list: Model[], sort: ModelSort): Model[] {
   return out
 }
 
-export const filterModels = (list: Model[], f: ModelFilter, sort: ModelSort = 'default') =>
-  sortModels(list.filter((m) => matchModel(m, f)), sort)
+export const filterModels = (
+  list: Model[],
+  f: ModelFilter,
+  sort: ModelSort = 'default',
+  isBlocked?: (m: Model) => boolean,
+) => sortModels(list.filter((m) => (f.showBlocked || !isBlocked?.(m)) && matchModel(m, f)), sort)
 
 /** 探测键带域前缀（cn:glm-5.2），按「精确命中或 :后缀」关联到模型（与旧版口径一致） */
 export function probeFor(probes: Record<string, Probe>, id: string): Probe | undefined {
@@ -132,6 +138,88 @@ export function isChannelBlockedModel(id: string, blocked: readonly string[]): b
   })
 }
 
+/** 判断指定渠道模型（target + native）是否命中分组级规则列表（裸通配拦全渠道，带渠道前缀只拦对应渠道） */
+export function matchesGroupPatterns(target: string, native: string, patterns: readonly string[]): boolean {
+  if (!target || !native || !patterns.length) return false
+  return patterns.some((raw) => {
+    const trimmed = raw.trim()
+    if (!trimmed) return false
+    const p = parseModelTarget(trimmed)
+    return p.target ? p.target === target && !!p.native && globMatch(p.native, native) : globMatch(trimmed, native)
+  })
+}
+
+/** 判断指定渠道模型是否命中账号所属任一分组的 blocked_models */
+export function isGroupBlockedModel(
+  target: string,
+  native: string,
+  groupIds: readonly string[] | undefined,
+  groups: readonly Pick<Group, 'id' | 'blocked_models'>[],
+): boolean {
+  if (!target || !native || !groupIds?.length || !groups.length) return false
+  return groups.some((g) => groupIds.includes(g.id) && !!g.blocked_models?.length && matchesGroupPatterns(target, native, g.blocked_models))
+}
+
+export type PoolBlockWbAccount = Partial<Pick<Account, 'realm' | 'enterprise' | 'disabled' | 'paused' | 'proxy_blocked' | 'groups' | 'blocked_models'>>
+export interface PoolBlockProviderAccount {
+  targets: readonly string[]
+  disabled?: boolean
+  paused?: boolean
+  groups?: readonly string[]
+  blocked_models?: readonly string[]
+  auto_blocked_models?: readonly { model: string }[]
+}
+
+/** 判断某个模型在其所属渠道下，是否被当前所有可用（未禁用、未暂停、未被代理阻断）账号通过分组或单号名单确定性屏蔽 */
+export function isPoolBlockedModel(
+  m: Pick<Model, 'id' | 'enterprise_only'>,
+  wbAccounts: readonly PoolBlockWbAccount[],
+  providerAccounts: readonly PoolBlockProviderAccount[],
+  groups: readonly Pick<Group, 'id' | 'blocked_models'>[],
+): boolean {
+  const { target, product, region, native } = parseModelTarget(m.id)
+  if (!target || !native) return false
+  if (product === 'workbuddy') {
+    const active = wbAccounts.filter((a) => (a.realm || 'cn') === region && !a.disabled && !a.paused && !a.proxy_blocked && (!m.enterprise_only || a.enterprise))
+    if (!active.length) return false
+    return active.every((a) =>
+      isGroupBlockedModel(target, native, a.groups, groups) ||
+      (a.blocked_models || []).some((b) => !!b.model?.trim() && globMatch(b.model.trim(), native)),
+    )
+  }
+  const publicId = publicModelId(target, native)
+  const active = providerAccounts.filter((a) => a.targets.includes(target) && !a.disabled && !a.paused)
+  if (!active.length) return false
+  return active.every((a) =>
+    isGroupBlockedModel(target, native, a.groups, groups) ||
+    (a.blocked_models || []).some((p) => !!p.trim() && globMatch(p.trim(), publicId)) ||
+    (a.auto_blocked_models || []).some((b) => b.model.trim().toLowerCase() === publicId.toLowerCase()),
+  )
+}
+
+export interface ModelBlockState {
+  hidden: boolean
+  channelBlocked: boolean
+  poolBlocked: boolean
+  blocked: boolean
+}
+
+export function modelBlockState(
+  m: Pick<Model, 'id' | 'enterprise_only'>,
+  opts: {
+    hidden?: ReadonlySet<string>
+    channelBlocked?: readonly string[]
+    wbAccounts?: readonly PoolBlockWbAccount[] | null
+    providerAccounts?: readonly PoolBlockProviderAccount[] | null
+    groups?: readonly Pick<Group, 'id' | 'blocked_models'>[] | null
+  },
+): ModelBlockState {
+  const hidden = !!opts.hidden?.has(m.id)
+  const channelBlocked = !!opts.channelBlocked?.length && isChannelBlockedModel(m.id, opts.channelBlocked)
+  const poolBlocked = !channelBlocked && isPoolBlockedModel(m, opts.wbAccounts || [], opts.providerAccounts || [], opts.groups || [])
+  return { hidden, channelBlocked, poolBlocked, blocked: hidden || channelBlocked || poolBlocked }
+}
+
 /** 往隐藏名单里加一项：去两端空白，空的不加，已有的（原样相同）不重复加 */
 export function addHiddenModel(list: string[], raw: string): string[] {
   const m = raw.trim()
@@ -151,10 +239,23 @@ export interface ModelAvailability {
  *  模型锁优先；没有锁就看最近的请求（recent 最新的在前；没发到上游的，比如密钥白名单、隐藏名单拦下的，
  *  不算数）；都没有是「待验证」：目录里有不代表号能用。id 不带域前缀时返回 null。 */
 export function modelAvailability(
-  id: string, locks: ModelLockRow[], recent: RequestEvent[], fmtTime: (iso: string) => string,
+  id: string,
+  locks: ModelLockRow[],
+  recent: RequestEvent[],
+  fmtTime: (iso: string) => string,
+  block?: Partial<Pick<ModelBlockState, 'hidden' | 'channelBlocked' | 'poolBlocked'>>,
 ): ModelAvailability | null {
   const parsed = parseModelTarget(id)
   if (!parsed.target) return null
+  if (block?.channelBlocked) {
+    return { label: '已禁用', color: 'danger', tip: '已在「渠道级禁用的模型」中屏蔽，该渠道账号均不承接' }
+  }
+  if (block?.poolBlocked) {
+    return { label: '已屏蔽', color: 'danger', tip: '该渠道所有可用账号均已通过分组或单号名单屏蔽此模型' }
+  }
+  if (block?.hidden) {
+    return { label: '已隐藏', color: 'default', tip: '已在「对外隐藏的模型」中隐藏，/v1/models 不列出且拒绝点名调用' }
+  }
   const lock = parsed.product === 'workbuddy' ? locks.find((r) => r.realm === parsed.region && r.model === parsed.native) : undefined
   if (lock) {
     const reason = (lock.reason || '').trim()

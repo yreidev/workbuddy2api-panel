@@ -10,7 +10,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { post } from '../../lib/api'
 import { toastError } from '../../lib/hooks'
 import { addModelPattern } from '../../lib/keys'
-import { blockedFromConfig } from '../../lib/models'
+import { blockedFromConfig, isChannelBlockedModel } from '../../lib/models'
 import { qk, useConfig, useModels } from '../../lib/queries'
 import { parseModelTarget, publicModelId, TARGETS } from '../../lib/targets'
 import type { SaveConfigResp } from '../../lib/types'
@@ -52,12 +52,12 @@ function BlockedForm({ saved }: { saved: string[] }) {
     const out: string[] = []
     for (const m of models.data?.models || []) {
       const parsed = parseModelTarget(m.id)
-      if (parsed.target === target && parsed.native) {
+      if (parsed.target === target && parsed.native && !isChannelBlockedModel(m.id, list)) {
         out.push(parsed.native)
       }
     }
     return [...new Set(out)].sort()
-  }, [models.data, target])
+  }, [models.data, target, list])
 
   const save = async (next: string[]) => {
     setSaving(true)

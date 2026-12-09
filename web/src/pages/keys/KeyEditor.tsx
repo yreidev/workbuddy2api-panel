@@ -16,7 +16,8 @@ import {
   LIMIT_KINDS, allowedModels, emptyKeyForm, keyFormFrom, keyInput, validateKeyForm,
   type KeyForm, type LimitForm,
 } from '../../lib/keys'
-import { qk, useGroups, useModels } from '../../lib/queries'
+import { blockedFromConfig, hiddenFromConfig, hiddenModelSet } from '../../lib/models'
+import { qk, useConfig, useGroups, useModels } from '../../lib/queries'
 import type { ApiKey } from '../../lib/types'
 import { TARGETS, WORKBUDDY_TARGETS, targetName } from '../../lib/targets'
 import { TargetSelect } from '../../components/TargetSelect'
@@ -180,8 +181,11 @@ function LimitRow({ title, value, onChange }: { title: string; value: LimitForm;
 /** 模型白名单：从目录选或手填（支持 * 通配），下面列出放行了目录里的哪些模型 */
 function ModelsField({ value, allowedTargets, onChange }: { value: string[]; allowedTargets: string[]; onChange: (v: string[]) => void }) {
   const models = useModels()
+  const config = useConfig()
+  const channelBlocked = useMemo(() => (config.data ? blockedFromConfig(config.data.config) : []), [config.data])
+  const hiddenModels = useMemo(() => hiddenModelSet(config.data ? hiddenFromConfig(config.data.config) : []), [config.data])
   const catalog = useMemo(() => (models.data?.models || []).map((m) => m.id), [models.data])
-  const allowed = allowedModels(value, catalog, allowedTargets)
+  const allowed = allowedModels(value, catalog, allowedTargets, { channelBlocked, hiddenModels })
   return (
     <div className="flex flex-col gap-2">
       <span className="text-sm font-medium">模型白名单</span>

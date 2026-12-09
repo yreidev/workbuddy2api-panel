@@ -11,6 +11,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useBlocker } from '@tanstack/react-router'
 import { post } from '../../lib/api'
 import { toastError } from '../../lib/hooks'
+import { blockedFromConfig, hiddenFromConfig, hiddenModelSet, isChannelBlockedModel } from '../../lib/models'
 import { qk, useConfig, useModels } from '../../lib/queries'
 import {
   CLAUDE_TIERS, cleanRoutes, explainRoute, routesFromConfig, shadowedBy, validateRoutes, type ModelRoute, type RouteVerdict,
@@ -34,16 +35,25 @@ export function ModelRoutes() {
       contentClassName="flex flex-col gap-3"
     >
       <Loaded query={query} rows={3}>
-        {(d) => <RoutesForm saved={routesFromConfig(d.config)} />}
+        {(d) => (
+          <RoutesForm
+            saved={routesFromConfig(d.config)}
+            channelBlocked={blockedFromConfig(d.config)}
+            hidden={hiddenModelSet(hiddenFromConfig(d.config))}
+          />
+        )}
       </Loaded>
     </Panel>
   )
 }
 
-function RoutesForm({ saved }: { saved: ModelRoute[] }) {
+function RoutesForm({ saved, channelBlocked, hidden }: { saved: ModelRoute[]; channelBlocked: string[]; hidden: ReadonlySet<string> }) {
   const qc = useQueryClient()
   const models = useModels()
-  const ids = useMemo(() => (models.data?.models || []).map((m) => m.id), [models.data])
+  const ids = useMemo(
+    () => (models.data?.models || []).map((m) => m.id).filter((id) => !hidden.has(id) && !isChannelBlockedModel(id, channelBlocked)),
+    [models.data, hidden, channelBlocked],
+  )
   const [rows, setRows] = useState<ModelRoute[]>(saved)
   const [probe, setProbe] = useState('')
   const [saving, setSaving] = useState(false)

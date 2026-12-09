@@ -4,7 +4,10 @@
 
 // 账号池的状态推导、筛选与排序（纯函数，见 accounts.test.ts）。
 import { dur, fmtLocalDateTime, formatLatency, timeMs } from './format'
-import type { Account, LivenessResult, Model, Overview, ProviderCheckinStatus, RateLimitedModel } from './types'
+import { isChannelBlockedModel, isGroupBlockedModel } from './models'
+import { globMatch } from './routes'
+import { parseModelTarget, publicModelId } from './targets'
+import type { Account, Group, LivenessResult, Model, Overview, ProviderCheckinStatus, RateLimitedModel } from './types'
 
 /**
  * paused = 暂停选号：不参与选号，但签到 / 活跃上报 / 保活 / 刷新余额照常；
@@ -247,10 +250,72 @@ export function livenessSummary(r: LivenessResult): string {
   return '不通' + (r.status ? '（' + r.status + '）' : '') + (r.error ? '：' + r.error : '')
 }
 
-/** 单测弹窗里能换的模型：这个号所在域的目录（企业专属的只给企业号），去掉「cn:」「global:」前缀 */
-export function livenessModels(models: Model[], a: Pick<Account, 'realm' | 'enterprise'>): string[] {
-  const prefix = (a.realm === 'global' ? 'global' : 'cn') + ':'
-  return models.filter((m) => m.id.startsWith(prefix) && (!m.enterprise_only || a.enterprise)).map((m) => m.id.slice(prefix.length))
+export interface ModelBlockContext {
+  channelBlocked?: readonly string[]
+  hidden?: ReadonlySet<string>
+  groups?: readonly Pick<Group, 'id' | 'blocked_models'>[]
+}
+
+/** 单测弹窗里能换的模型：这个号所在域的目录（企业专属的只给企业号），过滤掉渠道禁用、对外隐藏、所属分组屏蔽与单号手动屏蔽，去掉「cn:」「global:」前缀 */
+export function livenessModels(
+  models: Model[],
+  a: Pick<Account, 'realm' | 'enterprise' | 'groups' | 'blocked_models'>,
+  ctx?: ModelBlockContext,
+): string[] {
+  const region = a.realm === 'global' ? 'global' : 'cn'
+  const prefix = region + ':'
+  const target = 'workbuddy:' + region
+  return models
+    .filter((m) => {
+      if (!m.id.startsWith(prefix) || (m.enterprise_only && !a.enterprise)) return false
+      if (ctx?.hidden?.has(m.id)) return false
+      if (ctx?.channelBlocked?.length && isChannelBlockedModel(m.id, ctx.channelBlocked)) return false
+      const native = m.id.slice(prefix.length)
+      if (ctx?.groups?.length && isGroupBlockedModel(target, native, a.groups, ctx.groups)) return false
+      if ((a.blocked_models || []).some((b) => !b.auto && !!b.model?.trim() && globMatch(b.model.trim(), native))) return false
+      return true
+    })
+    .map((m) => m.id.slice(prefix.length))
+}
+
+export interface ProviderBlockableAccount {
+  groups?: readonly string[]
+  blocked_models?: readonly string[]
+  auto_blocked_models?: readonly { model: string }[]
+}
+
+/** 判断平台账号下的完整模型名（如 traework:cn:glm-5.4）是否已被渠道禁用、对外隐藏、所属分组或该号名单屏蔽 */
+export function isProviderAccountModelBlocked(
+  publicId: string,
+  account: ProviderBlockableAccount,
+  ctx?: ModelBlockContext & { includeAuto?: boolean },
+): boolean {
+  const { target, native } = parseModelTarget(publicId)
+  if (!target || !native) return false
+  const full = publicModelId(target, native)
+  if (ctx?.hidden?.has(full)) return true
+  if (ctx?.channelBlocked?.length && isChannelBlockedModel(full, ctx.channelBlocked)) return true
+  if (ctx?.groups?.length && isGroupBlockedModel(target, native, account.groups, ctx.groups)) return true
+  if ((account.blocked_models || []).some((p) => !!p.trim() && globMatch(p.trim(), full))) return true
+  if (ctx?.includeAuto && (account.auto_blocked_models || []).some((b) => b.model.trim().toLowerCase() === full.toLowerCase())) return true
+  return false
+}
+
+/** 平台账号单号测活可选模型：按完整模型名去重，并过滤掉渠道禁用、对外隐藏、分组屏蔽与单号手动屏蔽（保留上游自动屏蔽项以便测活通过后自动解除） */
+export function providerLivenessModels<M extends { id: string }>(
+  models: readonly M[],
+  target: string,
+  account: ProviderBlockableAccount,
+  ctx?: ModelBlockContext,
+): [string, M][] {
+  const dedup = new Map<string, M>()
+  for (const m of models) {
+    const id = publicModelId(target, m.id)
+    if (!dedup.has(id) && !isProviderAccountModelBlocked(id, account, { ...ctx, includeAuto: false })) {
+      dedup.set(id, m)
+    }
+  }
+  return [...dedup.entries()]
 }
 
 /** 号的分组和优先级一行（卡片、账号表）：「分组 主力、备用 · 优先级 3」；没分组、优先级是 0 时为空。nameOf 查不到的分组不列 */

@@ -9,7 +9,7 @@ import { Button, Tag, TagGroup, toast } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { post } from '../../lib/api'
 import { toastError } from '../../lib/hooks'
-import { addHiddenModel, hiddenFromConfig } from '../../lib/models'
+import { addHiddenModel, blockedFromConfig, hiddenFromConfig, hiddenModelSet, isChannelBlockedModel } from '../../lib/models'
 import { qk, useConfig, useModels } from '../../lib/queries'
 import type { SaveConfigResp } from '../../lib/types'
 import { Loaded } from '../../components/Feedback'
@@ -30,17 +30,21 @@ export function HiddenModels() {
       contentClassName="flex flex-col gap-3"
     >
       <Loaded query={query} rows={1}>
-        {(d) => <HiddenForm saved={hiddenFromConfig(d.config)} />}
+        {(d) => <HiddenForm saved={hiddenFromConfig(d.config)} channelBlocked={blockedFromConfig(d.config)} />}
       </Loaded>
     </Panel>
   )
 }
 
-function HiddenForm({ saved }: { saved: string[] }) {
+function HiddenForm({ saved, channelBlocked }: { saved: string[]; channelBlocked: string[] }) {
   const qc = useQueryClient()
   const models = useModels()
-  const ids = useMemo(() => (models.data?.models || []).map((m) => m.id), [models.data])
   const [list, setList] = useState(saved)
+  const hiddenSet = useMemo(() => hiddenModelSet(list), [list])
+  const ids = useMemo(
+    () => (models.data?.models || []).map((m) => m.id).filter((id) => !hiddenSet.has(id) && !isChannelBlockedModel(id, channelBlocked)),
+    [models.data, hiddenSet, channelBlocked],
+  )
   const [text, setText] = useState('')
   const [saving, setSaving] = useState(false)
 

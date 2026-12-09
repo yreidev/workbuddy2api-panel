@@ -228,6 +228,48 @@ describe('livenessModels', () => {
   it('企业专属模型只给企业号', () => {
     expect(livenessModels(models, { realm: 'cn', enterprise: true })).toEqual(['glm-5.2', 'claude-x', 'deepseek-v4'])
   })
+  it('自动过滤渠道禁用、对外隐藏、所属分组屏蔽与单号手动屏蔽，保留上游自动拒绝项以便单测恢复', async () => {
+    const { isProviderAccountModelBlocked, providerLivenessModels } = await import('./accounts')
+    const wbCatalog: Model[] = [
+      { id: 'global:gpt-5' },
+      { id: 'global:gemini-2.5-pro' },
+      { id: 'global:deepseek-v3' },
+      { id: 'global:kimi-k3.1-pro' },
+      { id: 'global:hidden-m' },
+    ]
+    const ctx = {
+      channelBlocked: ['global:gpt-*'],
+      hidden: new Set(['global:hidden-m', 'traework:cn:hidden-t']),
+      groups: [{ id: 'g1', blocked_models: ['gemini-*', 'traework:cn:qwen4-*'] }],
+    }
+    expect(livenessModels(wbCatalog, {
+      realm: 'global',
+      groups: ['g1'],
+      blocked_models: [
+        { model: 'deepseek-*', at: '' },
+        { model: 'kimi-k3.1-pro', auto: true, reason: '11158', at: '' },
+      ],
+    }, ctx)).toEqual(['kimi-k3.1-pro'])
+
+    const providerAcc = {
+      groups: ['g1'],
+      blocked_models: ['traework:cn:glm-*'],
+      auto_blocked_models: [{ model: 'traework:cn:kimi-k3.1-pro', reason: '10404' }],
+    }
+    const providerCatalog = [
+      { id: 'qwen4-max', name: 'Qwen4' },
+      { id: 'glm-5.4', name: 'GLM' },
+      { id: 'hidden-t', name: 'Hidden' },
+      { id: 'kimi-k3.1-pro', name: 'Kimi' },
+      { id: 'doubao-seed', name: 'Doubao' },
+    ]
+    expect(providerLivenessModels(providerCatalog, 'traework:cn', providerAcc, ctx).map(([id]) => id)).toEqual([
+      'traework:cn:kimi-k3.1-pro',
+      'traework:cn:doubao-seed',
+    ])
+    expect(isProviderAccountModelBlocked('traework:cn:kimi-k3.1-pro', providerAcc, { ...ctx, includeAuto: true })).toBe(true)
+    expect(isProviderAccountModelBlocked('traework:cn:doubao-seed', providerAcc, { ...ctx, includeAuto: true })).toBe(false)
+  })
 })
 
 describe('batchParam', () => {

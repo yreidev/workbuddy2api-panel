@@ -4,7 +4,7 @@
 
 // 单号测活：给这个号发一条「hi」，看它现在能不能用。默认挑这个号能接的最便宜的模型，可以临时换；
 // 测完显示结果和上游回了什么。关掉弹窗网关也会测完，结果照样记进卡片上的「上次测活」。
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Alert, Button, Description, Label, ListBox, Modal, Select, Surface } from '@heroui/react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { accountName, livenessModels } from '../../lib/accounts'
@@ -12,7 +12,8 @@ import { acct, post } from '../../lib/api'
 import { chargeText } from '../../lib/billing'
 import { formatLatency } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
-import { qk, useModels } from '../../lib/queries'
+import { blockedFromConfig, hiddenFromConfig, hiddenModelSet } from '../../lib/models'
+import { qk, useConfig, useGroups, useModels } from '../../lib/queries'
 import type { Account, LivenessResp } from '../../lib/types'
 import { BusyButton } from '../../components/Feedback'
 
@@ -42,19 +43,27 @@ export function LivenessModal({ account, onClose }: { account: Account | null; o
 function Body({ a, onClose }: { a: Account; onClose: () => void }) {
   const qc = useQueryClient()
   const models = useModels()
+  const config = useConfig()
+  const groups = useGroups()
+  const channelBlocked = useMemo(() => (config.data ? blockedFromConfig(config.data.config) : []), [config.data])
+  const hidden = useMemo(() => hiddenModelSet(config.data ? hiddenFromConfig(config.data.config) : []), [config.data])
   const [model, setModel] = useState(AUTO)
+  const options = useMemo(
+    () => livenessModels(models.data?.models || [], a, { channelBlocked, hidden, groups: groups.data }),
+    [models.data, a, channelBlocked, hidden, groups.data],
+  )
+  const selected = model !== AUTO && options.includes(model) ? model : AUTO
   const test = useMutation({
-    mutationFn: () => post<LivenessResp>(acct(a.uid, 'liveness'), model === AUTO ? {} : { model }),
+    mutationFn: () => post<LivenessResp>(acct(a.uid, 'liveness'), selected === AUTO ? {} : { model: selected }),
     onError: (e) => toastError(e),
     onSettled: () => void qc.invalidateQueries({ queryKey: qk.overview }),
   })
-  const options = livenessModels(models.data?.models || [], a)
-  const hint = models.isPending ? '正在拉模型目录…' : models.isError ? '模型目录拉不到，只能自动挑' : '自动挑：按积分倍率选这个号目录里最便宜的模型'
+  const hint = models.isPending ? '正在拉模型目录…' : models.isError ? '模型目录拉不到，只能自动挑' : '自动挑：按积分倍率选这个号目录里最便宜的可用模型（已过滤禁用的模型）'
 
   return (
     <>
       <Modal.Body className="flex flex-col gap-4">
-        <Select value={model} onChange={(k) => k != null && setModel(String(k))} isDisabled={test.isPending} className="w-full">
+        <Select value={selected} onChange={(k) => k != null && setModel(String(k))} isDisabled={test.isPending} className="w-full">
           <Label>模型</Label>
           <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
           <Description>{hint}</Description>

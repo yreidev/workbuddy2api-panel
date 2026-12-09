@@ -193,7 +193,7 @@ function ModelsForm({ adding, onClose, onSubmit, provider }: { adding: boolean; 
             </TagGroup.List>
           </TagGroup>
         )}
-        <ModelPatternInput value={models} onChange={setModels} workbuddyOnly={!provider} providerOnly={provider} />
+        <ModelPatternInput value={models} onChange={setModels} workbuddyOnly={!provider} providerOnly={provider} excludeDisabled={adding} />
       </Modal.Body>
       <Modal.Footer>
         <Button variant="tertiary" onPress={onClose}>取消</Button>

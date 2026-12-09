@@ -127,6 +127,22 @@ describe('模型白名单', () => {
     expect(addModelPattern([], 'global:', { allowGroupScoped: true })).toMatch(/不能为空/)
     expect(addModelPattern([], 'gpt-*', { requireTargetPrefix: true })).toMatch(/须带渠道前缀/)
     expect(addModelPattern([], 'workbuddy:global:gpt-*', { requireTargetPrefix: true })).toEqual(['global:gpt-*'])
+
+    const mixed = ['cn:auto', 'cn:glm-5.2', 'global:gpt-5.5', 'global:deepseek-v3', 'cn:deepseek-v3', 'traework:cn:qwen4-max', 'traework:cn:doubao']
+    expect(modelPatternCandidates(mixed, {
+      workbuddyOnly: true,
+      allowedTargets: ['workbuddy:global'],
+      channelBlocked: ['global:gpt-*'],
+      hiddenModels: new Set(['cn:auto']),
+      accountGroups: ['g1'],
+      groups: [{ id: 'g1', blocked_models: ['global:deepseek-*'] }],
+    })).toEqual([])
+    expect(modelPatternCandidates(mixed, {
+      allowGroupScoped: true,
+      channelBlocked: ['cn:auto', 'global:gpt-*', 'traework:cn:qwen4-*'],
+      existingPatterns: ['global:deepseek-*'],
+    })).toEqual(['cn:deepseek-v3', 'cn:glm-5.2', 'deepseek-v3', 'doubao', 'glm-5.2', 'traework:cn:doubao'])
+    expect(allowedModels(['*'], ['cn:auto', 'cn:glm-5.2'], ['workbuddy:cn'], { channelBlocked: ['cn:auto'] })).toEqual(['glm-5.2'])
   })
 })
 

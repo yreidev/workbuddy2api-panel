@@ -6,15 +6,15 @@
 // 输出上限列若有 scripts/probe_max_tokens.py 的实测结果，标注钳制情况；没有则显示上游声称值。
 import { useMemo, useState, type ReactNode } from 'react'
 import {
-  Button, Card, Chip, Label, ListBox, SearchField, Select, Table, ToggleButton, ToggleButtonGroup, useMediaQuery,
+  Button, Card, Chip, Label, ListBox, SearchField, Select, Switch, Table, ToggleButton, ToggleButtonGroup, useMediaQuery,
 } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { dateTime, fmtK, timeMs } from '../../lib/format'
 import {
-  blockedFromConfig, EMPTY_MODEL_FILTER, filterModels, hiddenFromConfig, hiddenModelSet, isChannelBlockedModel, modelAvailability, probeFor,
-  type Capability, type EffortFilter, type ModelAvailability, type ModelFilter, type ModelSort, type PromoFilter, type RealmFilter,
+  blockedFromConfig, EMPTY_MODEL_FILTER, filterModels, hiddenFromConfig, hiddenModelSet, modelAvailability, modelBlockState, probeFor,
+  type Capability, type EffortFilter, type ModelAvailability, type ModelBlockState, type ModelFilter, type ModelSort, type PromoFilter, type RealmFilter,
 } from '../../lib/models'
-import { qk, useConfig, useModels, useOverview, useProbes, useRecentRequests } from '../../lib/queries'
+import { qk, useConfig, useGroups, useModels, useOverview, useProbes, useProviders, useRecentRequests } from '../../lib/queries'
 import type { Model, Probe } from '../../lib/types'
 import { parseModelTarget, targetName } from '../../lib/targets'
 import { BusyButton, Empty, Loaded } from '../../components/Feedback'
@@ -106,10 +106,11 @@ function Efforts({ m }: { m: Model }) {
   return <span className="flex flex-wrap gap-1">{eff.map((e) => <Chip key={e} size="sm" variant="soft" color="warning">{e}</Chip>)}</span>
 }
 
-function ModelName({ m, hidden, channelBlocked, showTarget }: { m: Model; hidden: boolean; channelBlocked: boolean; showTarget: boolean }) {
+function ModelName({ m, block, showTarget }: { m: Model; block: ModelBlockState; showTarget: boolean }) {
   const caps: [string, 'success' | 'warning' | 'accent' | 'danger'][] = []
-  if (hidden) caps.push(['对外隐藏', 'danger'])
-  if (channelBlocked) caps.push(['渠道禁用', 'danger'])
+  if (block.hidden) caps.push(['对外隐藏', 'danger'])
+  if (block.channelBlocked) caps.push(['渠道禁用', 'danger'])
+  else if (block.poolBlocked) caps.push(['全池屏蔽', 'danger'])
   if (m.enterprise_only) caps.push(['企业专属', 'accent'])
   if (m.is_default) caps.push(['默认', 'success'])
   if (m.supports_tool_call) caps.push([parseModelTarget(m.id).product === 'workbuddy' ? '工具' : '工具协议', 'warning'])
@@ -181,8 +182,9 @@ export function ModelsPage() {
   const hidden = useMemo(() => hiddenModelSet(config.data ? hiddenFromConfig(config.data.config) : []), [config.data])
   const channelBlockedList = useMemo(() => (config.data ? blockedFromConfig(config.data.config) : []), [config.data])
   const overview = useOverview()
+  const providers = useProviders()
+  const groups = useGroups()
   const recent = useRecentRequests()
-  const avail = (m: Model) => modelAvailability(m.id, overview.data?.model_locks || [], recent.data || [], fmtEventTime)
   const isDesktop = useMediaQuery('(min-width: 1024px)')
   const [filter, setFilter] = useState<ModelFilter>(EMPTY_MODEL_FILTER)
   const [sort, setSort] = useState<ModelSort>('default')
@@ -190,11 +192,29 @@ export function ModelsPage() {
   const filtered = JSON.stringify(filter) !== JSON.stringify(EMPTY_MODEL_FILTER)
 
   const list = useMemo(() => models.data?.models || [], [models.data])
+  const blockMap = useMemo(
+    () => new Map(list.map((m) => [
+      m.id,
+      modelBlockState(m, {
+        hidden,
+        channelBlocked: channelBlockedList,
+        wbAccounts: overview.data?.accounts,
+        providerAccounts: providers.data?.accounts,
+        groups: groups.data,
+      }),
+    ])),
+    [list, hidden, channelBlockedList, overview.data?.accounts, providers.data?.accounts, groups.data],
+  )
+  const blockOf = (m: Model): ModelBlockState => blockMap.get(m.id) ?? { hidden: false, channelBlocked: false, poolBlocked: false, blocked: false }
+  const avail = (m: Model) => modelAvailability(m.id, overview.data?.model_locks || [], recent.data || [], fmtEventTime, blockOf(m))
+  const blockedCount = useMemo(() => list.filter((m) => blockMap.get(m.id)?.blocked).length, [list, blockMap])
+  const unblockedCount = list.length - blockedCount
+  const baseCount = filter.showBlocked ? list.length : unblockedCount
   const multiProduct = list.some((m) => {
     const { product } = parseModelTarget(m.id)
     return !!product && product !== 'workbuddy'
   })
-  const shown = useMemo(() => filterModels(list, filter, sort), [list, filter, sort])
+  const shown = useMemo(() => filterModels(list, filter, sort, (m) => !!blockMap.get(m.id)?.blocked), [list, filter, sort, blockMap])
   const pr = probes.data?.probes || {}
   const hit = list.filter((m) => probeFor(pr, m.id)).length
 
@@ -213,7 +233,7 @@ export function ModelsPage() {
         desc={
           <>
             汇总已启用账号的模型目录；未提供的价格、思考档位与输出上限显示未知，目录存在不代表实际可用。
-            {list.length > 0 && <> {list.length} 个模型 · 已刷新降级缓存{hit ? ' · ' + hit + ' 个有实测上限' : ''}</>}
+            {list.length > 0 && <> {unblockedCount} 个可用{blockedCount > 0 ? `（另 ${blockedCount} 个已屏蔽）` : ''} · 已刷新降级缓存{hit ? ' · ' + hit + ' 个有实测上限' : ''}</>}
           </>
         }
         actions={<BusyButton size="sm" variant="secondary" busy={models.isFetching} onPress={refresh}>重新获取</BusyButton>}
@@ -245,9 +265,20 @@ export function ModelsPage() {
           <Pick label="按思考档位筛选" value={filter.effort} options={EFFORTS} onChange={(v) => set('effort', v)} className="w-32" />
           <Pick label="按价格筛选" value={filter.promo} options={PROMOS} onChange={(v) => set('promo', v)} className="w-40" />
           <Pick label="排序" value={sort} options={SORTS} onChange={setSort} className="w-40" />
+          <Switch
+            aria-label="显示已屏蔽模型"
+            isSelected={!!filter.showBlocked}
+            onChange={(v) => set('showBlocked', v)}
+            className="shrink-0"
+          >
+            <Switch.Content className="text-sm">
+              <Switch.Control><Switch.Thumb /></Switch.Control>
+              显示已屏蔽{blockedCount > 0 ? `（${blockedCount}）` : ''}
+            </Switch.Content>
+          </Switch>
           {list.length > 0 && (
-            <span className={`text-sm sm:ml-auto ${shown.length !== list.length ? 'text-warning' : 'text-muted'}`}>
-              {shown.length !== list.length ? `命中 ${shown.length} / ${list.length} 个模型` : `${list.length} 个模型`}
+            <span className={`text-sm sm:ml-auto ${shown.length !== baseCount ? 'text-warning' : 'text-muted'}`}>
+              {shown.length !== baseCount ? `命中 ${shown.length} / ${baseCount} 个模型` : `${baseCount} 个模型`}
             </span>
           )}
           {(filtered || sort !== 'default') && (
@@ -256,7 +287,14 @@ export function ModelsPage() {
         </div>
         <Loaded query={models} rows={8}>
           {() => shown.length === 0 ? (
-            <Empty title={list.length ? '没有符合条件的模型' : '上游未返回模型'} />
+            !filter.showBlocked && blockedCount > 0 && baseCount === 0 ? (
+              <Empty
+                title={`目录中的 ${blockedCount} 个模型均已屏蔽`}
+                action={<Button size="sm" variant="secondary" onPress={() => set('showBlocked', true)}>显示已屏蔽模型</Button>}
+              />
+            ) : (
+              <Empty title={list.length ? '没有符合条件的模型' : '上游未返回模型'} />
+            )
           ) : isDesktop ? (
             <Table variant="secondary">
               <Table.ScrollContainer>
@@ -273,7 +311,7 @@ export function ModelsPage() {
                   <Table.Body>
                     {shown.map((m) => (
                       <Table.Row key={m.id} id={m.id}>
-                        <Table.Cell><div className="max-w-72"><ModelName m={m} hidden={hidden.has(m.id)} channelBlocked={isChannelBlockedModel(m.id, channelBlockedList)} showTarget={multiProduct} /></div></Table.Cell>
+                        <Table.Cell><div className="max-w-72"><ModelName m={m} block={blockOf(m)} showTarget={multiProduct} /></div></Table.Cell>
                         <Table.Cell><AvailabilityCell av={avail(m)} /></Table.Cell>
                         <Table.Cell><RateCell m={m} /></Table.Cell>
                         <Table.Cell>{m.default_effort ? <Chip size="sm" variant="soft" color="success">{m.default_effort}</Chip> : <span className="text-muted">—</span>}</Table.Cell>
@@ -290,7 +328,7 @@ export function ModelsPage() {
             <div className="flex flex-col gap-3">
               {shown.map((m) => (
                 <Card key={m.id} variant="secondary" className="gap-3 p-4">
-                  <ModelName m={m} hidden={hidden.has(m.id)} channelBlocked={isChannelBlockedModel(m.id, channelBlockedList)} showTarget={multiProduct} />
+                  <ModelName m={m} block={blockOf(m)} showTarget={multiProduct} />
                   <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
                     <dt className="text-muted">状态</dt><dd><AvailabilityCell av={avail(m)} /></dd>
                     <dt className="text-muted">积分倍率</dt><dd><RateCell m={m} /></dd>

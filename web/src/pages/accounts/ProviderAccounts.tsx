@@ -6,12 +6,13 @@ import { useMemo, useState } from 'react'
 import { Button, Checkbox, CheckboxGroup, Description, Input, Label, Modal, Table, Tag, TagGroup, TextField, toast } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { post } from '../../lib/api'
-import { batchSummary, normalizeTraeDeviceIdInput, supportsProviderCheckin, type BatchResp } from '../../lib/accounts'
+import { batchSummary, isProviderAccountModelBlocked, normalizeTraeDeviceIdInput, supportsProviderCheckin, type BatchResp } from '../../lib/accounts'
 import { toastError, useNow } from '../../lib/hooks'
 import { providerCardUsage } from '../../lib/accountPool'
 import { providerChargeText } from '../../lib/billing'
 import { USAGE_KEY_ADMIN, USAGE_KEY_NONE } from '../../lib/keys'
-import { qk, useAccountNames, useGroups, useKeys, useProxies } from '../../lib/queries'
+import { blockedFromConfig, hiddenFromConfig, hiddenModelSet } from '../../lib/models'
+import { qk, useAccountNames, useConfig, useGroups, useKeys, useProxies } from '../../lib/queries'
 import type { ProviderAccount, ProviderUsage } from '../../lib/types'
 import { BusyButton, Confirm } from '../../components/Feedback'
 import { Panel } from '../../components/Panel'
@@ -153,7 +154,11 @@ function AccountEditor({ account, onClose, onSaved }: { account: ProviderAccount
   return <Modal.Backdrop isOpen={account != null} onOpenChange={(v) => { if (!v) onClose() }}><Modal.Container><Modal.Dialog><Modal.CloseTrigger /><Modal.Header><Modal.Heading>平台账号设置</Modal.Heading></Modal.Header>{account && <AccountForm key={account.account_id} account={account} onClose={onClose} onSaved={onSaved} />}</Modal.Dialog></Modal.Container></Modal.Backdrop>
 }
 function AccountForm({ account, onClose, onSaved }: { account: ProviderAccount; onClose: () => void; onSaved: () => void }) {
-  const groups = useGroups().data ?? []
+  const groupsData = useGroups().data
+  const groups = groupsData ?? []
+  const config = useConfig()
+  const channelBlocked = useMemo(() => (config.data ? blockedFromConfig(config.data.config) : []), [config.data])
+  const hidden = useMemo(() => hiddenModelSet(config.data ? hiddenFromConfig(config.data.config) : []), [config.data])
   const proxies = useProxies().data?.view.proxies ?? []
   const modelIds = useMemo(() => [...new Set(account.models.map((m) => m.id))], [account.models])
   const [proxyID, setProxyID] = useState(account.proxy_id || '')
@@ -164,6 +169,15 @@ function AccountForm({ account, onClose, onSaved }: { account: ProviderAccount; 
   const [paused, setPaused] = useState(account.paused ?? false)
   const [blockedModels, setBlockedModels] = useState(account.blocked_models ?? [])
   const [autoBlockedModels, setAutoBlockedModels] = useState(account.auto_blocked_models ?? [])
+  const livenessCandidates = useMemo(
+    () => modelIds.filter((id) => !isProviderAccountModelBlocked(
+      id,
+      { groups: selected, blocked_models: blockedModels, auto_blocked_models: autoBlockedModels },
+      { channelBlocked, hidden, groups: groupsData, includeAuto: true },
+    )),
+    [modelIds, selected, blockedModels, autoBlockedModels, channelBlocked, hidden, groupsData],
+  )
+  const autoBlockedIds = useMemo(() => autoBlockedModels.map((b) => b.model), [autoBlockedModels])
   const [livenessModel, setLivenessModel] = useState(account.liveness_model ?? '')
   const [checkinDeviceID, setCheckinDeviceID] = useState(account.checkin_device_id ?? '')
   const [busy, setBusy] = useState(false)
@@ -182,11 +196,11 @@ function AccountForm({ account, onClose, onSaved }: { account: ProviderAccount; 
     )}
     <Checkbox isSelected={disabled} onChange={setDisabled}><Checkbox.Content><Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>停止派发</Checkbox.Content></Checkbox>
     <Checkbox isSelected={paused} onChange={setPaused}><Checkbox.Content><Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>暂停选号</Checkbox.Content></Checkbox>
-    <ModelComboBox label="批量与定时测活模型" ids={modelIds} inputValue={livenessModel} onInputChange={setLivenessModel} placeholder="选择完整模型名；留空不参与批量和定时测活" />
+    <ModelComboBox label="批量与定时测活模型" ids={livenessCandidates} inputValue={livenessModel} onInputChange={setLivenessModel} placeholder="选择完整模型名；留空不参与批量和定时测活" />
     <p className="text-xs text-muted">保存明确模型后，批量测活使用它；启用全局定时测活时，仅探测临时冷却过的账号。测试可能消耗额度。</p>
     <div className="flex flex-col gap-2"><Label>不接的模型</Label>
       <TagGroup aria-label="账号不接的模型" onRemove={(keys) => setBlockedModels(blockedModels.filter((m) => !keys.has(m)))}><TagGroup.List items={blockedModels.map((id) => ({ id }))}>{(m) => <Tag id={m.id} textValue={m.id}>{m.id}</Tag>}</TagGroup.List></TagGroup>
-      <ModelPatternInput value={blockedModels} onChange={setBlockedModels} providerOnly allowedTargets={account.targets} extraIds={modelIds} />
+      <ModelPatternInput value={blockedModels} onChange={setBlockedModels} providerOnly allowedTargets={account.targets} extraIds={modelIds} accountGroups={selected} extraExcludedPatterns={autoBlockedIds} />
       <p className="text-xs text-muted">按完整产品／地区模型名匹配，支持 * 通配。</p>
       {autoBlockedModels.length > 0 && (
         <div className="mt-1 flex flex-col gap-1.5">

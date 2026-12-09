@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Button, Label, ListBox, Modal, Select } from '@heroui/react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { providerLivenessModels } from '../../lib/accounts'
 import { post } from '../../lib/api'
 import { toastError } from '../../lib/hooks'
-import { qk, useProviderModels } from '../../lib/queries'
+import { blockedFromConfig, hiddenFromConfig, hiddenModelSet } from '../../lib/models'
+import { qk, useConfig, useGroups, useProviderModels } from '../../lib/queries'
 import { TARGETS } from '../../lib/targets'
 import type { LivenessResp, ProviderAccount } from '../../lib/types'
 import { BusyButton, Empty, Loaded } from '../../components/Feedback'
@@ -32,8 +34,16 @@ function Body({ account, onClose }: { account: ProviderAccount; onClose: () => v
   const [target, setTarget] = useState(account.targets[0])
   const [model, setModel] = useState('')
   const models = useProviderModels(account.account_id, target)
-  // 官方目录可能按多个能力分组重复返回同名模型，选择器只保留一个完整名称。
-  const options = [...new Map((models.data?.models ?? []).map((m) => [`${target}:${m.id}`, m])).entries()]
+  const config = useConfig()
+  const groups = useGroups()
+  const channelBlocked = useMemo(() => (config.data ? blockedFromConfig(config.data.config) : []), [config.data])
+  const hidden = useMemo(() => hiddenModelSet(config.data ? hiddenFromConfig(config.data.config) : []), [config.data])
+  const rawModels = models.data?.models
+  // 官方目录可能按多个能力分组重复返回同名模型，选择器只保留一个完整名称，并过滤已禁用或手动屏蔽的模型。
+  const options = useMemo(
+    () => providerLivenessModels(rawModels ?? [], target, account, { channelBlocked, hidden, groups: groups.data }),
+    [rawModels, target, account, channelBlocked, hidden, groups.data],
+  )
   const selected = options.some(([id]) => id === model) ? model : options[0]?.[0] ?? ''
   const test = useMutation({
     mutationFn: () => post<LivenessResp>(`providers/accounts/${account.account_id}/liveness`, { model: selected }),
@@ -47,7 +57,7 @@ function Body({ account, onClose }: { account: ProviderAccount; onClose: () => v
         <Label>模型</Label>
         <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
         <Select.Popover><ListBox>{options.map(([id, m]) => <ListBox.Item key={id} id={id} textValue={id}>{m.name || m.id}<span className="block text-xs text-muted">{id}</span><ListBox.ItemIndicator /></ListBox.Item>)}</ListBox></Select.Popover>
-      </Select> : <Empty title="这个产品暂未返回模型目录" action={<BusyButton size="sm" variant="secondary" busy={models.isFetching} onPress={() => void models.refetch()}>刷新目录</BusyButton>} />}</Loaded>
+      </Select> : (rawModels?.length ? <Empty title="该渠道的模型均已被禁用或屏蔽" /> : <Empty title="这个产品暂未返回模型目录" action={<BusyButton size="sm" variant="secondary" busy={models.isFetching} onPress={() => void models.refetch()}>刷新目录</BusyButton>} />)}</Loaded>
       {test.data && <LivenessResultView data={test.data} />}
     </Modal.Body>
     <Modal.Footer>

@@ -2,18 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
-import { useState } from 'react'
-import { Button, Chip, Disclosure, Drawer, ProgressBar, Surface, toast, useMediaQuery } from '@heroui/react'
+import { useMemo, useState } from 'react'
+import { Button, Chip, Disclosure, Drawer, ProgressBar, Surface, Switch, toast, useMediaQuery } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { BusyButton } from '../../components/Feedback'
 import { ProviderQuotaDetails } from '../../components/ProviderQuota'
 import type { ProviderCardUsage } from '../../lib/accountPool'
-import { providerCheckinDoneToday, providerCheckinSummary, supportsProviderCheckin } from '../../lib/accounts'
+import { isProviderAccountModelBlocked, providerCheckinDoneToday, providerCheckinSummary, supportsProviderCheckin } from '../../lib/accounts'
 import { post } from '../../lib/api'
 import { fmtLocalDateTime, formatTokenCount } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
+import { blockedFromConfig, hiddenFromConfig, hiddenModelSet } from '../../lib/models'
 import { quotaNumber } from '../../lib/providerQuota'
-import { qk, useProviderQuota } from '../../lib/queries'
+import { qk, useConfig, useProviderQuota } from '../../lib/queries'
 import { targetName } from '../../lib/targets'
 import type { Group, ProviderAccount, ProviderCheckinStatus, ProxyAccount } from '../../lib/types'
 import { AccountCardLayout } from './AccountCardLayout'
@@ -34,9 +35,19 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
   onRefreshModels: (target: string) => void
 }) {
   const [open, setOpen] = useState(false)
+  const [showBlockedModels, setShowBlockedModels] = useState(false)
   const [checkingIn, setCheckingIn] = useState(false)
   const qc = useQueryClient()
   const wide = useMediaQuery('(min-width: 640px)')
+  const config = useConfig()
+  const channelBlocked = useMemo(() => (config.data ? blockedFromConfig(config.data.config) : []), [config.data])
+  const hidden = useMemo(() => hiddenModelSet(config.data ? hiddenFromConfig(config.data.config) : []), [config.data])
+  const visibleModels = useMemo(
+    () => a.models.filter((m) => !isProviderAccountModelBlocked(m.id, a, { channelBlocked, hidden, groups, includeAuto: true })),
+    [a, channelBlocked, hidden, groups],
+  )
+  const blockedModelCount = a.models.length - visibleModels.length
+  const shownModels = showBlockedModels ? a.models : visibleModels
   const quota = useProviderQuota(a)
   const canCheckin = supportsProviderCheckin(a.targets)
   const doneToday = providerCheckinDoneToday(a.last_checkin, now)
@@ -103,7 +114,7 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
         <div className="flex flex-col gap-0.5 text-xs text-muted">
           <span>成功 <span className="tabular-nums text-foreground">{requests - failed}</span> · 失败 <span className="tabular-nums text-danger">{failed}</span></span>
           <span>在途 {a.in_flight} · 优先级 {a.priority}</span>
-          <span>模型 {a.models.length} 个</span>
+          <span>模型 {visibleModels.length}{blockedModelCount > 0 ? `/${a.models.length}` : ''} 个</span>
         </div>
       </div>
       <div className="flex flex-wrap gap-1">
@@ -153,9 +164,20 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
             <ProviderQuotaDetails account={a} quota={quota} />
             <section className="flex flex-col gap-2">
               <Disclosure>
-                <Disclosure.Heading><Disclosure.Trigger className="inline-flex items-center gap-1 text-sm font-medium">模型目录（{a.models.length}）<Disclosure.Indicator /></Disclosure.Trigger></Disclosure.Heading>
-                <Disclosure.Content>
-                  {a.models.length ? <ul className="space-y-1 text-xs">{a.models.map((m) => <li key={m.id} className="break-all font-mono">{m.id} {m.tools ? '· 支持工具协议' : '· 文本对话'}</li>)}</ul> : <p className="text-sm text-muted">暂无可用模型</p>}
+                <Disclosure.Heading><Disclosure.Trigger className="inline-flex items-center gap-1 text-sm font-medium">模型目录（{visibleModels.length}{blockedModelCount > 0 ? ` / ${a.models.length}` : ''}）<Disclosure.Indicator /></Disclosure.Trigger></Disclosure.Heading>
+                <Disclosure.Content className="flex flex-col gap-2 pt-1">
+                  {blockedModelCount > 0 && (
+                    <Switch isSelected={showBlockedModels} onChange={setShowBlockedModels}>
+                      <Switch.Content className="text-xs">
+                        <Switch.Control><Switch.Thumb /></Switch.Control>
+                        显示已屏蔽（{blockedModelCount}）
+                      </Switch.Content>
+                    </Switch>
+                  )}
+                  {shownModels.length ? <ul className="space-y-1 text-xs">{shownModels.map((m) => {
+                    const blocked = isProviderAccountModelBlocked(m.id, a, { channelBlocked, hidden, groups, includeAuto: true })
+                    return <li key={m.id} className={`break-all font-mono ${blocked ? 'text-muted line-through' : ''}`}>{m.id} {m.tools ? '· 支持工具协议' : '· 文本对话'}</li>
+                  })}</ul> : <p className="text-sm text-muted">{blockedModelCount > 0 ? '可用模型为空（该账号目录中的模型均已屏蔽）' : '暂无可用模型'}</p>}
                 </Disclosure.Content>
               </Disclosure>
               {!!a.blocked_models?.length && <p className="break-all text-xs text-muted">不接的模型：{a.blocked_models.join('、')}</p>}

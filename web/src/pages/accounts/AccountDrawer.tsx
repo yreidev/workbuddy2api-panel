@@ -139,7 +139,14 @@ function BlockedModelsEditor({ a }: { a: Account }) {
           </TagGroup.List>
         </TagGroup>
       )}
-      <ModelPatternInput workbuddyOnly value={names} onChange={(next) => save.mutate(next)} isDisabled={save.isPending} />
+      <ModelPatternInput
+        workbuddyOnly
+        allowedTargets={[a.realm === 'global' ? 'workbuddy:global' : 'workbuddy:cn']}
+        accountGroups={a.groups}
+        value={names}
+        onChange={(next) => save.mutate(next)}
+        isDisabled={save.isPending}
+      />
     </div>
   )
 }
