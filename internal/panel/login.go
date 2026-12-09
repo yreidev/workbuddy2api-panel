@@ -240,15 +240,23 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	} else if !a.IsEnterprise() {
 		// 企业版跳过签到：上游 POST /v2/billing/meter/daily-checkin 对企业号
 		// 400 code 10001「企业账号不支持该操作」，发了只会把该错误写进登录返回。
-		// 下方 UserResource 余额查询照常（企业额度走 get-enterprise-user-usage 口径）。
+		// 今日已签到（幂等拒绝）同样视为已签并打标，不写入 checkin_message（避免阻断登录弹窗自动关闭）。
+		// 下方余额查询照常（企业额度走 get-enterprise-user-usage 口径）。
 		if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
-			checkinMsg = err.Error()
+			if upstream.IsAlreadyCheckin(err) {
+				p.cfg.Pool.NoteCheckinDone(acct.UID)
+			} else {
+				checkinMsg = err.Error()
+			}
+		} else {
+			p.cfg.Pool.NoteCheckinDone(acct.UID)
 		}
 	}
 	if proxyView.Blocked == "" {
-		if rm, tt, err := p.cfg.Upstream.UserResource(a); err == nil {
+		if rm, tt, expiring, earliestAt, earliestRemaining, err := p.cfg.Upstream.UserResourceDetailedWithExpiry(a, p.expiringSoonWindow()); err == nil {
 			remain, total = rm, tt
 			p.cfg.Pool.ReenableIfCredits(acct.UID, rm, tt)
+			p.cfg.Pool.SetCreditsDetailed(acct.UID, rm, tt, expiring, earliestAt, earliestRemaining)
 		}
 	}
 

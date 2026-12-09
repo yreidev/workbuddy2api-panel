@@ -16,6 +16,7 @@ import (
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 	"github.com/yreidev/workbuddy2api-panel/internal/proxies"
+	"github.com/yreidev/workbuddy2api-panel/internal/upstream"
 )
 
 // cockpitAccount 映射 cockpit tools 导出格式的单个账号。
@@ -145,12 +146,20 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 			}
 		} else if !a.IsEnterprise() {
 			// 企业版跳过签到（上游 400 code 10001「企业账号不支持该操作」），同 loginPoll。
+			// 签到成功与上游「今天已签到」幂等拒绝均标记当日已签。
 			if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
-				log.Printf("panel: import checkin uid=%s: %v", uid, err)
+				if upstream.IsAlreadyCheckin(err) {
+					p.cfg.Pool.NoteCheckinDone(uid)
+				} else {
+					log.Printf("panel: import checkin uid=%s: %v", uid, err)
+				}
+			} else {
+				p.cfg.Pool.NoteCheckinDone(uid)
 			}
 		}
-		if rm, tt, err := p.cfg.Upstream.UserResource(a); err == nil {
+		if rm, tt, expiring, earliestAt, earliestRemaining, err := p.cfg.Upstream.UserResourceDetailedWithExpiry(a, p.expiringSoonWindow()); err == nil {
 			p.cfg.Pool.ReenableIfCredits(uid, rm, tt)
+			p.cfg.Pool.SetCreditsDetailed(uid, rm, tt, expiring, earliestAt, earliestRemaining)
 		}
 
 		imported++

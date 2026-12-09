@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"mime/multipart"
@@ -28,8 +29,10 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 	"github.com/yreidev/workbuddy2api-panel/internal/livecfg"
 	"github.com/yreidev/workbuddy2api-panel/internal/pool"
+	"github.com/yreidev/workbuddy2api-panel/internal/scheduler"
 	"github.com/yreidev/workbuddy2api-panel/internal/selfupdate"
 	"github.com/yreidev/workbuddy2api-panel/internal/upstream"
+	"github.com/yreidev/workbuddy2api-panel/internal/upstream/upstreamtest"
 )
 
 // waitPanelUntil 轮询直到条件成立（最长 5s，每 5ms 一次）。
@@ -97,8 +100,11 @@ func TestImportInputErrors(t *testing.T) {
 func TestImportCNBranches(t *testing.T) {
 	t.Run("成功导入并刷新余额", func(t *testing.T) {
 		p, up, dir := newLoginPanel(t)
+		p.cfg.Scheduler = scheduler.New(scheduler.Config{Pool: p.cfg.Pool, ExpiringSoonWindow: 48 * time.Hour})
+		endStr := time.Now().In(time.FixedZone("CST", 8*3600)).Add(24 * time.Hour).Format("2006-01-02 15:04:05")
 		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoOK(autoEnvelope("{}")))
-		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(loginResourceBody(88, 100)))
+		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "",
+			autoOK(upstreamtest.List(upstreamtest.Package(100, 88, fmt.Sprintf(`"CycleEndTime":%q`, endStr)))))
 		item := `{"auth":{"accessToken":"at-imp","refreshToken":"rt-imp","domain":"www.codebuddy.cn"},` +
 			`"account":{"uid":"u-imp","nickname":"导入号"}}`
 		resp := postFile(t, p, "/panel/api/import", []byte(item))
@@ -110,6 +116,49 @@ func TestImportCNBranches(t *testing.T) {
 		}
 		if got := len(up.requestsTo(http.MethodPost, autoBillingHost, checkinPathCN, "")); got != 1 {
 			t.Fatalf("应签到一次，实际 %d", got)
+		}
+		st := mustStatus(t, p, "u-imp")
+		if !st.CheckinDone || st.Credits != 88 || st.CreditsTotal != 100 ||
+			st.CreditsExpiring != 88 || st.CreditsEarliestRemaining != 88 || st.CreditsEarliestExpiry.IsZero() {
+			t.Fatalf("导入后签到标记或到期积分明细未同步: %+v", st)
+		}
+	})
+
+	t.Run("今日已签幂等仍标记已签", func(t *testing.T) {
+		var logs bytes.Buffer
+		oldLog := log.Writer()
+		log.SetOutput(&logs)
+		t.Cleanup(func() { log.SetOutput(oldLog) })
+
+		p, up, _ := newLoginPanel(t)
+		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoFail(400, `{"code":10001,"msg":"今天已签到"}`))
+		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(loginResourceBody(66, 100)))
+		item := `{"auth":{"accessToken":"at-imp2","refreshToken":"rt-imp2","domain":"www.codebuddy.cn"},` +
+			`"account":{"uid":"u-imp2","nickname":"已签导入号"}}`
+		resp := postFile(t, p, "/panel/api/import", []byte(item))
+		if resp["imported"] != float64(1) {
+			t.Fatalf("导入结果不对: %v", resp)
+		}
+		if st := mustStatus(t, p, "u-imp2"); !st.CheckinDone || st.Credits != 66 {
+			t.Fatalf("今日已签幂等后应标 CheckinDone=true 且更新余额: %+v", st)
+		}
+		if strings.Contains(logs.String(), "import checkin uid=u-imp2") {
+			t.Fatalf("幂等已签不应打签到错误日志: %q", logs.String())
+		}
+	})
+
+	t.Run("签到失败不误标已签", func(t *testing.T) {
+		p, up, _ := newLoginPanel(t)
+		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoFail(400, `{"code":10001,"msg":"checkin boom"}`))
+		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(loginResourceBody(55, 100)))
+		item := `{"auth":{"accessToken":"at-imp3","refreshToken":"rt-imp3","domain":"www.codebuddy.cn"},` +
+			`"account":{"uid":"u-imp3","nickname":"失败导入号"}}`
+		resp := postFile(t, p, "/panel/api/import", []byte(item))
+		if resp["imported"] != float64(1) {
+			t.Fatalf("导入结果不对: %v", resp)
+		}
+		if st := mustStatus(t, p, "u-imp3"); st.CheckinDone || st.Credits != 55 {
+			t.Fatalf("签到失败不应标 CheckinDone=true，但应照常查余额: %+v", st)
 		}
 	})
 
