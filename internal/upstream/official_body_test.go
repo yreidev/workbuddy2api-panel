@@ -171,7 +171,7 @@ func TestChatStreamHarnessStepAndMessageIDAligned(t *testing.T) {
 		t.Fatalf("unmarshal body: %v", err)
 	}
 	ev, _ := bodyObj["extra_vars"].(map[string]any)
-	wantHM := `{"schemaVersion":1,"harnessVersion":"2.176.0","stepIndex":1,"previous":{"conversationMessageId":"019a0000000070008000000000000011"},"agent":{"depth":0}}`
+	wantHM := `{"schemaVersion":1,"harnessVersion":"2.181.0","stepIndex":1,"previous":{"conversationMessageId":"019a0000000070008000000000000011"},"agent":{"depth":0}}`
 	if ev["harnessMetadata"] != wantHM {
 		t.Fatalf("harnessMetadata = %v, want %s", ev["harnessMetadata"], wantHM)
 	}

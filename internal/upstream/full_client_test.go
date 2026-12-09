@@ -421,15 +421,15 @@ func TestFull7HeaderVersionHelpers(t *testing.T) {
 	if got := (&Client{CliVersion: "9.9.9"}).cliVersion(globalAuth()); got != "9.9.9" {
 		t.Fatalf("cliVersion = %q", got)
 	}
-	// 没覆盖时按账号域：国内版 5.11.3、国际版 5.11.7 都内置 2.176.0；没有账号按国内版
+	// 没覆盖时按账号域：国内版 5.12.3、国际版 5.12.3 都内置 2.181.0；没有账号按国内版
 	for _, tc := range []struct {
 		name string
 		a    *auth.Auth
 		want string
 	}{
-		{"国内版", cnAuth(), "2.176.0"},
-		{"国际版", globalAuth(), "2.176.0"},
-		{"没有账号", nil, "2.176.0"},
+		{"国内版", cnAuth(), "2.181.0"},
+		{"国际版", globalAuth(), "2.181.0"},
+		{"没有账号", nil, "2.181.0"},
 	} {
 		if got := (&Client{}).cliVersion(tc.a); got != tc.want {
 			t.Fatalf("%s 默认 cliVersion = %q，want %q", tc.name, got, tc.want)
