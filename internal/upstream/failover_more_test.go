@@ -9,6 +9,8 @@ package upstream
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -128,7 +130,7 @@ func TestLoginRetryTimeoutResets(t *testing.T) {
 	}
 }
 
-// TestRefreshRetryTimeoutResets 刷新令牌换 IP 重发时同样重新计时。
+// TestRefreshRetryTimeoutResets 刷新令牌因发包前拨号失败换 IP 重发时同样重新计时。
 func TestRefreshRetryTimeoutResets(t *testing.T) {
 	const timeout = 2 * time.Second
 	const spent = 200 * time.Millisecond
@@ -140,7 +142,7 @@ func TestRefreshRetryTimeoutResets(t *testing.T) {
 		case loginFoRefreshPath:
 			if !pinned {
 				time.Sleep(spent)
-				return jsonResp(http.StatusServiceUnavailable, `{"code":503}`), nil
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 			}
 			return jsonResp(http.StatusOK, loginFoRefreshBody), nil
 		case loginFoAccountPath:
@@ -156,7 +158,7 @@ func TestRefreshRetryTimeoutResets(t *testing.T) {
 	}
 	reqs := f.seen()
 	if len(reqs) < 2 || reqs[1].path != loginFoRefreshPath || !reqs[1].pinned {
-		t.Fatalf("请求 = %+v，应为 503 后钉 IP 重发", reqs)
+		t.Fatalf("请求 = %+v，应为发包前拨号失败后钉 IP 重发", reqs)
 	}
 	if reqs[1].remaining < timeout-spent/4 {
 		t.Fatalf("重发的剩余时间 %v，应重新计时（接近 %v）", reqs[1].remaining, timeout)

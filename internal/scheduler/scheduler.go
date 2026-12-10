@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -438,20 +437,11 @@ func isSoftRateError(err error) bool {
 	return errors.As(err, &ue) && ue.Kind == upstream.ErrSoftRate
 }
 
-// isTransientKeepaliveError 判断保活刷新错误是否属瞬时故障（429 软限流、5xx 服务端错或网络/DNS 超时）。
-// RefreshToken 国内版内部已有地址层换 IP 重发（408/502/503/传输错），但无 429 退避且国际版无地址层；
-// 此处明确排除代理线路错误（RouteError）、12153 session dead、4xx 鉴权/业务错与主动取消，
-// 调用侧仅对非 429 瞬时错补打 1 次，避免与地址层叠加放大。
+// isTransientKeepaliveError 判断保活刷新错误是否可安全重试：
+// 严格收敛到 upstream.IsSafeRefreshRetry（仅刷新接口自身 429 或发包前 DNS/拨号/TLS 失败），
+// 绝不对 HTTP 5xx、发包后超时/断流、12153 或代理 RouteError 重放一次性 refreshToken。
 func isTransientKeepaliveError(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || upstream.IsRouteError(err) {
-		return false
-	}
-	var ue *upstream.Error
-	if errors.As(err, &ue) {
-		return ue.Kind == upstream.ErrSoftRate || ue.Kind == upstream.ErrServer
-	}
-	var ne net.Error
-	return errors.As(err, &ne) || errors.Is(err, context.DeadlineExceeded)
+	return upstream.IsSafeRefreshRetry(err)
 }
 
 // fetchUserResource 查余额并在调度层补 1 次 429 退避重试（5xx/网络/DNS 重试由 upstream.retryBillingTransient 负责）。
@@ -466,9 +456,17 @@ func (s *Scheduler) fetchUserResource(ctx context.Context, a *auth.Auth, soon ti
 
 // retryTask 按给定可重试判定做有限次线性退避重试；ctx 取消立即返回当前错误。
 func retryTask(ctx context.Context, maxRetries int, retryable func(error) bool, fn func() error) error {
+	return retryTaskWithHook(ctx, maxRetries, retryable, nil, fn)
+}
+
+func retryTaskWithHook(ctx context.Context, maxRetries int, retryable func(error) bool, onRetry func(attempt int, err error, wait time.Duration), fn func() error) error {
 	err := fn()
 	for attempt := 1; err != nil && attempt <= maxRetries && retryable(err); attempt++ {
-		if !sleepCtx(ctx, taskRetryDelay*time.Duration(attempt)) {
+		wait := taskRetryDelay * time.Duration(attempt)
+		if onRetry != nil {
+			onRetry(attempt, err, wait)
+		}
+		if !sleepCtx(ctx, wait) {
 			return err
 		}
 		err = fn()
@@ -737,27 +735,32 @@ func (s *Scheduler) runKeepalive(ctx context.Context) {
 		}
 		first = false
 		attempt := 0
-		if err := retryTask(ctx, taskMaxRetries, func(err error) bool {
+		label := logfmt.Label(st.UID, st.Nickname)
+		if err := retryTaskWithHook(ctx, taskMaxRetries, func(err error) bool {
 			attempt++
 			if isSoftRateError(err) {
 				return true
 			}
 			return attempt == 1 && isTransientKeepaliveError(err)
+		}, func(n int, err error, wait time.Duration) {
+			log.Printf("keepalive %s: 第 %d 次刷新失败（%v），%s 后重试", label, n, err, wait)
 		}, func() error {
 			return s.cfg.Upstream.RefreshToken(a)
 		}); err != nil {
-			log.Printf("keepalive %s: %v", logfmt.Label(st.UID, st.Nickname), err)
+			log.Printf("keepalive %s: %v", label, err)
 			var ue *upstream.Error
 			if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && !st.Disabled {
 				if s.cfg.Pool.NoteSessionDead(st.UID) {
-					log.Printf("keepalive %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(st.UID, st.Nickname), pool.SessionDeadThreshold())
+					log.Printf("keepalive %s: 连续 %d 次 12153 session dead — 禁用", label, pool.SessionDeadThreshold())
 				}
 			}
 			continue
 		}
 		s.cfg.Pool.ClearSessionDead(st.UID) // 刷新成功清误判计数，失败不该累计
-		if err := a.SaveAtomic(); err != nil {
-			log.Printf("keepalive %s save: %v", logfmt.Label(st.UID, st.Nickname), err)
+		if a.FilePath != "" && !s.cfg.Upstream.HasSavedRefresh(a) {
+			if err := a.SaveAtomic(); err != nil {
+				log.Printf("keepalive %s save: %v", label, err)
+			}
 		}
 	}
 }

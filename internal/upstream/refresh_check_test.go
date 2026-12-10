@@ -10,6 +10,8 @@ package upstream
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -87,51 +89,105 @@ func TestRefreshOfficialShape(t *testing.T) {
 	}
 }
 
-// TestRefreshAccountCheckFailures 刷新后取不到账号时不写回新令牌，错误带 refresh_failed。
+// TestRefreshAccountCheckFailures 刷新第一步已拿到新令牌时，即使第二步拉取账号失败（空数据、500、12153、
+// 解析错），也必须保留并落盘新 accessToken/refreshToken，绝不丢弃已轮换的 RT；瞬时 500 仅重试只读 GET /account，
+// 绝不重发 POST /token/refresh。
 func TestRefreshAccountCheckFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, acctPath, acctBody string
 		status                   int
 		global                   bool
-		want                     string
+		wantAcctCalls            int
 	}{
-		{"国内版 data 为空", "/v2/plugin/account", `{"code":0,"data":null}`, 200, false, "no account after refresh"},
-		{"国际版列表为空", "/v2/plugin/accounts", `{"code":0,"data":{"accounts":[]}}`, 200, true, "account list is empty"},
-		{"取账号 HTTP 失败", "/v2/plugin/account", `{"code":500,"msg":"boom"}`, 500, false, "fetch account after refresh"},
-		{"取账号业务码非 0", "/v2/plugin/account", `{"code":12153,"msg":"session dead"}`, 200, false, "fetch account after refresh"},
-		{"取账号响应不是对象", "/v2/plugin/account", `{"code":0,"data":[1]}`, 200, false, "parse account after refresh"},
+		{"国内版 data 为空", "/v2/plugin/account", `{"code":0,"data":null}`, 200, false, 1},
+		{"国际版列表为空", "/v2/plugin/accounts", `{"code":0,"data":{"accounts":[]}}`, 200, true, 1},
+		{"取账号 HTTP 失败（只重试 GET 一次）", "/v2/plugin/account", `{"code":500,"msg":"boom"}`, 500, false, 2},
+		{"取账号业务码非 0", "/v2/plugin/account", `{"code":12153,"msg":"session dead"}`, 200, false, 1},
+		{"取账号响应不是对象", "/v2/plugin/account", `{"code":0,"data":[1]}`, 200, false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUpFake(t)
 			f.on(http.MethodPost, refreshTestPath, 200, refreshTestNew)
 			f.on(http.MethodGet, tc.acctPath, tc.status, tc.acctBody)
 			a := refreshTestAuth(tc.global)
-			err := refreshTestClient(f).RefreshToken(a)
-			if err == nil || !strings.Contains(err.Error(), "refresh_failed") || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err = %v，应含 refresh_failed 与 %q", err, tc.want)
+			fp := filepath.Join(t.TempDir(), "workbuddy-u-1.json")
+			a.FilePath = fp
+			if err := a.SaveAtomic(); err != nil {
+				t.Fatal(err)
 			}
-			if a.AccessToken != "at-old" || a.RefreshToken != "rt-old" || a.ExpiresAt != 1 {
-				t.Fatalf("核对失败不应写回: %s / %s / %d", a.AccessToken, a.RefreshToken, a.ExpiresAt)
+			if err := refreshTestClient(f).RefreshToken(a); err != nil {
+				t.Fatalf("第一步刷新成功时第二步失败不应把刷新判错: %v", err)
+			}
+			if a.AccessToken != "at-new" || a.RefreshToken != "rt-new" || a.ExpiresAt <= 1 {
+				t.Fatalf("新令牌必须保留: at=%s rt=%s exp=%d", a.AccessToken, a.RefreshToken, a.ExpiresAt)
+			}
+			raw, err := os.ReadFile(fp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			disk, err := auth.Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if disk.AccessToken != "at-new" || disk.RefreshToken != "rt-new" {
+				t.Fatalf("新令牌必须已原子落盘: at=%s rt=%s", disk.AccessToken, disk.RefreshToken)
+			}
+			if got := f.count(http.MethodPost, refreshTestPath); got != 1 {
+				t.Errorf("POST /token/refresh 次数 = %d，绝不能重放", got)
+			}
+			if got := f.count(http.MethodGet, tc.acctPath); got != tc.wantAcctCalls {
+				t.Errorf("GET %s 次数 = %d，期望 %d", tc.acctPath, got, tc.wantAcctCalls)
 			}
 		})
 	}
 }
 
-// TestRefreshSameTokenFails 刷新回来的 accessToken 和旧的一样：官方当刷新失败，不去取账号。
+// TestRefreshSameTokenFails 刷新回来的 accessToken 和旧的一样：仍返回错误且不去取账号；
+// 若响应里带了轮换后的新 refreshToken，必须落盘保存新 RT 防止下次重放旧 RT 被吊销。
 func TestRefreshSameTokenFails(t *testing.T) {
-	f := newUpFake(t)
-	f.on(http.MethodPost, refreshTestPath, 200, `{"code":0,"data":{"accessToken":"at-old","refreshToken":"rt-new"}}`)
-	a := refreshTestAuth(false)
-	err := refreshTestClient(f).RefreshToken(a)
-	if err == nil || !strings.Contains(err.Error(), "did not produce a new access token") {
-		t.Fatalf("err = %v", err)
-	}
-	if n := len(f.seen()); n != 1 {
-		t.Errorf("令牌没换就不该取账号，实际 %d 个请求", n)
-	}
-	if a.RefreshToken != "rt-old" {
-		t.Errorf("不应写回: %s", a.RefreshToken)
-	}
+	t.Run("RT 未轮换不写回", func(t *testing.T) {
+		f := newUpFake(t)
+		f.on(http.MethodPost, refreshTestPath, 200, `{"code":0,"data":{"accessToken":"at-old","refreshToken":"rt-old"}}`)
+		a := refreshTestAuth(false)
+		err := refreshTestClient(f).RefreshToken(a)
+		if err == nil || !strings.Contains(err.Error(), "did not produce a new access token") {
+			t.Fatalf("err = %v", err)
+		}
+		if n := len(f.seen()); n != 1 {
+			t.Errorf("令牌没换就不该取账号，实际 %d 个请求", n)
+		}
+		if a.RefreshToken != "rt-old" {
+			t.Errorf("不应写回: %s", a.RefreshToken)
+		}
+	})
+	t.Run("RT 已轮换必须保留并落盘新 RT", func(t *testing.T) {
+		f := newUpFake(t)
+		f.on(http.MethodPost, refreshTestPath, 200, `{"code":0,"data":{"accessToken":"at-old","refreshToken":"rt-new"}}`)
+		a := refreshTestAuth(false)
+		fp := filepath.Join(t.TempDir(), "workbuddy-u-1.json")
+		a.FilePath = fp
+		if err := a.SaveAtomic(); err != nil {
+			t.Fatal(err)
+		}
+		err := refreshTestClient(f).RefreshToken(a)
+		if err == nil || !strings.Contains(err.Error(), "did not produce a new access token") {
+			t.Fatalf("err = %v", err)
+		}
+		if n := len(f.seen()); n != 1 {
+			t.Errorf("令牌没换就不该取账号，实际 %d 个请求", n)
+		}
+		if a.AccessToken != "at-old" || a.RefreshToken != "rt-new" {
+			t.Errorf("应保留已轮换的新 RT: at=%s rt=%s", a.AccessToken, a.RefreshToken)
+		}
+		raw, rerr := os.ReadFile(fp)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		disk, perr := auth.Parse(raw)
+		if perr != nil || disk.RefreshToken != "rt-new" {
+			t.Errorf("磁盘应落盘新 RT: %+v %v", disk, perr)
+		}
+	})
 }
 
 // TestRefreshAccountCheckNoUID 本地没有 uid（老的认证文件）时只要取得到账号就算通过；国内版没有

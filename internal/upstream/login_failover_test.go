@@ -9,8 +9,12 @@ package upstream
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -193,17 +197,13 @@ func TestLoginFailoverNoRetryRequests(t *testing.T) {
 	})
 }
 
-// TestRefreshFailoverNoAccessToken 国内版 refresh 200 但缺 accessToken：钉 IP 重发成功。
+// TestRefreshFailoverNoAccessToken 国内版 refresh 200 但缺 accessToken：请求已到达上游，绝不重发一次性 RT；
+// 若响应中已返回轮换后的新 refreshToken，则立即保存新 RT 防止下次重放旧 RT 吊销。
 func TestRefreshFailoverNoAccessToken(t *testing.T) {
-	f := &loginFoFake{handler: func(path string, pinned bool, _ *http.Request) (*http.Response, error) {
+	f := &loginFoFake{handler: func(path string, _ bool, _ *http.Request) (*http.Response, error) {
 		switch path {
 		case loginFoRefreshPath:
-			if !pinned {
-				return jsonResp(http.StatusOK, `{"code":0,"data":{"refreshToken":"rt2"}}`), nil
-			}
-			return jsonResp(http.StatusOK, loginFoRefreshBody), nil
-		case loginFoAccountPath:
-			return jsonResp(http.StatusOK, loginFoAccountBody), nil
+			return jsonResp(http.StatusOK, `{"code":0,"data":{"refreshToken":"rt2"}}`), nil
 		}
 		t.Errorf("意外请求 %s", path)
 		return jsonResp(http.StatusNotFound, `{}`), nil
@@ -211,23 +211,20 @@ func TestRefreshFailoverNoAccessToken(t *testing.T) {
 	c := loginFoClient(f)
 	c.ChatBaseCN = cnProductEndpoint
 	a := &auth.Auth{UID: "u-1", AccessToken: "at0", RefreshToken: "rt0", ExpiresAt: 111}
-	if err := c.RefreshToken(a); err != nil {
-		t.Fatalf("RefreshToken: %v", err)
+	err := c.RefreshToken(a)
+	if err == nil || !strings.Contains(err.Error(), "no accessToken") {
+		t.Fatalf("err = %v，应报缺 accessToken", err)
 	}
-	if a.AccessToken != "new-at" || a.RefreshToken != "new-rt" {
-		t.Fatalf("写回 = %+v", a)
+	if a.AccessToken != "at0" || a.RefreshToken != "rt2" {
+		t.Fatalf("应保留已轮换的新 RT 且不清空 AT: %+v", a)
 	}
-	reqs := f.seen()
-	if len(reqs) != 3 {
-		t.Fatalf("请求 = %+v，应为 refresh、钉 IP refresh、账号核对", reqs)
-	}
-	if reqs[0].pinned || !reqs[1].pinned || reqs[2].pinned {
-		t.Errorf("pinned = %v/%v/%v，应为不钉、钉、不钉", reqs[0].pinned, reqs[1].pinned, reqs[2].pinned)
+	if reqs := f.seen(); len(reqs) != 1 {
+		t.Fatalf("请求 = %+v，200 缺 accessToken 绝不能换 IP 重放一次性 RT", reqs)
 	}
 }
 
 // TestLoginFailoverTimeouts 国内版超时：auth/state 8 秒、轮询 4 秒、取账号 4 秒、
-// refresh 8 秒、刷新后账号核对 4 秒（读请求 ctx 的 deadline）。
+// refresh 15 秒、刷新后账号核对 8 秒（读请求 ctx 的 deadline）。
 func TestLoginFailoverTimeouts(t *testing.T) {
 	f := &loginFoFake{handler: func(path string, _ bool, _ *http.Request) (*http.Response, error) {
 		switch path {
@@ -291,35 +288,97 @@ func TestLoginFailoverTimeouts(t *testing.T) {
 	checkDeadline("auth/state", state, 8*time.Second)
 	checkDeadline("轮询令牌", token, 4*time.Second)
 	checkDeadline("取账号", account, 4*time.Second)
-	checkDeadline("refresh", refresh, 8*time.Second)
+	checkDeadline("refresh", refresh, 15*time.Second)
 	if !seenCheck {
 		t.Fatal("刷新后应做一次账号核对")
 	}
-	checkDeadline("刷新后账号核对", check, 4*time.Second)
+	checkDeadline("刷新后账号核对", check, 8*time.Second)
 }
 
-// 国内版 refresh 502：钉 IP 重发（换 IP 条件与 auth/state 相同）。
+// TestRefreshFailoverRetryOn503 国内版 refresh：503/已发包不换 IP 重放一次性 RT；发包前拨号失败才换 IP 重发。
 func TestRefreshFailoverRetryOn503(t *testing.T) {
-	f := &loginFoFake{handler: func(path string, pinned bool, _ *http.Request) (*http.Response, error) {
-		switch path {
-		case loginFoRefreshPath:
-			if !pinned {
+	t.Run("503 不重放一次性 RT", func(t *testing.T) {
+		f := &loginFoFake{handler: func(path string, _ bool, _ *http.Request) (*http.Response, error) {
+			if path == loginFoRefreshPath {
 				return jsonResp(http.StatusServiceUnavailable, `{"code":503}`), nil
 			}
-			return jsonResp(http.StatusOK, loginFoRefreshBody), nil
-		case loginFoAccountPath:
-			return jsonResp(http.StatusOK, loginFoAccountBody), nil
+			return jsonResp(http.StatusNotFound, `{}`), nil
+		}}
+		c := loginFoClient(f)
+		c.ChatBaseCN = cnProductEndpoint
+		a := &auth.Auth{UID: "u-1", AccessToken: "at0", RefreshToken: "rt0", ExpiresAt: 111}
+		err := c.RefreshToken(a)
+		if err == nil {
+			t.Fatal("503 应返回错误")
 		}
-		return jsonResp(http.StatusNotFound, `{}`), nil
-	}}
-	c := loginFoClient(f)
-	c.ChatBaseCN = cnProductEndpoint
-	a := &auth.Auth{UID: "u-1", AccessToken: "at0", RefreshToken: "rt0", ExpiresAt: 111}
-	if err := c.RefreshToken(a); err != nil {
-		t.Fatalf("RefreshToken: %v", err)
-	}
-	reqs := f.seen()
-	if len(reqs) < 2 || reqs[0].pinned || !reqs[1].pinned {
-		t.Fatalf("请求 = %+v，应为 refresh 503 后钉 IP 重发", reqs)
-	}
+		if IsSafeRefreshRetry(err) {
+			t.Errorf("503 不应被判为安全重试: %v", err)
+		}
+		if reqs := f.seen(); len(reqs) != 1 {
+			t.Fatalf("请求 = %+v，503 绝不能换 IP 重放一次性 RT", reqs)
+		}
+	})
+	t.Run("发包前拨号失败才换 IP 重发", func(t *testing.T) {
+		f := &loginFoFake{handler: func(path string, pinned bool, _ *http.Request) (*http.Response, error) {
+			switch path {
+			case loginFoRefreshPath:
+				if !pinned {
+					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+				}
+				return jsonResp(http.StatusOK, loginFoRefreshBody), nil
+			case loginFoAccountPath:
+				return jsonResp(http.StatusOK, loginFoAccountBody), nil
+			}
+			return jsonResp(http.StatusNotFound, `{}`), nil
+		}}
+		c := loginFoClient(f)
+		c.ChatBaseCN = cnProductEndpoint
+		a := &auth.Auth{UID: "u-1", AccessToken: "at0", RefreshToken: "rt0", ExpiresAt: 111}
+		if err := c.RefreshToken(a); err != nil {
+			t.Fatalf("RefreshToken: %v", err)
+		}
+		reqs := f.seen()
+		if len(reqs) < 2 || reqs[0].pinned || !reqs[1].pinned {
+			t.Fatalf("请求 = %+v，应为拨号失败后钉 IP 重发", reqs)
+		}
+	})
+	t.Run("自定义 DialTLS 握手失败或半死空闲连接重拨失败仍换 IP 重发", func(t *testing.T) {
+		f := &loginFoFake{handler: func(path string, pinned bool, r *http.Request) (*http.Response, error) {
+			switch path {
+			case loginFoRefreshPath:
+				if !pinned {
+					// 模拟连接池先取到半死空闲连接（GotConn）后零字节重拨新连接（第二次 GetConn）并在 uTLS 握手阶段失败。
+					if tr := httptrace.ContextClientTrace(r.Context()); tr != nil {
+						if tr.GetConn != nil {
+							tr.GetConn(r.URL.Host)
+						}
+						if tr.GotConn != nil {
+							tr.GotConn(httptrace.GotConnInfo{Reused: true})
+						}
+						if tr.GetConn != nil {
+							tr.GetConn(r.URL.Host)
+						}
+					}
+					return nil, errors.New("tls: handshake failure")
+				}
+				return jsonResp(http.StatusOK, `{"code":0,"data":{"accessToken":"at-new","refreshToken":"rt-new","expiresIn":"3600"}}`), nil
+			case loginFoAccountPath:
+				return jsonResp(http.StatusOK, loginFoAccountBody), nil
+			}
+			return jsonResp(http.StatusNotFound, `{}`), nil
+		}}
+		c := loginFoClient(f)
+		c.ChatBaseCN = cnProductEndpoint
+		a := &auth.Auth{UID: "u-1", AccessToken: "at0", RefreshToken: "rt0", ExpiresAt: 111}
+		if err := c.RefreshToken(a); err != nil {
+			t.Fatalf("RefreshToken: %v", err)
+		}
+		if a.AccessToken != "at-new" || a.RefreshToken != "rt-new" || a.ExpiresAt <= 111 {
+			t.Fatalf("应换 IP 成功并解析字符串 expiresIn: %+v", a)
+		}
+		reqs := f.seen()
+		if len(reqs) < 2 || reqs[0].pinned || !reqs[1].pinned {
+			t.Fatalf("请求 = %+v，应为 uTLS 握手发包前失败后钉 IP 重发", reqs)
+		}
+	})
 }

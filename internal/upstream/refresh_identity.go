@@ -126,12 +126,12 @@ func mergeRefreshedAccount(old *auth.Auth, hit *refreshAccountJSON) mergedAccoun
 	return m
 }
 
-// refreshIdentityKept 官方 normalizeAndAssertRefreshedAuthority：刷新前（old）与合并后（m 加新令牌的
-// tokenType、domain）的身份一致时为真。uid、enterpriseId 合并时不会变，不比。本地没有账号
-// 类型时不比对，恒为真（见文件头）。本地登录域为空按没有这个键算。
-func refreshIdentityKept(old *auth.Auth, m mergedAccount, tokenType, domain *string) bool {
+// refreshIdentityDiff 官方 normalizeAndAssertRefreshedAuthority 的字段差异计算：返回刷新前（old）与合并后
+// （m 加新令牌的 tokenType、domain）发生变化的身份字段描述（空切片表示一致）。uid、enterpriseId 合并时不会变，不比。
+// 本地没有账号类型时不比对，恒返回 nil（见文件头）。本地登录域为空按没有这个键算。
+func refreshIdentityDiff(old *auth.Auth, m mergedAccount, tokenType, domain *string) []string {
 	if old.AccountType == nil {
-		return true
+		return nil
 	}
 	var oldDept, oldDomain *string
 	if old.DepartmentSet || old.DepartmentFullName != "" {
@@ -142,32 +142,65 @@ func refreshIdentityKept(old *auth.Auth, m mergedAccount, tokenType, domain *str
 		d := old.Domain
 		oldDomain = &d
 	}
-	pairs := [][2]*string{
-		{old.AccountType, m.accountType},
-		{old.OneIDAccountID, m.oneIDAccountID},
-		{oldDept, m.department},
-		{old.IDP, m.idp},
-		{old.TokenType, tokenType},
-		{oldDomain, domain},
+	fields := []struct {
+		name     string
+		old, cur *string
+	}{
+		{"type", old.AccountType, m.accountType},
+		{"oneidAccountId", old.OneIDAccountID, m.oneIDAccountID},
+		{"departmentFullName", oldDept, m.department},
+		{"idp", old.IDP, m.idp},
+		{"tokenType", old.TokenType, tokenType},
+		{"domain", oldDomain, domain},
 	}
-	for _, p := range pairs {
-		if (p[0] == nil) != (p[1] == nil) || (p[0] != nil && *p[0] != *p[1]) {
-			return false
+	var diffs []string
+	for _, f := range fields {
+		if (f.old == nil) != (f.cur == nil) || (f.old != nil && *f.old != *f.cur) {
+			diffs = append(diffs, f.name+":"+formatOptStr(f.old)+"->"+formatOptStr(f.cur))
 		}
 	}
-	return true
+	return diffs
+}
+
+func formatOptStr(p *string) string {
+	if p == nil {
+		return "<nil>"
+	}
+	return `"` + *p + `"`
 }
 
 // applyTo 把合并结果写回凭证。调用方持有 a 的锁；值没变的不写（昵称有不加锁的读取方，同
-// SetNickname）。
-func (m mergedAccount) applyTo(a *auth.Auth) {
+// SetNickname）。返回是否有任何字段发生变更。
+func (m mergedAccount) applyTo(a *auth.Auth) bool {
+	changed := false
 	if m.nickname != "" && m.nickname != a.Nickname {
 		a.Nickname = m.nickname
+		changed = true
 	}
 	if m.department != nil && (*m.department != a.DepartmentFullName || !a.DepartmentSet) {
 		a.DepartmentFullName, a.DepartmentSet = *m.department, true
+		changed = true
 	}
-	a.AccountType, a.OneIDAccountID, a.IDP = m.accountType, m.oneIDAccountID, m.idp
+	if !optStrEqual(a.AccountType, m.accountType) {
+		a.AccountType = m.accountType
+		changed = true
+	}
+	if !optStrEqual(a.OneIDAccountID, m.oneIDAccountID) {
+		a.OneIDAccountID = m.oneIDAccountID
+		changed = true
+	}
+	if !optStrEqual(a.IDP, m.idp) {
+		a.IDP = m.idp
+		changed = true
+	}
+	return changed
+}
+
+func optStrEqual(a, b *string) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	return a == nil || *a == *b
 }
 
 // derefStr 取指针的值，nil 为空串。

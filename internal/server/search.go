@@ -174,7 +174,8 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 		}
 		refreshed := false
 		if acct.NeedsRefresh(h.cfg.RefreshSkew) {
-			if err := h.cfg.Upstream.RefreshToken(acct); err != nil {
+			didRefresh, err := h.cfg.Upstream.RefreshTokenIfNeeded(acct, h.cfg.RefreshSkew)
+			if err != nil {
 				h.cfg.Pool.Release(acct.UID)
 				lastErr = err
 				var ue *upstream.Error
@@ -188,10 +189,14 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 				}
 				continue
 			}
-			refreshed = true
-			h.cfg.Pool.ClearSessionDead(acct.UID)
-			if err := acct.SaveAtomic(); err != nil {
-				log.Printf("ERR: [server] search refresh acct=%s: save auth failed: %v", logfmt.Label(acct.UID, acct.Nickname), err)
+			if didRefresh {
+				refreshed = true
+				h.cfg.Pool.ClearSessionDead(acct.UID)
+				if !h.cfg.Upstream.HasSavedRefresh(acct) {
+					if err := acct.SaveAtomic(); err != nil {
+						log.Printf("ERR: [server] search refresh acct=%s: save auth failed: %v", logfmt.Label(acct.UID, acct.Nickname), err)
+					}
+				}
 			}
 		}
 		if !h.workbuddyAccountAllowed(ctx, acct.UID, "") {

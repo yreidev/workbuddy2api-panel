@@ -800,16 +800,18 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// TestRunKeepaliveRetries429WithoutRetrying12153 保活遇 429 最多重试 2 次、持续 500 最多补打 1 次；
-// 12153 session dead 与代理 RouteError 绝不重试。
+// TestRunKeepaliveRetries429WithoutRetrying12153 保活遇 429 最多重试 2 次、发包前拨号失败补打 1 次；
+// HTTP 500、发包后超时、12153 session dead 与代理 RouteError 绝不重放一次性 refreshToken。
 func TestRunKeepaliveRetries429WithoutRetrying12153(t *testing.T) {
 	zeroTaskDelays(t)
 	if isTransientKeepaliveError(&upstream.RouteError{Proxy: "p1", Err: context.DeadlineExceeded}) ||
-		isTransientKeepaliveError(&upstream.RouteError{Proxy: "p1", Err: &net.OpError{Op: "dial", Err: errors.New("refused")}}) {
-		t.Fatal("RouteError 不得视为可重试保活错误")
+		isTransientKeepaliveError(&upstream.RouteError{Proxy: "p1", Err: &net.OpError{Op: "dial", Err: errors.New("refused")}}) ||
+		isTransientKeepaliveError(&upstream.Error{Kind: upstream.ErrServer, Status: http.StatusInternalServerError, Msg: "500"}) ||
+		isTransientKeepaliveError(context.DeadlineExceeded) {
+		t.Fatal("RouteError / 5xx / 发包后超时不得视为可重试保活错误")
 	}
 
-	var calls429, calls500, callsDead, callsRoute atomic.Int32
+	var calls429, calls500, callsDead, callsRoute, callsDial atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/token/refresh"):
@@ -820,7 +822,9 @@ func TestRunKeepaliveRetries429WithoutRetrying12153(t *testing.T) {
 					_, _ = w.Write([]byte(`{"error_msg":"Too Many Requests"}`))
 					return
 				}
-				_, _ = w.Write([]byte(`{"code":0,"data":{"accessToken":"new-at","refreshToken":"rt-429","expiresIn":3600}}`))
+				_, _ = w.Write([]byte(`{"code":0,"data":{"accessToken":"new-at","refreshToken":"rt-429-new","expiresIn":3600}}`))
+			case "rt-dial":
+				_, _ = w.Write([]byte(`{"code":0,"data":{"accessToken":"new-at-dial","refreshToken":"rt-dial-new","expiresIn":3600}}`))
 			case "rt-500":
 				calls500.Add(1)
 				w.WriteHeader(http.StatusInternalServerError)
@@ -840,15 +844,21 @@ func TestRunKeepaliveRetries429WithoutRetrying12153(t *testing.T) {
 
 	baseRT := srv.Client().Transport
 	httpClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Header.Get("X-Refresh-Token") == "rt-route" {
+		switch r.Header.Get("X-Refresh-Token") {
+		case "rt-route":
 			callsRoute.Add(1)
 			return nil, &upstream.RouteError{Proxy: "p1", Err: context.DeadlineExceeded}
+		case "rt-dial":
+			if callsDial.Add(1) == 1 {
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+			}
 		}
 		return baseRT.RoundTrip(r)
 	})}
 
 	p := pool.New("")
 	p.Add(&auth.Auth{UID: "u429", AccessToken: "old", RefreshToken: "rt-429", ExpiresAt: 9999999999})
+	p.Add(&auth.Auth{UID: "udial", AccessToken: "old", RefreshToken: "rt-dial", ExpiresAt: 9999999999})
 	p.Add(&auth.Auth{UID: "u500", AccessToken: "old", RefreshToken: "rt-500", ExpiresAt: 9999999999})
 	p.Add(&auth.Auth{UID: "udead", AccessToken: "old", RefreshToken: "rt-dead", ExpiresAt: 9999999999})
 	p.Add(&auth.Auth{UID: "uroute", AccessToken: "old", RefreshToken: "rt-route", ExpiresAt: 9999999999})
@@ -860,8 +870,11 @@ func TestRunKeepaliveRetries429WithoutRetrying12153(t *testing.T) {
 	if calls429.Load() != 3 {
 		t.Errorf("u429 refresh calls=%d want 3（1 次 + 2 次 429 重试后恢复）", calls429.Load())
 	}
-	if calls500.Load() != 2 {
-		t.Errorf("u500 refresh calls=%d want 2（非 429 瞬时错最多补打 1 次）", calls500.Load())
+	if callsDial.Load() != 2 {
+		t.Errorf("udial refresh calls=%d want 2（发包前拨号失败补打 1 次并恢复）", callsDial.Load())
+	}
+	if calls500.Load() != 1 {
+		t.Errorf("u500 refresh calls=%d want 1（500 请求已发出，绝不能重放一次性 RT）", calls500.Load())
 	}
 	if callsDead.Load() != 1 {
 		t.Errorf("udead refresh calls=%d want 1（12153 不得重试放大计数）", callsDead.Load())

@@ -159,7 +159,7 @@ func (f *routeFixture) acct(t *testing.T, uid, realm string, enterprise bool) *a
 }
 
 // routeExempt 带号参数但不发号的请求的方法：只拼请求头的，和取官方静态站点公开内容的（不带号，走默认线路）。
-var routeExempt = []string{"BillingHeaders", "ChatHeaders", "RefreshHeaders", "HomeScenes", "PickPlaybookCase", "PickWorkingScenes"}
+var routeExempt = []string{"BillingHeaders", "ChatHeaders", "HasSavedRefresh", "RefreshHeaders", "HomeScenes", "PickPlaybookCase", "PickWorkingScenes"}
 
 // TestRouteAllAccountMethods 每个带号参数的公开方法发出的请求都经这个号的代理，带凭证的请求都标了线路；
 // 新加了带号参数的方法却没列进来，这个测试会失败。
@@ -228,7 +228,11 @@ func TestRouteAllAccountMethods(t *testing.T) {
 			c.refresh401Fail = nil
 			_, _ = c.RefreshAfter401(a, a.AccessTokenValue())
 		},
-		"RefreshToken":            func(c *Client) { _ = c.RefreshToken(a) },
+		"RefreshToken": func(c *Client) { _ = c.RefreshToken(a) },
+		"RefreshTokenIfNeeded": func(c *Client) {
+			a.ExpiresAt = 1
+			_, _ = c.RefreshTokenIfNeeded(a, time.Hour)
+		},
 		"ReportChatActivity":      func(c *Client) { _ = c.ReportChatActivity(a, "c1", "r1") },
 		"ReportChatActivityModel": func(c *Client) { _ = c.ReportChatActivityModel(a, "c1", "r1", "glm-5.2", "GLM-5.2") },
 		"ReportDesktopEvent":      func(c *Client) { _ = c.ReportDesktopEvent(a, DesktopEvent{"eventCode": "x"}) },

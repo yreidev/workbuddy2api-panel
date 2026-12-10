@@ -296,11 +296,11 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 1. `POST /v2/plugin/auth/token/refresh`，请求体 `{}`，头是请求框架的公共头加 `X-Domain`、`X-Refresh-Token`、`X-Auth-Refresh-Source: plugin` 和根 span 的链路头（见[登录](#登录)）；
 2. 用新令牌取账号：国内版 `GET /v2/plugin/account`（`fetchCurrentAccount`），国际版 `GET /v2/plugin/accounts`（`getAccountSnapshot`），带同一条链路；
 3. 取到的账号照 `mergeCurrentAccountDetails` 合并进本地账号：在 uid 相同的账号里，先挑类型和企业 id 都相同的恰好一个，再挑企业 id 相同的恰好一个（本地有企业 id 时），再挑 `lastLogin` 为真、个人版与否和本地一样的恰好一个（本地没有企业 id 时）；挑出的账号的字段盖到本地，uid 和类型保留本地的。挑不出来就保留本地账号，照常用新令牌。
-4. 刷新失败、新访问令牌和旧的一样、取不到账号（国内版 `data` 为空、国际版列表为空），或者身份变了，都算刷新失败，新令牌不保存。身份按 `getAuthenticationAuthorityKey` 比：uid、账号类型、企业 id、`oneidAccountId`、部门全名、`idp`、令牌的 `tokenType` 和登录域，缺这个键和空串算不同的值；本地有 `idp` 而合并后为空时沿用本地的（`normalizeAndAssertRefreshedAuthority`）。
+4. 一次性轮换与防重放保护（偏离官方以防整条令牌链作废）：官方在刷新后取不到账号或身份变了时不保存新令牌，但上游 `idsvc` 实际执行一次性 `refreshToken` 轮换与重放吊销（旧 RT 再用一次即回 `12153: invalid_grant: refresh token revoked` 并作废整条链）。因此网关在第一步 `POST /v2/plugin/auth/token/refresh` 成功返回新令牌后**立即写回内存并原子落盘**，不再因第二步只读拉取账号（超时/429/5xx，仅单独重试只读 GET 一次）失败或身份字段漂移（`getAuthenticationAuthorityKey` 差异改为 WARN 日志记录具体变化字段且不覆盖本地身份资料）而丢弃已轮换的新 `refreshToken`。同时，刷新请求本身仅在发包前失败（DNS/拨号/TLS 握手未写出请求）时换 IP 重发，国内版单次刷新超时放宽至 15 秒、刷新后取账号放宽至 8 秒；请求已发出后的 5xx/超时绝不重放旧 RT。
 
-同一时刻只放一个刷新出去：官方 `AuthenticationManager.scheduleRefreshSession` 发现已有刷新在途就等它的结果（日志 `[AuthRefresh] joined: reason=in-flight`）。网关按账号做同样的合并：对话前临近过期的刷新、保活、签到工具同时刷同一个号时，只有第一个真正发请求，其余的等它的结果（照上游 linguo2625469 `3c4eb88`）。上游 #215 报告刷新令牌用过一次再用会回 12153、整条令牌链作废；本仓库早先实测并发两次刷新都成功，没复现，未确认。另外，刷新回 12153 时网关会重读一次凭证文件：文件里的刷新令牌已经被别的进程（例如同时跑的签到工具）换过，就用文件里的令牌再刷一次。
+同一时刻只放一个刷新出去：官方 `AuthenticationManager.scheduleRefreshSession` 发现已有刷新在途就等它的结果（日志 `[AuthRefresh] joined: reason=in-flight`）。网关按账号做同样的合并，并在单飞锁内二次确认到期状态（`RefreshTokenIfNeeded`）或已用令牌是否已更新（`RefreshAfter401`），防止并发请求前后脚触发重复轮换。另外，刷新回 12153 时网关会重读一次凭证文件：文件里的刷新令牌已经被别的进程（例如同时跑的签到工具）换过，就用文件里的令牌再刷一次。
 
-网关从 1.1.2 起把这些字段原样存进凭证文件（账号的 `type`、`oneidAccountId`、`idp`、`departmentFullName`，令牌的 `tokenType`），登录时写，刷新后更新，照上面的规则挑账号、比对身份。1.1.2 以前的凭证文件没有账号类型（账号接口每次都返回 `type`，有没有它就能分出新旧文件），这种文件第一次刷新时挑账号不看类型、只补字段不比对，之后就照官方比对。身份变了时官方要求重新登录；网关和别的刷新失败一样记一次失败，旧访问令牌照用到过期。1.1.2 以前国内版取到的 uid 对不上算刷新失败，官方不算。
+网关从 1.1.2 起把这些字段原样存进凭证文件（账号的 `type`、`oneidAccountId`、`idp`、`departmentFullName`，令牌的 `tokenType`），登录时写，刷新后更新，照上面的规则挑账号、比对身份。1.1.2 以前的凭证文件没有账号类型（账号接口每次都返回 `type`，有没有它就能分出新旧文件），这种文件第一次刷新时挑账号不看类型、只补字段不比对，之后就照官方比对；如遇上游返回身份字段变化，网关记录具体差异字段并保留新令牌，避免丢弃已轮换的刷新令牌引发后续 `12153`。1.1.2 以前国内版取到的 uid 对不上算刷新失败，官方不算。
 
 到期时间：官方按 `calculateExpiresAt` 用 `Date.now() + 1000 × expiresIn` 算，存的是毫秒；网关的凭证文件存秒。网关从 1.5.1 起读凭证时两种都认，大于 10¹¹ 的按毫秒换成秒；第三方（cockpit 格式）导入同样按此规则归一化，缺省或非正的 `expires_at` 保持 `0` 交由首次请求或保活刷新补齐真实到期时间，不再伪造未来到期时刻。此外，出站请求（对话、联网搜索、积分与签到、上报、模型目录）若收到非 `12153` 的 HTTP 401（如 APISIX 网关拦截提前失效的 `accessToken` 返回 401 HTML），而账号持有 `refreshToken`，网关会照官方 OpenAI SDK auth retry 与请求框架 `AuthRefreshHttpInterceptor` 按需单飞刷新一次、原子落盘并原位重发一次；若刷新接口返回 `12153`（如 `refresh token revoked` 或 `Offline user session not found`），则直接透出 `12153` 供禁用计数与排障。
 
@@ -354,7 +354,7 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 其他请求：
 
 - 拉模型目录 `/v3/config`：5 秒总预算内依次试主入口、备用入口、备用 IP；408、502、503、传输错误，或者 200 但目录不能用（官方 `isPersistableProductConfiguration`）时换下一个，504 不换。剩余预算不到 250 毫秒就不再试，但上一步是超时或目录不能用时，下一步另给 3 秒。
-- 登录和刷新令牌不换入口（`loginPreselect: false`）。发起授权和刷新令牌在 408、502、503、传输错误，或者 2xx 但内容无效时，依次换 HTTPDNS 地址重发；轮询和取账号不换。每次尝试单独计时：发起授权、刷新令牌 8 秒，轮询、取账号 4 秒。
+- 登录和刷新令牌不换入口（`loginPreselect: false`）。发起授权在 408、502、503、传输错误，或者 2xx 但内容无效时依次换 HTTPDNS 地址重发（每次尝试 8 秒）；刷新令牌因上游执行一次性轮换，网关**仅在发包前传输失败（DNS / 拨号 / TLS 握手未写出请求）时换 HTTPDNS 地址重发**（每次尝试放宽至 15 秒），请求已发出后的 408/502/503/超时不再重放旧 RT；轮询（4 秒）和取账号（登录 4 秒、刷新后同步 8 秒）不换 IP。
 
 HTTPDNS 用腾讯云的服务，照官方的做法：
 
