@@ -14,22 +14,58 @@ import { toastError } from '../../lib/hooks'
 import { blockedFromConfig, hiddenFromConfig, hiddenModelSet, isChannelBlockedModel } from '../../lib/models'
 import { qk, useConfig, useModels } from '../../lib/queries'
 import {
-  CLAUDE_TIERS, cleanRoutes, explainRoute, routesFromConfig, shadowedBy, validateRoutes, type ModelRoute, type RouteVerdict,
+  CLAUDE_TIERS, MAX_ROUTE_TARGETS, cleanRoutes, countStars, explainRoute,
+  hasRouteDraftChanges, isMatchInDefaultCatalog, routeTargets, routesFromConfig,
+  shadowedBy, validateRoutes, type ModelRoute, type RouteVerdict,
 } from '../../lib/routes'
 import type { SaveConfigResp } from '../../lib/types'
 import { BusyButton, Confirm, Loaded } from '../../components/Feedback'
 import { ModelComboBox } from '../../components/ModelComboBox'
 import { InfoTip, Panel } from '../../components/Panel'
 
+interface TargetSlot {
+  key: number
+  value: string
+}
+
+interface EditableRoute {
+  key: number
+  match: string
+  slots: TargetSlot[]
+  override_catalog?: boolean
+}
+
+let seq = 1
+const nextKey = () => seq++
+
+function toEditable(routes: ModelRoute[]): EditableRoute[] {
+  return routes.map((r) => ({
+    key: nextKey(),
+    match: r.match,
+    slots: routeTargets(r).map((value) => ({ key: nextKey(), value })),
+    ...(r.override_catalog ? { override_catalog: true } : {}),
+  }))
+}
+
+function fromEditable(rows: EditableRoute[]): ModelRoute[] {
+  return rows.map((r) => {
+    const vals = r.slots.map((s) => s.value)
+    const override = r.override_catalog ? { override_catalog: true } : {}
+    return vals.length <= 1
+      ? { match: r.match, target: vals[0] ?? '', ...override }
+      : { match: r.match, targets: vals, ...override }
+  })
+}
+
 export function ModelRoutes() {
   const query = useConfig()
   return (
     <Panel
       title="模型路由"
-      desc="把客户端发来的模型名按规则改写到指定渠道与目标模型；开启「覆盖目录模型」后，即使上游目录已有同名裸模型也会锁定改写。"
+      desc="把客户端发来的模型名映射到单个目标或按顺序兜底的候选池（支持跨渠道与同号免费转收费）；开启「覆盖目录模型」后，上游目录已有的同名模型也会按本条调度。"
       actions={
         <InfoTip label="匹配规则">
-          {'只认 * 通配（任意长度），不区分大小写。\n带产品／地区前缀的模型名（如 cn:、global:、traework:cn:）视为调用方明确指定，直通不改。\n默认仅改写目录里没有的名字；勾上「覆盖目录模型」后，目录已有的同名裸模型也按本条锁定到目标渠道（不可用时不跨平台回退）。\n不含 * 通配的精确规则在目标可见时也会同步列出到 /v1/models。保存后立即生效，客户端密钥的上游与分组限制仍然生效。'}
+          {'只认 * 通配（任意长度），不区分大小写。\n当匹配中恰含 1 个 * 时（如 trae:*），目标也可写 1 个 * 自动带入匹配到的模型名（如 traecode:cn:* 或 *）。\n带已注册渠道前缀（如 cn:、global:、traecode:cn:）的请求仅在规则「匹配」也显式写了前缀时才生效，普通裸规则不会改写。\n每条规则可点「+ 备选」添加多个有序候选：优先挑选当前有空闲健康账号的候选，首包发出前遇到限额或无权限自动顺延下一备选。\n不含 * 通配的精确规则只要任一候选可见，也会同步列出到 /v1/models。保存后立即生效。'}
         </InfoTip>
       }
       contentClassName="flex flex-col gap-3"
@@ -54,24 +90,67 @@ function RoutesForm({ saved, channelBlocked, hidden }: { saved: ModelRoute[]; ch
     () => (models.data?.models || []).map((m) => m.id).filter((id) => !hidden.has(id) && !isChannelBlockedModel(id, channelBlocked)),
     [models.data, hidden, channelBlocked],
   )
-  const [rows, setRows] = useState<ModelRoute[]>(saved)
+  const savedEditable = useMemo(() => toEditable(saved), [saved])
+  const [draft, setDraft] = useState<EditableRoute[] | null>(null)
+  const editRows = draft ?? savedEditable
+  const rows = useMemo(() => fromEditable(editRows), [editRows])
+
   const [probe, setProbe] = useState('')
   const [saving, setSaving] = useState(false)
-  const dirty = JSON.stringify(cleanRoutes(rows)) !== JSON.stringify(cleanRoutes(saved))
+  const dirty = draft !== null && hasRouteDraftChanges(rows, saved)
   const error = validateRoutes(rows)
   const shadow = shadowedBy(rows)
 
   const blocker = useBlocker({ shouldBlockFn: () => dirty, withResolver: true, enableBeforeUnload: () => dirty })
 
-  const setRow = (i: number, patch: Partial<ModelRoute>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)))
-  const move = (i: number, d: -1 | 1) => setRows((rs) => {
+  const mutate = (fn: (cur: EditableRoute[]) => EditableRoute[]) => {
+    setDraft((cur) => fn(cur ?? savedEditable))
+  }
+  const setRow = (i: number, patch: Partial<Pick<EditableRoute, 'match' | 'override_catalog'>>) => {
+    mutate((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)))
+  }
+  const updateTarget = (i: number, k: number, value: string) => {
+    mutate((rs) => rs.map((r, j) => (
+      j === i ? { ...r, slots: r.slots.map((s, idx) => (idx === k ? { ...s, value } : s)) } : r
+    )))
+  }
+  const addFallbackTarget = (i: number) => {
+    mutate((rs) => rs.map((r, j) => (
+      j === i && r.slots.length < MAX_ROUTE_TARGETS
+        ? { ...r, slots: [...r.slots, { key: nextKey(), value: '' }] }
+        : r
+    )))
+  }
+  const moveTarget = (i: number, k: number, d: -1 | 1) => {
+    mutate((rs) => rs.map((r, j) => {
+      if (j !== i) return r
+      const next = k + d
+      if (next < 0 || next >= r.slots.length) return r
+      const slots = [...r.slots]
+      ;[slots[k], slots[next]] = [slots[next], slots[k]]
+      return { ...r, slots }
+    }))
+  }
+  const removeTarget = (i: number, k: number) => {
+    mutate((rs) => rs.map((r, j) => (
+      j === i && r.slots.length > 1
+        ? { ...r, slots: r.slots.filter((_, idx) => idx !== k) }
+        : r
+    )))
+  }
+
+  const move = (i: number, d: -1 | 1) => mutate((rs) => {
     const next = [...rs]
     ;[next[i], next[i + d]] = [next[i + d], next[i]]
     return next
   })
-  const remove = (i: number) => setRows((rs) => rs.filter((_, j) => j !== i))
+  const remove = (i: number) => mutate((rs) => rs.filter((_, j) => j !== i))
+  const addRule = () => mutate((rs) => [...rs, { key: nextKey(), match: '', slots: [{ key: nextKey(), value: '' }] }])
   // 三档插到最前面（放在后面会被 claude-* 这类宽规则挡住），已经有的匹配不重复加
-  const addTiers = () => setRows((rs) => [...CLAUDE_TIERS.filter((t) => !rs.some((r) => r.match.trim() === t.match)), ...rs])
+  const addTiers = () => mutate((rs) => [
+    ...toEditable(CLAUDE_TIERS.filter((t) => !rs.some((r) => r.match.trim() === t.match))),
+    ...rs,
+  ])
 
   const save = async () => {
     if (error) {
@@ -83,8 +162,8 @@ function RoutesForm({ saved, channelBlocked, hidden }: { saved: ModelRoute[]; ch
       const routes = cleanRoutes(rows)
       await post<SaveConfigResp>('config', { model_routes: routes })
       toast.success(routes.length ? '模型路由已保存并立即生效' : '已清空模型路由')
-      setRows(routes)
-      void qc.invalidateQueries({ queryKey: qk.config })
+      await qc.invalidateQueries({ queryKey: qk.config })
+      setDraft(null)
     } catch (e) {
       toastError(e, '保存失败：')
     } finally {
@@ -94,64 +173,130 @@ function RoutesForm({ saved, channelBlocked, hidden }: { saved: ModelRoute[]; ch
 
   return (
     <>
-      {rows.length === 0 ? (
+      {editRows.length === 0 ? (
         <p className="text-sm text-muted">
-          还没有规则：目录里没有的模型名会直接报「模型不存在」。可以先加 Claude Code 三档，再给每档选一个上游模型。
+          还没有规则：目录里没有的模型名会直接报「模型不存在」。可以先加 Claude Code 三档，或添加多目标兜底候选池。
         </p>
       ) : (
         <ol className="flex flex-col gap-2">
-          {rows.map((r, i) => (
-            <Surface<'li'> key={i} variant="secondary" render={(props) => <li {...props} />} className="flex flex-col gap-1 rounded-xl p-2">
-              <div className="flex flex-wrap items-end gap-2 sm:flex-nowrap">
-                <span className="w-6 shrink-0 pb-2 text-center text-sm text-muted tabular-nums">{i + 1}</span>
-                <TextField value={r.match} onChange={(v) => setRow(i, { match: v })} autoComplete="off" className="min-w-40 flex-1">
-                  <Label>匹配</Label>
-                  <Input placeholder="claude-*haiku*" />
-                </TextField>
-                <span className="hidden pb-2 text-muted sm:inline" aria-hidden="true">→</span>
-                <ModelComboBox
-                  label="目标模型"
-                  ids={ids}
-                  inputValue={r.target}
-                  onInputChange={(v) => setRow(i, { target: v })}
-                  placeholder="从目录选，或手填"
-                  className="min-w-48 flex-1"
-                />
-                <Switch
-                  isSelected={!!r.override_catalog}
-                  onChange={(v) => setRow(i, { override_catalog: v || undefined })}
-                  className="shrink-0 pb-1.5"
-                >
-                  <Switch.Content className="text-xs">
-                    <Switch.Control><Switch.Thumb /></Switch.Control>
-                    覆盖目录模型
-                  </Switch.Content>
-                </Switch>
-                <div className="ml-auto flex shrink-0 gap-1 pb-0.5">
-                  <Button isIconOnly size="sm" variant="ghost" aria-label="上移" isDisabled={i === 0} onPress={() => move(i, -1)}><ArrowUp /></Button>
-                  <Button isIconOnly size="sm" variant="ghost" aria-label="下移" isDisabled={i === rows.length - 1} onPress={() => move(i, 1)}><ArrowDown /></Button>
-                  <Button isIconOnly size="sm" variant="ghost" aria-label="删除" onPress={() => remove(i)}><TrashBin /></Button>
+          {editRows.map((r, i) => {
+            const cands = r.slots
+            const singleStar = countStars(r.match.trim()) === 1
+            const targetPlaceholder = singleStar ? '从目录选，或填 traecode:cn:* / *' : '从目录选，或手填'
+            const needsOverrideHint = !r.override_catalog && isMatchInDefaultCatalog(r.match, ids)
+            return (
+              <Surface<'li'> key={r.key} variant="secondary" render={(props) => <li {...props} />} className="flex flex-col gap-1.5 rounded-xl p-2">
+                <div className="flex flex-wrap items-end gap-2 sm:flex-nowrap">
+                  <span className="w-6 shrink-0 pb-2 text-center text-sm text-muted tabular-nums">{i + 1}</span>
+                  <TextField value={r.match} onChange={(v) => setRow(i, { match: v })} autoComplete="off" className="min-w-40 flex-1">
+                    <Label>匹配</Label>
+                    <Input placeholder="deepseek-v4.1-flash 或 trae:*" />
+                  </TextField>
+                  <span className="hidden pb-2 text-muted sm:inline" aria-hidden="true">→</span>
+                  <div className="flex min-w-52 flex-1 items-end gap-1">
+                    <ModelComboBox
+                      label={cands.length > 1 ? '首选目标' : '目标模型'}
+                      ids={ids}
+                      inputValue={cands[0]?.value ?? ''}
+                      onInputChange={(v) => updateTarget(i, 0, v)}
+                      placeholder={targetPlaceholder}
+                      className="min-w-44 flex-1"
+                    />
+                    {cands.length > 1 ? (
+                      <div className="flex shrink-0 gap-0.5 pb-0.5">
+                        <Button isIconOnly size="sm" variant="ghost" aria-label="候选下移" onPress={() => moveTarget(i, 0, 1)}><ArrowDown /></Button>
+                        <Button isIconOnly size="sm" variant="ghost" aria-label="移除首选目标" onPress={() => removeTarget(i, 0)}><TrashBin /></Button>
+                      </div>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="shrink-0 mb-0.5"
+                        aria-label="添加备选目标"
+                        onPress={() => addFallbackTarget(i)}
+                      >
+                        <Plus />备选
+                      </Button>
+                    )}
+                  </div>
+                  <Switch
+                    isSelected={!!r.override_catalog}
+                    onChange={(v) => setRow(i, { override_catalog: v || undefined })}
+                    className="shrink-0 pb-1.5"
+                  >
+                    <Switch.Content className="text-xs">
+                      <Switch.Control><Switch.Thumb /></Switch.Control>
+                      覆盖目录模型
+                    </Switch.Content>
+                  </Switch>
+                  <div className="ml-auto flex shrink-0 gap-1 pb-0.5">
+                    <Button isIconOnly size="sm" variant="ghost" aria-label="上移" isDisabled={i === 0} onPress={() => move(i, -1)}><ArrowUp /></Button>
+                    <Button isIconOnly size="sm" variant="ghost" aria-label="下移" isDisabled={i === editRows.length - 1} onPress={() => move(i, 1)}><ArrowDown /></Button>
+                    <Button isIconOnly size="sm" variant="ghost" aria-label="删除" onPress={() => remove(i)}><TrashBin /></Button>
+                  </div>
                 </div>
-              </div>
-              <ShadowNote by={shadow[i]} />
-            </Surface>
-          ))}
+
+                {cands.length > 1 && (
+                  <div className="flex flex-col gap-1.5 pl-8 sm:pl-10">
+                    {cands.slice(1).map((slot, offset) => {
+                      const k = offset + 1
+                      return (
+                        <div key={slot.key} className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
+                          <span className="w-14 shrink-0 text-xs text-muted tabular-nums">备选 {k}</span>
+                          <ModelComboBox
+                            aria-label={`第 ${i + 1} 条备选 ${k}`}
+                            ids={ids}
+                            inputValue={slot.value}
+                            onInputChange={(v) => updateTarget(i, k, v)}
+                            placeholder={targetPlaceholder}
+                            className="min-w-44 flex-1"
+                          />
+                          <div className="flex shrink-0 gap-0.5">
+                            <Button isIconOnly size="sm" variant="ghost" aria-label={`备选 ${k} 上移`} onPress={() => moveTarget(i, k, -1)}><ArrowUp /></Button>
+                            <Button isIconOnly size="sm" variant="ghost" aria-label={`备选 ${k} 下移`} isDisabled={k === cands.length - 1} onPress={() => moveTarget(i, k, 1)}><ArrowDown /></Button>
+                            <Button isIconOnly size="sm" variant="ghost" aria-label={`移除备选 ${k}`} onPress={() => removeTarget(i, k)}><TrashBin /></Button>
+                          </div>
+                        </div>
+                      )
+                    })}
+                    {cands.length < MAX_ROUTE_TARGETS && (
+                      <div>
+                        <Button size="sm" variant="ghost" onPress={() => addFallbackTarget(i)}>
+                          <Plus />添加备选目标
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <ShadowNote by={shadow[i]} />
+                {needsOverrideHint && (
+                  <div className="flex flex-wrap items-center gap-2 pl-8 text-xs text-warning">
+                    <span>上游默认目录已有同名模型，未开启「覆盖目录模型」时本条规则不会生效。</span>
+                    <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" onPress={() => setRow(i, { override_catalog: true })}>
+                      立即开启
+                    </Button>
+                  </div>
+                )}
+              </Surface>
+            )
+          })}
         </ol>
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="secondary" onPress={() => setRows((rs) => [...rs, { match: '', target: '' }])}><Plus />添加规则</Button>
+        <Button size="sm" variant="secondary" onPress={addRule}><Plus />添加规则</Button>
         <Button size="sm" variant="ghost" onPress={addTiers}>添加 Claude Code 三档</Button>
         {dirty && error && <span className="text-sm text-danger">{error}</span>}
         <div className="ml-auto flex gap-2">
-          {dirty && <Button size="sm" variant="ghost" onPress={() => setRows(saved)}>放弃修改</Button>}
+          {dirty && <Button size="sm" variant="ghost" onPress={() => setDraft(null)}>放弃修改</Button>}
           <BusyButton size="sm" busy={saving} isDisabled={!dirty} onPress={save}>保存规则</BusyButton>
         </div>
       </div>
 
       <TextField value={probe} onChange={setProbe} autoComplete="off" className="w-full sm:w-96">
         <Label>试一下</Label>
-        <Input placeholder="输入客户端会发的模型名，如 claude-sonnet-4-5" />
+        <Input placeholder="输入客户端会发的模型名，如 deepseek-v4.1-flash 或 trae:xxx" />
       </TextField>
       <Verdict v={explainRoute(rows, probe, ids)} catalogReady={ids.length > 0} />
 
@@ -178,9 +323,16 @@ function Verdict({ v, catalogReady }: { v: RouteVerdict; catalogReady: boolean }
   if (v.kind === 'empty') return null
   const text = (() => {
     switch (v.kind) {
-      case 'prefixed': return '带产品／地区前缀，原样发给指定上游，不走路由。'
-      case 'catalog': return '上游目录里有这个模型，直通（如需锁定指定渠道，可添加规则并勾上「覆盖目录模型」）。'
-      case 'route': return `命中第 ${v.index + 1} 条${v.override ? '（覆盖目录模型）' : ''}，改用 ${v.target || '（目标还没填）'}。`
+      case 'prefixed': return '带产品／地区前缀且未命中显式前缀规则，原样发给指定上游。'
+      case 'catalog': return '上游目录里有这个模型，直通（如需锁定指定渠道或配多目标兜底池，可勾上「覆盖目录模型」）。'
+      case 'route': {
+        const tag = v.override ? '（覆盖目录模型）' : ''
+        if (v.targets.length <= 1) {
+          return `命中第 ${v.index + 1} 条${tag}，改用 ${v.target || '（目标还没填）'}。`
+        }
+        const chain = v.targets.map((t, idx) => `${idx + 1}. ${t}`).join(' → ')
+        return `命中第 ${v.index + 1} 条${tag}，按顺序尝试：${chain}。`
+      }
       case 'none': return catalogReady ? '目录里没有，也没有规则命中：会报「模型不存在」。' : '模型目录还没取到，判断不了是否在目录里；没有规则命中。'
     }
   })()

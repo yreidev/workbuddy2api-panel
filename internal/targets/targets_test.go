@@ -21,3 +21,20 @@ func TestParse(t *testing.T) {
 		}
 	}
 }
+
+func TestParseFold(t *testing.T) {
+	for _, tc := range []struct {
+		model, target, native string
+		explicit              bool
+	}{
+		{"GLOBAL:Doubao-Seed-Code", "workbuddy:global", "Doubao-Seed-Code", true},
+		{"TraeCode:CN:Doubao-Seed-Code", "traecode:cn", "Doubao-Seed-Code", true},
+		{"WorkBuddy:Global:gpt-5.5", "workbuddy:global", "gpt-5.5", true},
+		{"TRAE:Doubao-Seed-Code", "", "TRAE:Doubao-Seed-Code", false},
+	} {
+		target, native, explicit := ParseFold(tc.model)
+		if target != tc.target || native != tc.native || explicit != tc.explicit {
+			t.Fatalf("%s: got (%s, %s, %v), want (%s, %s, %v)", tc.model, target, native, explicit, tc.target, tc.native, tc.explicit)
+		}
+	}
+}

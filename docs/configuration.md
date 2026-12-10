@@ -158,17 +158,31 @@
 
 ### 模型路由
 
-`model_routes` 是一个有序数组，每条 `{"match": "...", "target": "...", "override_catalog": false}`：默认仅当客户端发来的裸模型名不在上游目录里时，从上往下找第一条 `match` 匹配的规则改用它的 `target`；为单条规则设置 `"override_catalog": true` 后，即使该裸模型名已存在于上游目录，也会强制改写为 `target`（用来把同名模型锁定到单一渠道）。只认 `*` 通配，不区分大小写；客户端显式带渠道前缀（`cn:` / `global:` / `traework:cn:` / `qoder:cn:` 等）的名字始终不改，`target` 可以带前缀。不含 `*` 通配的精确规则在目标模型对当前调用者可见时，还会额外透出到 `GET /v1/models`（附带 `"routed_to"`）。默认没有规则。完整行为见 [API 参考](api.md#模型路由)。
+`model_routes` 是一个有序数组，支持映射到**单个目标**（`"target"`）或**按顺序兜底的候选列表**（`"targets"`）：默认仅当客户端发来的模型名不在上游目录里时，从上往下找第一条 `match` 匹配的规则改用它的目标；为单条规则设置 `"override_catalog": true` 后，即使该模型名已存在于上游目录，也会按该规则锁定到指定渠道或有序候选池（例如同一国际版账号先走限量免费模型、限额后顺延收费 `-sg` 模型，或跨 WorkBuddy / Trae / Qoder 顺序兜底）。
+
+- 只认 `*` 通配，不区分大小写；当 `match` 中**恰好含 1 个 `*`** 时，目标中也允许写至多 1 个 `*`（不能通配渠道前缀），自动带入匹配到的原始大小写子串，用来剥离或重写外部前缀（如 `trae:*` → `["traecode:cn:*", "cn:*"]` 或 `["*"]`）。
+- 带 `cn:` / `global:` / `traework:cn:` / `qoder:cn:` 等已注册渠道前缀的请求，仅在规则自身的 `match` 也显式写了已注册前缀时才参与匹配；普通裸名规则绝不劫持客户端明确指定渠道的请求。面板单号与定时测活始终跳过路由。
+- 多目标候选池先跳过密钥无权、隐藏/禁用及协议能力不兼容（如带图请求跳过 Trae / Qoder、带工具请求跳过 `traework:cn`）的候选，优先挑选当前有空闲健康账号的候选；首包发出前遇到模型限额、无权限或上游临时故障时自动顺延下一候选（一次请求跨候选总出站尝试最多 6 次；首包已发出、请求超限 `11115` 或超时立即止损）。
+- 不含 `*` 通配的精确规则只要有至少一个候选目标对当前调用者可见，就会额外透出到 `GET /v1/models`（附带 `"routed_to"`，可见候选超过 1 个时另附 `"routed_targets"`）。默认没有规则。完整行为见 [API 参考](api.md#模型路由)。
 
 ```json
 "model_routes": [
-  {"match": "claude-*haiku*", "target": "deepseek-v4-flash"},
+  {"match": "claude-*haiku*", "target": "deepseek-v4.1-flash"},
   {"match": "claude-*", "target": "glm-5.2"},
-  {"match": "glm-5.2", "target": "traecode:cn:glm-5.2", "override_catalog": true}
+  {
+    "match": "deepseek-v4.1-flash",
+    "targets": [
+      "global:deepseek-v4.1-flash",
+      "traecode:cn:deepseek-v4.1-flash",
+      "global:deepseek-v4.1-flash-sg"
+    ],
+    "override_catalog": true
+  },
+  {"match": "trae:*", "targets": ["traecode:cn:*", "cn:*"]}
 ]
 ```
 
-`match`、`target` 不能为空，`target` 不能带 `*`，否则启动和面板保存都会报错。一般在面板「模型与档位 → 模型路由」里编辑，保存即生效。
+`match` 与目标不能为空，不能含空白字符，单条最多 16 个候选目标；`match` 不含单个 `*` 时目标不能带 `*`，否则启动和面板保存都会报错。一般在面板「模型与档位 → 模型路由」里编辑，保存即生效。
 
 ### 隐藏模型与渠道级禁用
 

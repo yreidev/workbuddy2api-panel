@@ -131,3 +131,15 @@ func TestNormalizeAndIsChannelBlocked(t *testing.T) {
 		t.Fatal("traework:cn:claude-* 不应误拦 traecode:cn")
 	}
 }
+
+func TestModelRouteEffectiveTargets(t *testing.T) {
+	if got := (ModelRoute{}).EffectiveTargets(); got != nil {
+		t.Fatalf("empty route EffectiveTargets=%v, want nil", got)
+	}
+	if got := (ModelRoute{Match: "a", Target: "b"}).EffectiveTargets(); !reflect.DeepEqual(got, []string{"b"}) {
+		t.Fatalf("single target EffectiveTargets=%v", got)
+	}
+	if got := (ModelRoute{Match: "a", Targets: []string{"b", "c"}}).EffectiveTargets(); !reflect.DeepEqual(got, []string{"b", "c"}) {
+		t.Fatalf("multi targets EffectiveTargets=%v", got)
+	}
+}

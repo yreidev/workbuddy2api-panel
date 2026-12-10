@@ -1020,19 +1020,40 @@ func TestServerReadTimeout(t *testing.T) {
 	}
 }
 
-// TestModelRoutes 模型路由：去两端空白、保留 override_catalog；match / target 空着、target 带 * 都在加载时报错。
+// TestModelRoutes 模型路由：单目标与多目标数组归一化、单 * 通配捕获校验、保留 override_catalog；空值与非法通配在加载时报错。
 func TestModelRoutes(t *testing.T) {
-	c, err := ParseConfig([]byte(`{"model_routes":[{"match":" claude-* ","target":" glm-5.2","override_catalog":true},{"match":"gpt-9","target":"glm-5.2"}]}`))
+	c, err := ParseConfig([]byte(`{"model_routes":[
+		{"match":" claude-* ","target":" glm-5.2","override_catalog":true},
+		{"match":"gpt-9","targets":[" cn:glm-5.2 "]},
+		{"match":"deepseek-v4.1-flash","targets":[" global:deepseek-v4.1-flash ","traecode:cn:deepseek-v4.1-flash","global:deepseek-v4.1-flash","global:deepseek-v4.1-flash-sg"],"override_catalog":true},
+		{"match":"trae:*","targets":["traecode:cn:*","cn:*","*"]}
+	]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.ModelRoutes) != 2 || c.ModelRoutes[0].Match != "claude-*" || c.ModelRoutes[0].Target != "glm-5.2" || !c.ModelRoutes[0].OverrideCatalog || c.ModelRoutes[1].OverrideCatalog {
-		t.Errorf("routes=%+v", c.ModelRoutes)
+	wantRoutes := []livecfg.ModelRoute{
+		{Match: "claude-*", Target: "glm-5.2", OverrideCatalog: true},
+		{Match: "gpt-9", Target: "cn:glm-5.2"},
+		{Match: "deepseek-v4.1-flash", Targets: []string{"global:deepseek-v4.1-flash", "traecode:cn:deepseek-v4.1-flash", "global:deepseek-v4.1-flash-sg"}, OverrideCatalog: true},
+		{Match: "trae:*", Targets: []string{"traecode:cn:*", "cn:*", "*"}},
+	}
+	if !reflect.DeepEqual(c.ModelRoutes, wantRoutes) {
+		t.Errorf("routes=%+v want %+v", c.ModelRoutes, wantRoutes)
 	}
 	for raw, want := range map[string]string{
 		`{"model_routes":[{"match":"a","target":"b"},{"match":" ","target":"b"}]}`: "model_routes[1]",
 		`{"model_routes":[{"match":"a"}]}`:                                         "都不能为空",
+		`{"model_routes":[{"match":"a","targets":[" ",""]}]}`:                      "都不能为空",
+		`{"model_routes":[{"match":"a","target":"b","targets":["c"]}]}`:            "不能同时指定不同目标",
 		`{"model_routes":[{"match":"a","target":"glm-*"}]}`:                        "不能带 *",
+		`{"model_routes":[{"match":"*a*","target":"glm-*"}]}`:                      "不能带 *",
+		`{"model_routes":[{"match":"trae:*","target":"traecode:cn:**"}]}`:          "最多只能带一个 *",
+		`{"model_routes":[{"match":"trae:*","target":"*:glm-5.2"}]}`:               "不能用于通配渠道前缀",
+		`{"model_routes":[{"match":"a","target":"global:"}]}`:                      "渠道前缀后缺少模型名",
+		`{"model_routes":[{"match":"a","target":"GLOBAL:"}]}`:                      "渠道前缀后缺少模型名",
+		`{"model_routes":[{"match":"TraeCode:CN:","target":"glm-5.2"}]}`:           "渠道前缀后缺少模型名",
+		`{"model_routes":[{"match":"a b","target":"glm-5.2"}]}`:                    "不能有空白字符",
+		`{"model_routes":[{"match":"a","targets":["glm 5.2"]}]}`:                   "不能有空白字符",
 	} {
 		if _, err := ParseConfig([]byte(raw)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err=%v want %q", raw, err, want)

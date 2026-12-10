@@ -55,6 +55,7 @@ type Result struct {
 	ChargeKnown                    bool
 	Unit                           string
 	Started                        bool
+	Dispatched                     bool // 上游已创建会话或入队受理（可能已产生扣费，禁止跨候选重放）。
 	LedgerPending                  bool // 上游完成，账本尚待补写。
 }
 
@@ -130,6 +131,20 @@ func (m *Manager) catalogAccount(id, target string, allow func(string, []string)
 	return Account{}, false
 }
 
+// Availability 表示指定平台目标与模型此刻在本地池中的只读就绪度（不发起网络请求、不阻塞）。
+type Availability int
+
+const (
+	AvailabilityNone Availability = iota // 无可用账号（未配置、全部停用/冷却/无权限/屏蔽/线路不可用/新鲜目录无此模型）
+	AvailabilityBusy                     // 存在健康可派发账号，但当前均在途占满
+	AvailabilityIdle                     // 存在至少一个空闲健康的可派发账号
+)
+
+// ValidateChat 校验对话请求体是否符合该平台当前开放的协议与内容能力（例如纯文本限制、TraeWork 禁用客户端工具）。
+func ValidateChat(target string, raw []byte) error {
+	return validateChat(target, raw)
+}
+
 func validateChat(target string, raw []byte) error {
 	var body struct {
 		Messages []struct {
@@ -180,6 +195,113 @@ func accountBlocksModel(a Account, publicID string, includeAuto bool) bool {
 		return slices.ContainsFunc(a.AutoBlockedModels, func(b AutoBlockedModel) bool { return strings.EqualFold(b.Model, publicID) })
 	}
 	return false
+}
+
+func (m *Manager) proxyUsable(proxyID string) bool {
+	if m.proxies == nil {
+		return proxyID == ""
+	}
+	if proxyID == "" {
+		return !m.proxies.Settings().RequireBound
+	}
+	_, _, usable, _ := m.proxies.CheckProxy(proxyID)
+	return usable
+}
+
+// CatalogHasKnownModel 只读检查该目标下已缓存且未过期的启用账号目录是否包含指定模型（不关心账号临时冷却或在途状态，不发起远程请求）。
+// known=false 表示当前尚无任何新鲜有效的目录缓存可供判断。
+func (m *Manager) CatalogHasKnownModel(target, model string) (has, known bool) {
+	if m == nil || !targets.Valid(target) || targets.WorkBuddy(target) || strings.TrimSpace(model) == "" {
+		return false, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	for _, a := range m.data.Accounts {
+		rt := m.running[a.ID]
+		if a.Disabled || rt.blocked || !slices.Contains(a.Targets, target) {
+			continue
+		}
+		catalog := rt.catalogs[target]
+		if !catalog.fresh(now) || catalog.unavailable != nil {
+			continue
+		}
+		known = true
+		if slices.ContainsFunc(catalog.models, func(md Model) bool { return md.ID == model }) {
+			return true, true
+		}
+	}
+	return false, known
+}
+
+// Availability 只读探测当前目标与原生模型在池中的就绪态，供多候选路由在选前快筛与分层。
+// 不发起远端目录刷新：目录尚未拉取或缓存已过期时按潜在可服务处理，由执行期按需拉取确认。
+func (m *Manager) Availability(target, model string, allow func(string, []string) bool) Availability {
+	if m == nil || !targets.Valid(target) || targets.WorkBuddy(target) || strings.TrimSpace(model) == "" {
+		return AvailabilityNone
+	}
+	type snap struct {
+		groups  []string
+		proxyID string
+	}
+	m.mu.Lock()
+	snapped := make(map[string]snap, len(m.data.Accounts))
+	for _, a := range m.data.Accounts {
+		rt := m.running[a.ID]
+		if !a.Disabled && !a.Paused && !rt.blocked && slices.Contains(a.Targets, target) {
+			snapped[a.ID] = snap{groups: slices.Clone(a.Groups), proxyID: a.ProxyID}
+		}
+	}
+	m.mu.Unlock()
+	if len(snapped) == 0 {
+		return AvailabilityNone
+	}
+	allowed := make(map[string]bool, len(snapped))
+	for id, s := range snapped {
+		if !m.proxyUsable(s.proxyID) {
+			continue
+		}
+		if allow != nil && !allow(target, s.groups) {
+			continue
+		}
+		if m.modelBlocked != nil && m.modelBlocked(target, model, s.groups) {
+			continue
+		}
+		allowed[id] = true
+	}
+	if len(allowed) == 0 {
+		return AvailabilityNone
+	}
+	publicID := targets.Public(target, model)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	hasBusy := false
+	for _, a := range m.data.Accounts {
+		if !allowed[a.ID] {
+			continue
+		}
+		rt := m.running[a.ID]
+		if a.Disabled || a.Paused || rt.blocked || !slices.Contains(a.Targets, target) {
+			continue
+		}
+		if accountBlocksModel(a, publicID, true) || now.Before(rt.coolUntil) {
+			continue
+		}
+		catalog := rt.catalogs[target]
+		if catalog.fresh(now) && catalog.unavailable == nil && !slices.ContainsFunc(catalog.models, func(md Model) bool { return md.ID == model }) {
+			continue
+		}
+		if rt.inFlight > 0 {
+			hasBusy = true
+			continue
+		}
+		return AvailabilityIdle
+	}
+	if hasBusy {
+		return AvailabilityBusy
+	}
+	return AvailabilityNone
 }
 
 func (m *Manager) Execute(ctx context.Context, req Request, emit func(map[string]any) error) (Result, error) {
@@ -519,6 +641,9 @@ func (m *Manager) Execute(ctx context.Context, req Request, emit func(map[string
 		var upstreamErr *Error
 		var dispatched *dispatchedError
 		isDispatched := errors.As(err, &dispatched)
+		if isDispatched {
+			result.Dispatched = true
+		}
 		modelForbidden := errors.As(err, &upstreamErr) && upstreamErr.ModelForbidden && !result.Started && !isDispatched
 		retry := errors.As(err, &upstreamErr) && upstreamErr.Retry
 		m.mu.Lock()

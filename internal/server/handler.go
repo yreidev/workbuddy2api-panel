@@ -413,36 +413,44 @@ func (h *Handler) applyRoutedModelEntries(ctx context.Context, live livecfg.Snap
 		if match == "" || strings.Contains(match, "*") {
 			continue
 		}
-		if _, _, explicit := targets.Parse(match); explicit {
-			continue
-		}
-		if _, bare := resolveModel(match); bare != match {
-			continue
-		}
 		lower := strings.ToLower(match)
 		if seenMatch[lower] {
 			continue
 		}
 		seenMatch[lower] = true
-		routed, ok := h.routeModel(ctx, match)
-		if !ok {
+		cands, ok := h.matchRouteModels(ctx, match, false)
+		if !ok || len(cands) == 0 {
 			continue
 		}
-		targetEntry := h.lookupRoutedTargetEntry(ctx, live, routed, byID)
+		var visibleEntries []map[string]any
+		var visibleIDs []string
+		for _, cand := range cands {
+			if e := h.lookupRoutedTargetEntry(ctx, live, cand, byID); e != nil {
+				id, _ := e["id"].(string)
+				if id != "" && !slices.Contains(visibleIDs, id) {
+					visibleIDs = append(visibleIDs, id)
+					visibleEntries = append(visibleEntries, e)
+				}
+			}
+		}
 		existingIdx := slices.IndexFunc(allowed, func(e map[string]any) bool {
 			id, _ := e["id"].(string)
 			return strings.EqualFold(id, match)
 		})
-		if targetEntry == nil {
-			// 若跨域裸名已被 override_catalog 规则改道至当前不可见/不存在的目标，移除失效的旧裸名条目。
+		if len(visibleEntries) == 0 {
+			// 若已有目录条目已被 override_catalog 规则改道至当前全部不可见/不存在的目标，移除失效的旧条目。
 			if existingIdx >= 0 {
 				allowed = slices.Delete(allowed, existingIdx, existingIdx+1)
 			}
 			continue
 		}
+		targetEntry := visibleEntries[0]
 		cloned := maps.Clone(targetEntry)
 		cloned["id"] = match
 		cloned["routed_to"] = targetEntry["id"]
+		if len(visibleIDs) > 1 {
+			cloned["routed_targets"] = visibleIDs
+		}
 		delete(cloned, "is_default")
 		delete(cloned, "realms")
 		if existingIdx >= 0 {
@@ -834,9 +842,6 @@ func cachedModelsSnapshot() []upstream.ModelInfo {
 var acquireInFlight = (*pool.Pool).Acquire
 
 func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
-	// 客户端 IP 提取（按请求传递到 ChatStream，不透传时 upstream 侧忽略）；
-	// 消除早年共享字段方案的并发交叉污染（issue：ClientIP 竞态）。
-	clientIP := upstream.ExtractClientIP(r)
 	// 请求体无大小上限（max_body_mb 已移除，对齐上游）：完整读入，超限类问题交由
 	// 上游自然返回错误（其响应经既有错误分类链路透出，信息量更大）。#41 的截断
 	// 防御语义保留在读错误路径——移除预拦截后，截断只可能来自客户端自己断流，
@@ -857,11 +862,34 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		Model  string `json:"model"`
 	}
 	_ = json.Unmarshal(body, &peek)
-	// 模型路由：目录里没有的名字按规则改写成上游模型，之后整条链路都按改写后的名字走。
-	if routed, ok := h.routeModel(r.Context(), peek.Model); ok {
-		body = rewriteModel(body, routed)
-		peek.Model = routed
+
+	if preRouted := routedCandidatesFrom(r.Context()); len(preRouted) > 1 {
+		h.dispatchCandidates(w, r, body, peek.Stream, preRouted)
+		return
+	} else if len(preRouted) == 1 {
+		body = rewriteModel(body, preRouted[0])
+		peek.Model = preRouted[0]
+	} else if cands, ok := h.routeModels(r.Context(), peek.Model); ok {
+		if len(cands) > 1 {
+			h.dispatchCandidates(w, r, body, peek.Stream, cands)
+			return
+		}
+		body = rewriteModel(body, cands[0])
+		peek.Model = cands[0]
 	}
+
+	h.serveSingleModelChat(w, r, body, peek.Model, peek.Stream)
+}
+
+func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, body []byte, reqModel string, reqStream bool) {
+	// 客户端 IP 提取（按请求传递到 ChatStream，不透传时 upstream 侧忽略）；
+	// 消除早年共享字段方案的并发交叉污染（issue：ClientIP 竞态）。
+	clientIP := upstream.ExtractClientIP(r)
+	var peek struct {
+		Stream bool
+		Model  string
+	}
+	peek.Model, peek.Stream = reqModel, reqStream
 
 	resolved, target, native := h.targetModel(r.Context(), peek.Model)
 	if target != "" {
@@ -915,15 +943,26 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		modelRate = h.cfg.Upstream.ModelRate(realm, bareModel)
 	}
 
-	// 请求级统计：出口即打一行表格日志（任何路径都会走到）。
-	st := newChatStat(time.Now(), body, peek.Stream)
+	// 请求级统计：出口即打一行表格日志（多候选顺延中间跳由外层统一合并输出）。
+	exec := candidateExecFrom(r.Context())
+	statStart := time.Now()
+	if exec != nil && !exec.reqStart.IsZero() {
+		statStart = exec.reqStart
+	}
+	st := newChatStat(statStart, body, peek.Stream)
 	if tr := requestTraceFrom(r); tr != nil {
-		tr.stat = st
+		if exec == nil || !exec.holdStat {
+			tr.stat = st
+		}
 		// 来源在 ServeHTTP 入口采集（此时才知道开关与请求头），此处转交给统计对象，
 		// 让 stdout 流水行与归档事件共用同一份来源值，两处不会漂移。
 		st.clientIP, st.userAgent = tr.clientIP, tr.userAgent
 	}
-	defer st.done()
+	if exec != nil && exec.holdStat {
+		defer func() { exec.lastStat = st }()
+	} else {
+		defer st.done()
+	}
 
 	// models.hidden：点名调用被藏起来的模型直接拒，不选号、不发上游（只藏列表不够，知道名字照样能调）。
 	// 按改写后实际发上游的模型判；跨域合池时上面选域已经避开被藏的域（realm 为 "" 时不会命中）。
@@ -1198,7 +1237,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	// slot 这个请求排队等在途名额的状态（见 waitSlot）。
 	var slot slotWait
-	for i := 0; i < h.cfg.MaxRotate; i++ {
+	maxRotate := h.cfg.MaxRotate
+	if exec != nil && exec.maxRotate > 0 && exec.maxRotate < maxRotate {
+		maxRotate = exec.maxRotate
+	}
+	for i := 0; i < maxRotate; i++ {
 		// 在选号之前取：选号和开始等之间放出的名额也能叫醒这个请求。
 		slotFreed := h.cfg.Pool.SlotFreed()
 		if cnFirst {
@@ -1232,7 +1275,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// （healthyForModel），realm 谓词过滤跨域账号。
 			acct = h.cfg.Pool.PickExcludingForRealm(tried, bareModel, realm)
 		}
-		if acct == nil && h.waitSlot(r.Context(), slotFreed, &slot, tried, bareModel, realm) {
+		if acct == nil && (exec == nil || !exec.skipSlotWait) && h.waitSlot(r.Context(), slotFreed, &slot, tried, bareModel, realm) {
 			// 能接这个请求的号在途都满了，等到有号放出名额（或到了重看的时刻）：再选一次，不算换号。
 			i--
 			continue
@@ -1590,6 +1633,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 上游「200 已开流 + 一帧 error」是真实形态（6004 限流、内容拦截、审核），
 		// 此前在读第一帧之前就 NoteSuccess + 清 11102 负缓存 + 绑粘性 → 被限流的号
 		// 记成健康、粘性把会话钉死在它身上，后续每一轮都打同一个限流号。
+		// 上游已返回 HTTP 200 并开启响应流：无论流式或非流式聚合中途出错，均已产生上游受理/扣费，禁止再跨候选重放。
+		if exec != nil {
+			exec.noFallback = true
+		}
 		if peek.Stream {
 			// 流式：透传结束后立即关闭上游 body，避免 defer 在轮转场景下堆积 fd。
 			st.status = http.StatusOK
@@ -1984,6 +2031,9 @@ func (h *Handler) busyError(sw *slotWait) (msg, hint string) {
 // 否则是空 map 和 nil。
 func (h *Handler) keyScope(ctx context.Context) (map[string]bool, []string) {
 	if k := principalFrom(ctx).key; k != nil && len(k.Groups) > 0 {
+		if h.cfg.Pool == nil {
+			return map[string]bool{}, k.Groups
+		}
 		return h.cfg.Pool.UIDsOutsideGroups(k.Groups), k.Groups
 	}
 	return map[string]bool{}, nil

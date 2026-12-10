@@ -35,6 +35,22 @@ func Parse(model string) (target, native string, explicit bool) {
 	return "", model, false
 }
 
+// ParseFold 不区分大小写识别已注册渠道前缀，保留原生模型 ID 的原始大小写（供大小写不敏感的模型路由匹配与配置校验使用）。
+func ParseFold(model string) (target, native string, explicit bool) {
+	lower := strings.ToLower(model)
+	for _, t := range All {
+		if strings.HasPrefix(lower, t+":") {
+			return t, model[len(t)+1:], true
+		}
+	}
+	for _, region := range []string{"cn", "global"} {
+		if strings.HasPrefix(lower, region+":") {
+			return "workbuddy:" + region, model[len(region)+1:], true
+		}
+	}
+	return "", model, false
+}
+
 func Public(target, native string) string {
 	if WorkBuddy(target) {
 		return strings.TrimPrefix(target, "workbuddy:") + ":" + native

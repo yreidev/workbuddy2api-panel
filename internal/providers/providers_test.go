@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -958,5 +959,65 @@ func TestReimportDeletedProxyOfflineAndSwitchToNewProxy(t *testing.T) {
 	gotID, err = m.Import(t.Context(), AccountInput{Target: "qoder:cn", ProxyID: newProxy, Credential: Credential{UID: "u1", UserType: "teams", RefreshToken: "rt-new"}})
 	if err != nil || gotID != id || m.List()[0].ProxyID != newProxy || m.data.Accounts[0].Credential.AccessToken != "at-new-proxy" {
 		t.Fatalf("原代理删除后显式切新代理失败: id=%s proxy=%s err=%v", gotID, m.List()[0].ProxyID, err)
+	}
+}
+
+func TestAvailabilityAndValidateChat(t *testing.T) {
+	if err := ValidateChat("traework:cn", []byte(`{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function"}]}`)); err == nil {
+		t.Fatal("traework:cn 应拒绝客户端工具调用")
+	}
+	if err := ValidateChat("traecode:cn", []byte(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}`)); err == nil {
+		t.Fatal("新平台应拒绝图片内容")
+	}
+	if err := ValidateChat("traecode:cn", []byte(plainChat)); err != nil {
+		t.Fatalf("合法纯文本对话不应报错: %v", err)
+	}
+
+	m, _ := testManager(t, "")
+	if got := m.Availability("qoder:cn", "model", nil); got != AvailabilityNone {
+		t.Fatalf("空池应为 AvailabilityNone, got %v", got)
+	}
+	id := importFake(t, m, "qoder:cn", "u1", "vip")
+	if got := m.Availability("qoder:cn", "model", nil); got != AvailabilityIdle {
+		t.Fatalf("目录未预热的新健康账号应视为 AvailabilityIdle, got %v", got)
+	}
+	if got := m.Availability("qoder:cn", "model", func(_ string, groups []string) bool {
+		return slices.Contains(groups, "other")
+	}); got != AvailabilityNone {
+		t.Fatalf("分组不允许时应为 AvailabilityNone, got %v", got)
+	}
+
+	// 预热目录后，目录里不存在的模型应立判 AvailabilityNone，存在的模型为 AvailabilityIdle。
+	if _, err := m.Models(t.Context(), id, "qoder:cn", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Availability("qoder:cn", "nonexistent", nil); got != AvailabilityNone {
+		t.Fatalf("新鲜目录不含该模型时应为 AvailabilityNone, got %v", got)
+	}
+	if got := m.Availability("qoder:cn", "model", nil); got != AvailabilityIdle {
+		t.Fatalf("新鲜目录含该模型时应为 AvailabilityIdle, got %v", got)
+	}
+
+	// 在途占满时应报 AvailabilityBusy；冷却或自动屏蔽时应报 AvailabilityNone。
+	m.mu.Lock()
+	rt := m.running[id]
+	rt.inFlight = 1
+	m.mu.Unlock()
+	if got := m.Availability("qoder:cn", "model", nil); got != AvailabilityBusy {
+		t.Fatalf("在途占满应为 AvailabilityBusy, got %v", got)
+	}
+	m.mu.Lock()
+	rt.inFlight = 0
+	rt.coolUntil = time.Now().Add(time.Minute)
+	m.mu.Unlock()
+	if got := m.Availability("qoder:cn", "model", nil); got != AvailabilityNone {
+		t.Fatalf("冷却中应为 AvailabilityNone, got %v", got)
+	}
+	m.mu.Lock()
+	rt.coolUntil = time.Time{}
+	m.recordAutoBlockedModelLocked(id, "qoder:cn:model", "无权")
+	m.mu.Unlock()
+	if got := m.Availability("qoder:cn", "model", nil); got != AvailabilityNone {
+		t.Fatalf("自动屏蔽该模型后应为 AvailabilityNone, got %v", got)
 	}
 }

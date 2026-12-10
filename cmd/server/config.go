@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/yreidev/workbuddy2api-panel/internal/glob"
 	"github.com/yreidev/workbuddy2api-panel/internal/livecfg"
 	"github.com/yreidev/workbuddy2api-panel/internal/prompt"
 	"github.com/yreidev/workbuddy2api-panel/internal/targets"
@@ -35,9 +36,8 @@ type Config struct {
 	// 用在没有 /etc/resolv.conf 的环境（Android、精简容器）。WB2A_DNS（逗号分隔）覆盖。需重启。
 	DNSServers []string `json:"dns_servers,omitempty"`
 
-	// ModelRoutes 模型路由：客户端发来的模型名不在上游目录里时，从上往下找第一条 match
-	// 匹配的规则（只认 * 通配，不区分大小写），改用它的 target。三个对话入口都生效，
-	// 带 cn: / global: 前缀的名字不改；target 可以带前缀。缺省为空（不路由）。热生效。
+	// ModelRoutes 模型路由：按顺序匹配规则（只认 * 通配，不区分大小写），映射到单个 target 或按顺序兜底的 targets 候选池。
+	// 默认仅改写上游目录里没有的名字，开启 override_catalog 后目录已有同名模型也按本条调度；显式渠道前缀请求仅在规则 match 也显式写了前缀时才匹配。缺省为空（不路由），热生效。
 	ModelRoutes []livecfg.ModelRoute `json:"model_routes"`
 
 	Models struct {
@@ -877,7 +877,6 @@ func (m *crossRealmMode) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// normalizeModelRoutes 去掉两端空白并校验：match、target 都不能为空，target 不能带通配。
 // parseDurationOr 解析时长；空值或非正值用 def（def 须是合法时长）。
 func parseDurationOr(s, def string) (time.Duration, error) {
 	if s != "" {
@@ -916,15 +915,73 @@ func (c *Config) normalizeDNSServers() error {
 	return nil
 }
 
+const modelRouteTargetsMax = 16
+
+// normalizeModelRoutes 去掉两端空白并校验：match 与目标不能为空，单 * 通配合法，规整渠道前缀大小写。
 func (c *Config) normalizeModelRoutes() error {
 	for i := range c.ModelRoutes {
 		rt := &c.ModelRoutes[i]
 		rt.Match, rt.Target = strings.TrimSpace(rt.Match), strings.TrimSpace(rt.Target)
-		if rt.Match == "" || rt.Target == "" {
-			return fmt.Errorf("model_routes[%d]: match 和 target 都不能为空", i)
+		if rt.Target != "" {
+			if pt, native, explicit := targets.ParseFold(rt.Target); explicit && strings.TrimSpace(native) != "" {
+				rt.Target = targets.Public(pt, native)
+			}
 		}
-		if strings.Contains(rt.Target, "*") {
-			return fmt.Errorf("model_routes[%d]: target %q 不能带 *", i, rt.Target)
+		var list []string
+		for _, raw := range rt.Targets {
+			t := strings.TrimSpace(raw)
+			if t == "" {
+				continue
+			}
+			if pt, native, explicit := targets.ParseFold(t); explicit && strings.TrimSpace(native) != "" {
+				t = targets.Public(pt, native)
+			}
+			if !slices.Contains(list, t) {
+				list = append(list, t)
+			}
+		}
+		if len(list) > 0 && rt.Target != "" && rt.Target != list[0] {
+			return fmt.Errorf("model_routes[%d]: target 与 targets 不能同时指定不同目标", i)
+		}
+		if len(list) == 0 && rt.Target != "" {
+			list = []string{rt.Target}
+		}
+		if rt.Match == "" || len(list) == 0 {
+			return fmt.Errorf("model_routes[%d]: match 和目标模型都不能为空", i)
+		}
+		if strings.IndexFunc(rt.Match, unicode.IsSpace) >= 0 {
+			return fmt.Errorf("model_routes[%d]: match %q 不能有空白字符", i, rt.Match)
+		}
+		if _, native, explicit := targets.ParseFold(rt.Match); explicit && strings.TrimSpace(native) == "" {
+			return fmt.Errorf("model_routes[%d]: match %q 渠道前缀后缺少模型名", i, rt.Match)
+		}
+		if len(list) > modelRouteTargetsMax {
+			return fmt.Errorf("model_routes[%d]: 候选目标最多 %d 个", i, modelRouteTargetsMax)
+		}
+		matchStars := glob.CountStars(rt.Match)
+		for _, t := range list {
+			if strings.IndexFunc(t, unicode.IsSpace) >= 0 {
+				return fmt.Errorf("model_routes[%d]: target %q 不能有空白字符", i, t)
+			}
+			if _, native, explicit := targets.ParseFold(t); explicit && strings.TrimSpace(native) == "" {
+				return fmt.Errorf("model_routes[%d]: target %q 渠道前缀后缺少模型名", i, t)
+			}
+			if starIdx := strings.IndexByte(t, '*'); starIdx >= 0 {
+				if matchStars != 1 {
+					return fmt.Errorf("model_routes[%d]: match 未包含单个 * 时 target %q 不能带 *", i, t)
+				}
+				if glob.CountStars(t) > 1 {
+					return fmt.Errorf("model_routes[%d]: target %q 最多只能带一个 *", i, t)
+				}
+				if strings.Contains(t[starIdx:], ":") {
+					return fmt.Errorf("model_routes[%d]: target %q 中的 * 不能用于通配渠道前缀", i, t)
+				}
+			}
+		}
+		if len(list) == 1 {
+			rt.Target, rt.Targets = list[0], nil
+		} else {
+			rt.Target, rt.Targets = "", list
 		}
 	}
 	return nil

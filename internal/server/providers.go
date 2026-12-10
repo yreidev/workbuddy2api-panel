@@ -24,7 +24,7 @@ import (
 )
 
 func (h *Handler) targetModel(ctx context.Context, model string) (string, string, string) {
-	if target, native, explicit := targets.Parse(model); explicit {
+	if target, native, explicit := targets.ParseFold(model); explicit {
 		return targets.Public(target, native), target, native
 	}
 	p := principalFrom(ctx)
@@ -66,13 +66,24 @@ func (h *Handler) targetModelAllowed(ctx context.Context, target, model string, 
 }
 
 func (h *Handler) providerChat(w http.ResponseWriter, r *http.Request, body []byte, target, model string, stream bool) {
-	st := newChatStat(time.Now(), rewriteModel(body, targets.Public(target, model)), stream)
+	exec := candidateExecFrom(r.Context())
+	statStart := time.Now()
+	if exec != nil && !exec.reqStart.IsZero() {
+		statStart = exec.reqStart
+	}
+	st := newChatStat(statStart, rewriteModel(body, targets.Public(target, model)), stream)
 	st.target = target
 	if tr := requestTraceFrom(r); tr != nil {
-		tr.stat = st
+		if exec == nil || !exec.holdStat {
+			tr.stat = st
+		}
 		st.clientIP, st.userAgent = tr.clientIP, tr.userAgent
 	}
-	defer st.done()
+	if exec != nil && exec.holdStat {
+		defer func() { exec.lastStat = st }()
+	} else {
+		defer st.done()
+	}
 	live := h.loadLive()
 	if _, hidden := live.HiddenModels[targets.Public(target, model)]; hidden {
 		writeOpenAIError(w, 400, "model_unavailable", "模型已被网关隐藏")
@@ -146,15 +157,22 @@ func (h *Handler) providerChat(w http.ResponseWriter, r *http.Request, body []by
 	// 结束原因和用量可能早于完成标记到达；等完整性检查及落盘成功后再让翻译器收尾。
 	terminal := map[string]any{"object": "chat.completion.chunk", "model": targets.Public(target, model), "choices": []any{}}
 	var slotWait *time.Duration
-	if h.cfg.Pool != nil {
+	if exec != nil && exec.skipSlotWait {
+		var zero time.Duration
+		slotWait = &zero
+	} else if h.cfg.Pool != nil {
 		wait := h.cfg.Pool.InFlightWait()
 		slotWait = &wait
+	}
+	maxRotate := h.cfg.MaxRotate
+	if exec != nil && exec.maxRotate > 0 && exec.maxRotate < maxRotate {
+		maxRotate = exec.maxRotate
 	}
 	requestID := id
 	if tr := requestTraceFrom(r); tr != nil {
 		requestID = tr.id
 	}
-	result, err := h.cfg.Providers.Execute(ctx, providers.Request{RequestID: requestID, SlotWait: slotWait, Target: target, Model: model, KeyID: usageKey, Session: session.ExtractKey(body), TestAccountID: livenessFrom(r.Context()), Body: body, MaxRotate: h.cfg.MaxRotate, Allow: func(t string, groups []string) bool {
+	result, err := h.cfg.Providers.Execute(ctx, providers.Request{RequestID: requestID, SlotWait: slotWait, Target: target, Model: model, KeyID: usageKey, Session: session.ExtractKey(body), TestAccountID: livenessFrom(r.Context()), Body: body, MaxRotate: maxRotate, Allow: func(t string, groups []string) bool {
 		return h.targetModelAllowed(ctx, t, model, groups, true)
 	}}, func(frame map[string]any) error {
 		if usage, ok := frame["usage"].(map[string]any); ok {
@@ -203,6 +221,9 @@ func (h *Handler) providerChat(w http.ResponseWriter, r *http.Request, body []by
 		}
 		return writeFrame(frame)
 	})
+	if exec != nil && (started || result.Started || result.Dispatched || result.LedgerPending) {
+		exec.noFallback = true
+	}
 	st.uid = result.AccountID
 	st.nick = result.AccountName
 	st.proxy = result.ProxyName

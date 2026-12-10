@@ -27,3 +27,39 @@ func Match(pattern, s string) bool {
 	}
 	return strings.HasSuffix(s, parts[len(parts)-1])
 }
+
+// CountStars 返回模式串中 * 的个数。
+func CountStars(pattern string) int {
+	return strings.Count(pattern, "*")
+}
+
+// MatchCapture 在 Match 基础上支持单 * 捕获：
+//   - pattern 不含 *：大小写不敏感整串相等时返回 ("", false, true)；
+//   - pattern 恰含 1 个 *：前后缀大小写不敏感匹配时返回 s 中被 * 覆盖的原始大小写子串 (captured, true, true)；
+//   - pattern 含多个 *：复用 Match，匹配时返回 ("", false, true)。
+func MatchCapture(pattern, s string) (captured string, hasCapture bool, ok bool) {
+	if CountStars(pattern) != 1 {
+		return "", false, Match(pattern, s)
+	}
+	pre, suf, _ := strings.Cut(pattern, "*")
+	pRunes, sRunes, inRunes := []rune(pre), []rune(suf), []rune(s)
+	if len(inRunes) < len(pRunes)+len(sRunes) {
+		return "", false, false
+	}
+	if !strings.EqualFold(string(inRunes[:len(pRunes)]), pre) {
+		return "", false, false
+	}
+	end := len(inRunes) - len(sRunes)
+	if !strings.EqualFold(string(inRunes[end:]), suf) {
+		return "", false, false
+	}
+	return string(inRunes[len(pRunes):end]), true, true
+}
+
+// ExpandStar 将目标模板中的单个 * 替换为 captured；hasCapture 为假或模板不含 * 时原样返回 tmpl。
+func ExpandStar(tmpl, captured string, hasCapture bool) string {
+	if !hasCapture || !strings.Contains(tmpl, "*") {
+		return tmpl
+	}
+	return strings.Replace(tmpl, "*", captured, 1)
+}

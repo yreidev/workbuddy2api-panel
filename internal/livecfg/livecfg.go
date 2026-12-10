@@ -31,7 +31,7 @@ type Snapshot struct {
 	CrossRealm           string        // 跨域负载均衡（pool.cross_realm）：CrossRealmMerge、CrossRealmCNFirst，空或 CrossRealmOff 为关
 	UpdateCheck          bool          // 面板定时检查新版本（读 GitHub 上的更新日志）
 	UpdateChannel        string        // 更新通道（panel.update_channel）：UpdateChannelPrerelease 含预发布，空或 UpdateChannelStable 仅正式版
-	ModelRoutes          []ModelRoute  // 模型路由规则：按顺序匹配，只改写模型目录里没有的名字
+	ModelRoutes          []ModelRoute  // 模型路由规则：按顺序匹配，支持单目标与多目标有序候选池（override_catalog 可覆盖目录已有同名模型）
 	// HiddenModels 不对外的模型，键是带域前缀的全名（cn:x / global:x），见 NormalizeHiddenModels；
 	// nil = 不隐藏。只读共享，不得修改。
 	HiddenModels map[string]struct{}
@@ -117,11 +117,24 @@ func (s Snapshot) IsChannelBlocked(target, native string) bool {
 	return false
 }
 
-// ModelRoute 一条模型路由：客户端发来的模型名匹配 Match（只认 * 通配，不区分大小写）时改用 Target。
+// ModelRoute 一条模型路由：客户端发来的模型名匹配 Match（只认 * 通配，不区分大小写）时，
+// 按顺序尝试 Target / Targets 中的候选模型。单目标写 Target，多目标写 Targets。
 type ModelRoute struct {
-	Match           string `json:"match"`
-	Target          string `json:"target"`
-	OverrideCatalog bool   `json:"override_catalog,omitempty"`
+	Match           string   `json:"match"`
+	Target          string   `json:"target,omitempty"`
+	Targets         []string `json:"targets,omitempty"`
+	OverrideCatalog bool     `json:"override_catalog,omitempty"`
+}
+
+// EffectiveTargets 返回按配置顺序排列的非空候选目标列表。
+func (r ModelRoute) EffectiveTargets() []string {
+	if len(r.Targets) > 0 {
+		return r.Targets
+	}
+	if r.Target != "" {
+		return []string{r.Target}
+	}
+	return nil
 }
 
 // Holder 原子持有当前快照。

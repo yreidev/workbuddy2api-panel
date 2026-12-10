@@ -29,3 +29,17 @@ export function publicModelId(target: string, native: string): string {
   }
   return target + ':' + native
 }
+
+/** 与后端 targets.ParseFold 一致：不区分大小写识别已注册渠道前缀，保留原生模型名的原始大小写 */
+export function parseModelTargetFold(id: string) {
+  const lower = id.toLowerCase()
+  const target = TARGETS.find((t) => lower.startsWith(t.id + ':'))?.id
+    ?? (lower.startsWith('cn:') ? 'workbuddy:cn' : lower.startsWith('global:') ? 'workbuddy:global' : '')
+  const prefixLen = target.startsWith('workbuddy:') && !lower.startsWith('workbuddy:') ? target.length - 10 : target.length
+  return {
+    target,
+    product: target.split(':')[0],
+    region: target.split(':')[1] ?? '',
+    native: target ? id.slice(prefixLen + 1) : id,
+  }
+}

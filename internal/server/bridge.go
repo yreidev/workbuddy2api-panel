@@ -72,13 +72,13 @@ func (h *Handler) anthropicMessages(w http.ResponseWriter, r *http.Request) {
 			Model string `json:"model"`
 		}
 		_ = json.Unmarshal(body, &peek)
-		model, _ := h.routeModel(r.Context(), peek.Model)
-		_, target, _ := h.targetModel(r.Context(), model)
-		if target != "" && (!targets.WorkBuddy(target) || !h.targetAllowed(r.Context(), target, nil, false)) {
+		picked, found := h.pickSearchCandidate(r.Context(), peek.Model)
+		if !found {
 			writeBridgeError(w, sdktranslator.FormatClaude, 400, "search_not_supported", "该上游不提供网关联网搜索；请使用客户端搜索工具")
 			return
 		}
-		h.anthropicSearch(w, r, req, tool, query)
+		// 保持 req.Model 为客户端原始模型名供返回报文回显；通过上下文将选定的 WorkBuddy 搜索候选传给 runSearch，避免二次路由。
+		h.anthropicSearch(w, r.WithContext(withRoutedCandidates(r.Context(), []string{picked})), req, tool, query)
 		return
 	}
 	h.bridgeBody(w, r, sdktranslator.FormatClaude, body)
@@ -108,19 +108,112 @@ func (h *Handler) bridgeBody(w http.ResponseWriter, r *http.Request, format sdkt
 		writeBridgeError(w, format, http.StatusBadRequest, "invalid_request", "model is required")
 		return
 	}
-	// 先路由再判断：Claude Code / Codex 不配模型时发的官方默认名靠路由规则落到上游模型
-	model, routed := h.routeModel(r.Context(), peek.Model)
-	model, target, _ := h.targetModel(r.Context(), model)
-	if target != "" && !targets.WorkBuddy(target) && format == sdktranslator.FormatClaude {
-		// 翻译器会丢弃 tool_result 内的文档；首期只允许文本结果，在翻译前拒绝其他内容。
+	// 先路由再判断：Claude Code / Codex 不配模型时发的官方默认名靠路由规则落到上游模型（支持多目标有序候选链）。
+	cands, routed := h.routeModels(r.Context(), peek.Model)
+	if !routed || len(cands) == 0 {
+		cands = []string{peek.Model}
+		routed = false
+	}
+	hasProviderCand := false
+	for _, cand := range cands {
+		if _, target, _ := h.targetModel(r.Context(), cand); target != "" && !targets.WorkBuddy(target) {
+			hasProviderCand = true
+			break
+		}
+	}
+	if hasProviderCand {
+		badJSON, nonTextMsg := checkBridgeTextOnlyToolOutput(format, body)
+		if badJSON != "" {
+			writeBridgeError(w, format, http.StatusBadRequest, "invalid_request", badJSON)
+			return
+		}
+		if nonTextMsg != "" {
+			// 多候选时跳过不支持非文本工具结果的新平台候选；仅保留当前调用密钥允许访问的 WorkBuddy 候选，若为空则回 400 unsupported_content。
+			filtered := make([]string, 0, len(cands))
+			for _, cand := range cands {
+				_, target, _ := h.targetModel(r.Context(), cand)
+				switch {
+				case target == "":
+					if h.targetAllowed(r.Context(), "workbuddy:cn", nil, false) || (h.cfg.GlobalEnabled && h.targetAllowed(r.Context(), "workbuddy:global", nil, false)) {
+						filtered = append(filtered, cand)
+					}
+				case targets.WorkBuddy(target):
+					if (target != "workbuddy:global" || h.cfg.GlobalEnabled) && h.targetAllowed(r.Context(), target, nil, false) {
+						filtered = append(filtered, cand)
+					}
+				}
+			}
+			if len(filtered) == 0 {
+				writeBridgeError(w, format, http.StatusBadRequest, "unsupported_content", nonTextMsg)
+				return
+			}
+			cands = filtered
+		}
+	}
+	// 只有全部候选均为 WorkBuddy 且全部不在已知缓存目录时才提前回 404，避免首个未知候选挡住后面的有效备选。
+	allUnknown := true
+	firstUnknownMsg := ""
+	for _, cand := range cands {
+		resolved, target, _ := h.targetModel(r.Context(), cand)
+		if target != "" && !targets.WorkBuddy(target) {
+			allUnknown = false
+			break
+		}
+		msg := h.unknownModel(resolved, format)
+		if msg == "" {
+			allUnknown = false
+			break
+		}
+		if firstUnknownMsg == "" {
+			firstUnknownMsg = msg
+		}
+	}
+	if allUnknown && firstUnknownMsg != "" {
+		msg := firstUnknownMsg
+		if routed {
+			// 规则命中了但目标均写错：指给用户改哪条规则，而不是让他再加规则。
+			resolvedFirst, _, _ := h.targetModel(r.Context(), cands[0])
+			shown := resolvedFirst
+			if len(cands) > 1 {
+				shown = strings.Join(cands, " -> ")
+			}
+			msg = "model route " + peek.Model + " -> " + shown + ": the target is not in the gateway model list (GET /v1/models); fix the route in the panel (模型与档位 → 模型路由)"
+		}
+		writeBridgeError(w, format, http.StatusNotFound, "model_not_found", msg)
+		return
+	}
+	model, _, _ := h.targetModel(r.Context(), cands[0])
+	env := translators.TranslateRequestEnvelope(r.Context(), format, sdktranslator.FormatOpenAI, sdktranslator.RequestEnvelope{
+		Format: format, Model: model, Stream: peek.Stream, Body: body,
+	})
+	if env.Err != nil {
+		writeBridgeError(w, format, http.StatusBadRequest, "invalid_request", env.Err.Error())
+		return
+	}
+	nextCtx := context.WithValue(r.Context(), routedKey{}, true)
+	if len(cands) > 1 {
+		nextCtx = withRoutedCandidates(r.Context(), cands)
+	}
+	r2 := r.Clone(nextCtx)
+	r2.Body = io.NopCloser(bytes.NewReader(env.Body))
+	r2.ContentLength = int64(len(env.Body))
+	bw := &bridgeWriter{ctx: r.Context(), w: w, format: format, model: model, orig: body, chat: env.Body}
+	h.chatCompletions(bw, r2)
+	bw.finish()
+}
+
+// checkBridgeTextOnlyToolOutput 检查源格式（Claude / Responses）工具结果是否含非文本段：
+// 翻译器会丢弃 tool_result / function_call_output 中的文档或图片，新平台仅允许纯文本工具结果。
+func checkBridgeTextOnlyToolOutput(format sdktranslator.Format, body []byte) (badJSON, unsupported string) {
+	switch format {
+	case sdktranslator.FormatClaude:
 		var source struct {
 			Messages []struct {
 				Content any `json:"content"`
 			} `json:"messages"`
 		}
 		if err := json.Unmarshal(body, &source); err != nil {
-			writeBridgeError(w, format, http.StatusBadRequest, "invalid_request", "messages 格式错误："+err.Error())
-			return
+			return "messages 格式错误：" + err.Error(), ""
 		}
 		for _, message := range source.Messages {
 			parts, _ := message.Content.([]any)
@@ -133,21 +226,17 @@ func (h *Handler) bridgeBody(w http.ResponseWriter, r *http.Request, format sdkt
 				for _, result := range results {
 					item, _ := result.(map[string]any)
 					if item["type"] != "text" {
-						writeBridgeError(w, format, http.StatusBadRequest, "unsupported_content", "该平台首期仅支持文本工具结果，不支持图片、文档或其他多模态内容")
-						return
+						return "", "该平台首期仅支持文本工具结果，不支持图片、文档或其他多模态内容"
 					}
 				}
 			}
 		}
-	}
-	if target != "" && !targets.WorkBuddy(target) && format == sdktranslator.FormatOpenAIResponse {
-		// 翻译器会丢弃 function_call_output 内的非文本块（如 input_file）；翻译前显式拒绝。
+	case sdktranslator.FormatOpenAIResponse:
 		var source struct {
 			Input any `json:"input"`
 		}
 		if err := json.Unmarshal(body, &source); err != nil {
-			writeBridgeError(w, format, http.StatusBadRequest, "invalid_request", "input 格式错误："+err.Error())
-			return
+			return "input 格式错误：" + err.Error(), ""
 		}
 		items, _ := source.Input.([]any)
 		for _, item := range items {
@@ -160,33 +249,12 @@ func (h *Handler) bridgeBody(w http.ResponseWriter, r *http.Request, format sdkt
 				block, _ := part.(map[string]any)
 				kind, _ := block["type"].(string)
 				if kind != "input_text" && kind != "text" {
-					writeBridgeError(w, format, http.StatusBadRequest, "unsupported_content", "该平台首期仅支持文本工具结果，不支持图片、文档或其他多模态内容")
-					return
+					return "", "该平台首期仅支持文本工具结果，不支持图片、文档或其他多模态内容"
 				}
 			}
 		}
 	}
-	if msg := h.unknownModel(model, format); (target == "" || targets.WorkBuddy(target)) && msg != "" {
-		if routed {
-			// 规则命中了但目标写错：指给用户改哪条规则，而不是让他再加规则
-			msg = "model route " + peek.Model + " -> " + model + ": the target is not in the gateway model list (GET /v1/models); fix the route in the panel (模型与档位 → 模型路由)"
-		}
-		writeBridgeError(w, format, http.StatusNotFound, "model_not_found", msg)
-		return
-	}
-	env := translators.TranslateRequestEnvelope(r.Context(), format, sdktranslator.FormatOpenAI, sdktranslator.RequestEnvelope{
-		Format: format, Model: model, Stream: peek.Stream, Body: body,
-	})
-	if env.Err != nil {
-		writeBridgeError(w, format, http.StatusBadRequest, "invalid_request", env.Err.Error())
-		return
-	}
-	r2 := r.Clone(context.WithValue(r.Context(), routedKey{}, true))
-	r2.Body = io.NopCloser(bytes.NewReader(env.Body))
-	r2.ContentLength = int64(len(env.Body))
-	bw := &bridgeWriter{ctx: r.Context(), w: w, format: format, model: model, orig: body, chat: env.Body}
-	h.chatCompletions(bw, r2)
-	bw.finish()
+	return "", ""
 }
 
 // unknownModel 模型目录里没有这个模型时返回给客户端的说明，有或判断不了时返回空串。

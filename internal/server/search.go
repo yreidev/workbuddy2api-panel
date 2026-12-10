@@ -124,14 +124,44 @@ func searchPenalized(kind upstream.ErrKind) bool {
 	return false
 }
 
+// pickSearchCandidate 从预解析候选链或模型路由候选中挑选第一个支持网关联网搜索的 WorkBuddy 候选（兼顾 GlobalEnabled 与密钥权限）。
+func (h *Handler) pickSearchCandidate(ctx context.Context, model string) (string, bool) {
+	cands := routedCandidatesFrom(ctx)
+	if len(cands) == 0 {
+		if routed, ok := h.routeModels(ctx, model); ok && len(routed) > 0 {
+			cands = routed
+		} else {
+			cands = []string{model}
+		}
+	}
+	for _, cand := range cands {
+		resolved, target, _ := h.targetModel(ctx, cand)
+		if target == "workbuddy:global" && !h.cfg.GlobalEnabled {
+			continue
+		}
+		if target == "" {
+			if h.targetAllowed(ctx, "workbuddy:cn", nil, false) || (h.cfg.GlobalEnabled && h.targetAllowed(ctx, "workbuddy:global", nil, false)) {
+				return resolved, true
+			}
+			continue
+		}
+		if targets.WorkBuddy(target) && h.targetAllowed(ctx, target, nil, false) {
+			return resolved, true
+		}
+	}
+	return "", false
+}
+
 // runSearch 换着号搜一次（规则见文件头）。st 记下用了哪个号、试了几次，交给请求记录和流水行。
 func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model string, meta upstream.ChatMeta, st *chatStat) (*upstream.SearchOutcome, *searchFailure) {
-	model, _ = h.routeModel(ctx, model)
-	resolved, target, _ := h.targetModel(ctx, model)
-	if target != "" && (!targets.WorkBuddy(target) || !h.targetAllowed(ctx, target, nil, false)) {
+	picked, ok := h.pickSearchCandidate(ctx, model)
+	if !ok {
 		return nil, &searchFailure{status: 400, code: "search_not_supported", msg: "该上游不提供网关联网搜索"}
 	}
-	model = resolved
+	if h.cfg.Pool == nil || h.cfg.Upstream == nil {
+		return nil, h.searchGaveUp(nil, &slotWait{})
+	}
+	model = picked
 	tried, _ := h.keyScope(ctx) // 客户端密钥绑了分组时只用组里的号
 	realm, cnFirst := h.searchRealm(model, tried)
 	var lastErr error

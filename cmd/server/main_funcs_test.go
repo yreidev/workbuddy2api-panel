@@ -426,7 +426,10 @@ func TestSaveConfig(t *testing.T) {
   "schedule": {"keepalive_renew_before": "72h", "task_slot_jitter": "8m", "task_kind_stagger": "15s", "task_account_delay": "4s", "task_account_jitter": "6s"},
   "panel": {"update_check": true, "update_channel": "prerelease"},
   "upstream": {"timeout_seconds": 45, "model_optimization": true},
-  "model_routes": [{"match": " claude-*haiku* ", "target": "cn:glm-5.2 "}],
+  "model_routes": [
+    {"match": " claude-*haiku* ", "target": "cn:glm-5.2 "},
+    {"match": " trae:* ", "targets": [" traecode:cn:* ", " cn:* "]}
+  ],
   "models": {"hidden": ["glm-4.7", "global:gpt-5"]}
 }`
 		got, err := saveConfig([]byte(incoming), path, live, p, up, sch, logStores{})
@@ -462,7 +465,10 @@ func TestSaveConfig(t *testing.T) {
 			!snap.UpdateCheck || snap.UpdateChannel != livecfg.UpdateChannelPrerelease {
 			t.Fatalf("live 快照热生效不对: %+v", snap)
 		}
-		if want := []livecfg.ModelRoute{{Match: "claude-*haiku*", Target: "cn:glm-5.2"}}; !reflect.DeepEqual(snap.ModelRoutes, want) {
+		if want := []livecfg.ModelRoute{
+			{Match: "claude-*haiku*", Target: "cn:glm-5.2"},
+			{Match: "trae:*", Targets: []string{"traecode:cn:*", "cn:*"}},
+		}; !reflect.DeepEqual(snap.ModelRoutes, want) {
 			t.Fatalf("模型路由未热更新（应去掉两端空白）: %+v", snap.ModelRoutes)
 		}
 		if want := livecfg.NormalizeHiddenModels([]string{"glm-4.7", "global:gpt-5"}); !reflect.DeepEqual(snap.HiddenModels, want) {
