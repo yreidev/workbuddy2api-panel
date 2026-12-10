@@ -28,11 +28,27 @@ func (h *Handler) TestProviderAccount(ctx context.Context, id, model string) (pr
 
 // RunProviderLivenessNow 只探测已配置模型、仍在临时冷却的号，人工停用与暂停、刷新阻断的号均跳过。
 func (h *Handler) RunProviderLivenessNow() {
+	h.RunProviderLiveness(context.Background(), nil)
+}
+
+// RunProviderLiveness 按给定上下文与账号间节流回调探测已配置模型、仍在临时冷却的平台账号。
+func (h *Handler) RunProviderLiveness(ctx context.Context, between func(context.Context) bool) {
+	if h.cfg.Providers == nil {
+		return
+	}
+	first := true
 	for _, a := range h.cfg.Providers.List() {
+		if ctx.Err() != nil {
+			return
+		}
 		if a.Disabled || a.Paused || a.LivenessModel == "" || a.CoolUntil.IsZero() || a.InFlight > 0 {
 			continue
 		}
-		if _, err := h.testProviderAccount(context.Background(), a.ID, a.LivenessModel, true); err != nil {
+		if !first && between != nil && !between(ctx) {
+			return
+		}
+		first = false
+		if _, err := h.testProviderAccount(ctx, a.ID, a.LivenessModel, true); err != nil {
 			log.Printf("liveness scheduled account=%s: %v", a.ID, err)
 		}
 	}

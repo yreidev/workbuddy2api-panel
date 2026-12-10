@@ -25,6 +25,8 @@ export interface FieldDef {
   clearable?: boolean
   min?: number
   step?: number
+  maxDurationMs?: number
+  maxDurationLabel?: string
   options?: { id: string; label: string }[]
 }
 
@@ -45,8 +47,8 @@ const hours = (name: string, key: string, label: string, placeholder: string, hi
   ({ name, path: ['schedule', key], label, kind: 'hours', placeholder, hint })
 const toggle = (name: string, path: string[], label: string, hint?: string, restart?: boolean): FieldDef =>
   ({ name, path, label, kind: 'switch', hint, restart })
-const duration = (name: string, path: string[], label: string, placeholder: string, hint?: string, restart?: boolean): FieldDef =>
-  ({ name, path, label, kind: 'duration', placeholder, hint, restart })
+const duration = (name: string, path: string[], label: string, placeholder: string, hint?: string, restart?: boolean, extra: Partial<FieldDef> = {}): FieldDef =>
+  ({ name, path, label, kind: 'duration', placeholder, hint, restart, ...extra })
 const num = (name: string, path: string[], label: string, placeholder: string, extra: Partial<FieldDef> = {}): FieldDef =>
   ({ name, path, label, kind: 'number', placeholder, ...extra })
 /** 一类按天写文件的日志：开关、保留天数（0 = 永久）、容量上限 */
@@ -88,7 +90,29 @@ export const CONFIG_TABS: ConfigTab[] = [
           hours('checkin_hours', 'checkin_hours', '签到时点', '9, 21'),
         ],
       },
-      { title: 'Token 保活', fields: [toggle('keepalive_enabled', ['schedule', 'keepalive_enabled'], 'Token 保活'), hours('keepalive_hours', 'keepalive_hours', '保活时点', '22')] },
+      {
+        title: 'Token 保活',
+        fields: [
+          toggle('keepalive_enabled', ['schedule', 'keepalive_enabled'], 'Token 保活'),
+          hours('keepalive_hours', 'keepalive_hours', '保活时点', '22'),
+          duration('keepalive_renew_before', ['schedule', 'keepalive_renew_before'], '提前续期窗口', '168h',
+            '定时保活仅刷新距过期不足此时长（或无到期时间）的账号，避免对 30 天令牌每天重复轮换；0 = 每次定时保活全量刷新。手动「全部保活」始终全量刷新'),
+        ],
+      },
+      {
+        title: '任务间隔与随机抖动',
+        fields: [
+          duration('task_slot_jitter', ['schedule', 'task_slot_jitter'], '任务启动随机延迟上限', '5m',
+            '整点任务到点后在 0 至此时长间随机延迟启动（上限 55m）；余额刷新与定时测活每轮也附加不超过自身间隔的随机抖动；0 = 准点固定',
+            false, { maxDurationMs: 55 * 60 * 1000, maxDurationLabel: '55m（避免跨过下一整点槽位）' }),
+          duration('task_kind_stagger', ['schedule', 'task_kind_stagger'], '同槽位多任务错峰间隔', '10s',
+            '同一整点同时命中多类任务（如 09:00 签到与旅行）时按序错开的基础间隔；0 = 不错峰'),
+          duration('task_account_delay', ['schedule', 'task_account_delay'], '账号间基础间隔', '2s',
+            '签到、连登、保活、旅行、活跃上报、夜猫子、后台余额与定时测活逐号执行的基础停顿；0 = 不停顿'),
+          duration('task_account_jitter', ['schedule', 'task_account_jitter'], '账号间随机抖动上限', '3s',
+            '在账号间基础间隔上随机叠加 0 至此时长（默认 2s–5s 随机），打破固定节拍；0 = 固定间隔'),
+        ],
+      },
       { title: '猫猫旅行', fields: [toggle('travel_enabled', ['schedule', 'travel_enabled'], '猫猫旅行'), hours('travel_hours', 'travel_hours', '旅行时点', '9, 21', '一趟派出 + 一趟领奖闭环')] },
       { title: '活跃上报', fields: [toggle('activity_enabled', ['schedule', 'activity_enabled'], '活跃上报'), hours('activity_hours', 'activity_hours', '上报时点', '10', '点亮连登 + 解锁领养前置')] },
       {
@@ -321,12 +345,36 @@ export const parseHours = (raw: string) => raw.split(/[,，\s]+/).filter(Boolean
 /** Go 时长语法（30m / 2h / 600s / 1h30m，可组合可带小数；单写 0 也合法），与后端 time.ParseDuration 同口径 */
 export const DURATION_RE = /^(0|(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+)$/
 
+const DURATION_UNIT_MS: Record<string, number> = {
+  ns: 1e-6,
+  us: 1e-3,
+  'µs': 1e-3,
+  ms: 1,
+  s: 1000,
+  m: 60 * 1000,
+  h: 3600 * 1000,
+}
+
+export function parseDurationMs(raw: string): number {
+  if (raw === '0') return 0
+  let total = 0
+  for (const m of raw.matchAll(/(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)/g)) {
+    total += Number(m[1]) * (DURATION_UNIT_MS[m[2]] ?? 0)
+  }
+  return total
+}
+
 /** 字段校验：返回错误文案，合法返回 null。空值合法（= 沿用现值） */
 export function validateField(f: FieldDef, value: string | boolean): string | null {
   if (typeof value === 'boolean') return null
   const v = value.trim()
   if (!v) return null
-  if (f.kind === 'duration' && !DURATION_RE.test(v)) return '格式应为 Go 时长：30m / 2h / 600s / 1h30m'
+  if (f.kind === 'duration') {
+    if (!DURATION_RE.test(v)) return '格式应为 Go 时长：30m / 2h / 600s / 1h30m'
+    if (f.maxDurationMs != null && parseDurationMs(v) > f.maxDurationMs) {
+      return '不能超过 ' + (f.maxDurationLabel ?? f.maxDurationMs + 'ms')
+    }
+  }
   if (f.kind === 'hours' && parseHours(v).some((h) => !Number.isInteger(h) || h < 0 || h > 23)) return '填 0–23 的整点小时，逗号分隔，如 9, 21'
   if (f.kind === 'number') {
     const n = Number(v)

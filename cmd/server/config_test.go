@@ -777,6 +777,52 @@ func TestLivenessDefaults(t *testing.T) {
 	}
 }
 
+// TestSchedulePacingAndKeepaliveRenewDefaults 验证定时保活提前续期窗口与后台任务节流抖动配置的默认值、0 关闭与非法值拒绝。
+func TestSchedulePacingAndKeepaliveRenewDefaults(t *testing.T) {
+	c := Default()
+	if err := c.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if c.KeepaliveRenewBeforeDur != 168*time.Hour ||
+		c.TaskSlotJitterDur != 5*time.Minute ||
+		c.TaskKindStaggerDur != 10*time.Second ||
+		c.TaskAccountDelayDur != 2*time.Second ||
+		c.TaskAccountJitterDur != 3*time.Second {
+		t.Fatalf("默认值不对: renew=%v slot=%v stagger=%v delay=%v jitter=%v",
+			c.KeepaliveRenewBeforeDur, c.TaskSlotJitterDur, c.TaskKindStaggerDur, c.TaskAccountDelayDur, c.TaskAccountJitterDur)
+	}
+
+	fp := filepath.Join(t.TempDir(), "c.json")
+	// 显式设 "0" 表示关闭对应节流/窗口；空串回落默认。
+	if err := os.WriteFile(fp, []byte(`{"schedule":{"keepalive_renew_before":"0","task_slot_jitter":"0","task_kind_stagger":"0","task_account_delay":"0","task_account_jitter":"0"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cZero, err := Load(fp)
+	if err != nil {
+		t.Fatalf("0 应合法: %v", err)
+	}
+	if cZero.KeepaliveRenewBeforeDur != 0 || cZero.TaskSlotJitterDur != 0 || cZero.TaskKindStaggerDur != 0 ||
+		cZero.TaskAccountDelayDur != 0 || cZero.TaskAccountJitterDur != 0 {
+		t.Fatalf("全 0 未生效: %+v", cZero)
+	}
+
+	for _, bad := range []string{
+		`{"schedule":{"keepalive_renew_before":"-1h"}}`,
+		`{"schedule":{"task_slot_jitter":"60m"}}`,
+		`{"schedule":{"task_slot_jitter":"-5s"}}`,
+		`{"schedule":{"task_kind_stagger":"bad"}}`,
+		`{"schedule":{"task_account_delay":"-1s"}}`,
+		`{"schedule":{"task_account_jitter":"nope"}}`,
+	} {
+		if err := os.WriteFile(fp, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(fp); err == nil {
+			t.Errorf("%s 应报错", bad)
+		}
+	}
+}
+
 // TestPromptDefaultPassthrough 默认 prompt.mode=passthrough（对齐上游：透传客户端
 // 原始 system 是更保守的缺省）；custom 由用户显式选择，此时 PromptText 为内置默认（非空）。
 func TestPromptDefaultPassthrough(t *testing.T) {

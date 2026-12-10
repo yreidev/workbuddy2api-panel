@@ -215,6 +215,7 @@ type Manager struct {
 	proxies        *proxies.Registry
 	usage          *usage.Recorder
 	modelBlocked   func(target, model string, groups []string) bool
+	checkinPace    func(ctx context.Context, fallback time.Duration) bool
 	qoderMachine   *qoderMachine
 }
 

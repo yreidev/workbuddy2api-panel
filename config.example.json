@@ -47,6 +47,13 @@
     "blackcat_enabled": true,
     "balance_refresh_enabled": true,
     "balance_refresh_minutes": 5,
+    "liveness_enabled": true,
+    "liveness_minutes": 30,
+    "keepalive_renew_before": "168h",
+    "task_slot_jitter": "5m",
+    "task_kind_stagger": "10s",
+    "task_account_delay": "2s",
+    "task_account_jitter": "3s",
     "include_disabled_in_tasks": false
   },
   "global": {

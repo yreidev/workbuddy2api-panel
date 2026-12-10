@@ -40,8 +40,8 @@ func (s *Scheduler) SetLiveness(fn LivenessFunc) {
 	s.livenessMu.Unlock()
 }
 
-// SetProviderLiveness 接入已显式配置模型的新平台恢复探测，沿用同一个定时间隔与批次锁。
-func (s *Scheduler) SetProviderLiveness(fn func()) {
+// SetProviderLiveness 接入已显式配置模型的新平台恢复探测，沿用同一个定时间隔、批次锁与账号间节流。
+func (s *Scheduler) SetProviderLiveness(fn func(ctx context.Context, between func(context.Context) bool)) {
 	s.livenessMu.Lock()
 	s.providerLiveness = fn
 	s.livenessMu.Unlock()
@@ -97,42 +97,59 @@ func (s *Scheduler) startLivenessBatch(kind string, pick func(pool.Status) bool)
 	}
 	go func() {
 		defer s.livenessRunning.Store(false)
-		runLiveness(fn, uids, livenessAllConcurrency, kind, false)
+		runLiveness(context.Background(), fn, uids, livenessAllConcurrency, kind, false, nil)
 	}()
 	return len(uids), nil
 }
 
 // RunLivenessNow 定时测活一轮：测 pool.LivenessDue 挑出的号，一个一个来。上一批还没跑完就跳过这一轮。
 func (s *Scheduler) RunLivenessNow() {
+	s.runLivenessScheduled(context.Background())
+}
+
+func (s *Scheduler) runLivenessScheduled(ctx context.Context) {
 	fn := s.liveness()
 	if fn == nil || !s.livenessRunning.CompareAndSwap(false, true) {
 		return
 	}
 	defer s.livenessRunning.Store(false)
 	if uids := s.cfg.Pool.LivenessDue(time.Now()); len(uids) > 0 {
-		runLiveness(fn, uids, 1, "定时测活", true)
+		runLiveness(ctx, fn, uids, 1, "定时测活", true, func(c context.Context) bool {
+			return s.sleepAccountGap(c, 0)
+		})
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	s.livenessMu.Lock()
 	probeProviders := s.providerLiveness
 	s.livenessMu.Unlock()
 	if probeProviders != nil {
-		probeProviders()
+		probeProviders(ctx, func(c context.Context) bool {
+			return s.sleepAccountGap(c, 0)
+		})
 	}
 }
 
 // runLiveness 按并发上限测完 uids，前后各记一行任务日志（kind 写是哪种测活）。
-func runLiveness(fn LivenessFunc, uids []string, conc int, kind string, scheduled bool) {
+func runLiveness(ctx context.Context, fn LivenessFunc, uids []string, conc int, kind string, scheduled bool, between func(context.Context) bool) {
 	log.Printf("liveness %s开始：%d 个号", kind, len(uids))
 	var ok, bad atomic.Int32
 	sem := make(chan struct{}, conc)
 	var wg sync.WaitGroup
-	for _, uid := range uids {
+	for i, uid := range uids {
+		if ctx.Err() != nil {
+			break
+		}
+		if i > 0 && between != nil && !between(ctx) {
+			break
+		}
 		sem <- struct{}{}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			res, _, err := fn(context.Background(), uid, "", scheduled)
+			res, _, err := fn(ctx, uid, "", scheduled)
 			switch {
 			case err != nil:
 				log.Printf("liveness WARN %v", err)
@@ -167,7 +184,7 @@ func (s *Scheduler) StartLiveness(ctx context.Context, interval time.Duration) {
 			var tick <-chan time.Time
 			var timer *time.Timer
 			if cur > 0 {
-				timer = time.NewTimer(cur)
+				timer = time.NewTimer(s.periodicWait(cur))
 				tick = timer.C
 			}
 			select {
@@ -181,7 +198,7 @@ func (s *Scheduler) StartLiveness(ctx context.Context, interval time.Duration) {
 					timer.Stop() // 间隔已变：按新值重算
 				}
 			case <-tick:
-				s.RunLivenessNow()
+				s.runLivenessScheduled(ctx)
 			}
 		}
 	}()

@@ -85,12 +85,17 @@
 | `schedule.travel_hours` | `[9, 21]` | 猫猫旅行：领养 / 派出 / 领奖 |
 | `schedule.activity_hours` | `[10]` | 对话活跃上报（点亮连登、解锁领养） |
 | `schedule.keepalive_hours` | `[22]` | 刷新 token 保活 |
+| `schedule.keepalive_renew_before` | `168h` | 定时保活提前续期窗口（默认 7 天）：定时保活仅刷新距过期不足此时长或无到期时间的账号，避免对 30 天令牌每天无条件轮换；`"0"` = 每次定时保活均全量强制刷新。面板手动「全部保活」不受此窗口限制 |
 | `schedule.blackcat_hours` | `[23]` | 夜猫子任务补足 |
 | `schedule.<任务>_enabled` | `true` | 每类任务各自的开关：`checkin` / `growth` / `travel` / `activity` / `keepalive` / `blackcat` |
 | `schedule.balance_refresh_enabled` | `true` | 后台周期刷新全部账号余额 |
 | `schedule.balance_refresh_minutes` | `5` | 余额刷新间隔（分钟） |
 | `schedule.liveness_enabled` | `true` | 定时测活：给整个号在限流冷却、熔断中的号发一条最短的真实对话，测通就提前恢复（见[测活](panel.md#测活)） |
 | `schedule.liveness_minutes` | `30` | 定时测活间隔（分钟） |
+| `schedule.task_slot_jitter` | `5m` | 任务启动随机延迟上限（上限 `55m`，`"0"` = 准点固定）：整点任务到点后在 `[0, task_slot_jitter]` 随机延迟启动；后台余额刷新与定时测活每轮也附加不超过自身间隔的随机抖动 |
+| `schedule.task_kind_stagger` | `10s` | 同整点槽位命中多类任务（如 09:00 签到与旅行）时按序错开的基础间隔（`"0"` = 不错峰） |
+| `schedule.task_account_delay` | `2s` | 后台任务逐号执行的基础间隔（覆盖签到、连登管家、保活、旅行、活跃上报、夜猫子、后台余额与定时测活；`"0"` = 不停顿） |
+| `schedule.task_account_jitter` | `3s` | 账号间随机附加间隔上限（`"0"` = 固定间隔），实际每号等待 `[task_account_delay, task_account_delay + task_account_jitter]`，默认 2s–5s 随机 |
 | `schedule.include_disabled_in_tasks` | `false` | 让签到、活跃上报、保活、余额刷新对**已禁用**账号也执行（禁用账号仍不参与选号） |
 
 注意：`*_hours` 写空数组或 `null` 表示「未配置，用默认值」，**不是关闭**；关闭请用对应的 `*_enabled: false`。关闭时小时配置原样保留，改回 `true` 即恢复。小时必须是 0–23，非法值启动即报错。

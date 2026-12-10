@@ -7,6 +7,7 @@
 package scheduler
 
 import (
+	"context"
 	"log"
 	"time"
 
@@ -50,8 +51,15 @@ func travelDay(t time.Time) string {
 // 401/查询失败只跳过该账号本轮（不强刷 token，交 22:00 keepalive）；
 // 账号间限速 travelAccountDelay。
 func (s *Scheduler) RunTravelNow() {
+	s.runTravel(context.Background())
+}
+
+func (s *Scheduler) runTravel(ctx context.Context) {
 	first := true
 	for _, st := range s.cfg.Pool.List() {
+		if ctx.Err() != nil {
+			return
+		}
 		if st.Disabled {
 			continue
 		}
@@ -69,7 +77,9 @@ func (s *Scheduler) RunTravelNow() {
 			continue // 企业版门控：无成长体系（/activity/growth/* 上游一律 403），不发起任何上游调用
 		}
 		if !first {
-			time.Sleep(travelAccountDelay)
+			if !s.sleepAccountGap(ctx, travelAccountDelay) {
+				return
+			}
 		}
 		first = false
 		s.travelOne(a)

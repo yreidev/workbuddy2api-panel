@@ -132,4 +132,36 @@ describe('配置表单', () => {
     const body = fromForm(form) as { pool: Record<string, unknown> }
     expect(body.pool).toMatchObject({ max_tpm: 120000, max_tpm_global: 60000 })
   })
+
+  it('保活提前续期窗口与任务间隔/随机抖动：在定时任务标签页、全部热生效并支持 0 关闭', () => {
+    const names = ['keepalive_renew_before', 'task_slot_jitter', 'task_kind_stagger', 'task_account_delay', 'task_account_jitter']
+    for (const name of names) {
+      expect(tabOfField(name)).toBe('schedule')
+      expect(field(name).path).toEqual(['schedule', name])
+      expect(field(name).restart).toBeFalsy()
+      expect(validateField(field(name), '0')).toBeNull()
+      expect(validateField(field(name), '5m')).toBeNull()
+      expect(validateField(field(name), 'abc')).not.toBeNull()
+    }
+    expect(validateField(field('task_slot_jitter'), '55m')).toBeNull()
+    expect(validateField(field('task_slot_jitter'), '56m')).not.toBeNull()
+    expect(validateField(field('task_slot_jitter'), '1h')).not.toBeNull()
+    const form = toForm({
+      schedule: {
+        keepalive_renew_before: '72h',
+        task_slot_jitter: '10m',
+        task_kind_stagger: '15s',
+        task_account_delay: '3s',
+        task_account_jitter: '5s',
+      },
+    })
+    const body = fromForm(form) as { schedule: Record<string, unknown> }
+    expect(body.schedule).toMatchObject({
+      keepalive_renew_before: '72h',
+      task_slot_jitter: '10m',
+      task_kind_stagger: '15s',
+      task_account_delay: '3s',
+      task_account_jitter: '5s',
+    })
+  })
 })

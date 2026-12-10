@@ -5,13 +5,16 @@
 package scheduler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1021,8 +1024,8 @@ func TestCanceledContextSkipsUpstreamCalls(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	s.runCheckin(ctx)
-	s.runKeepalive(ctx)
-	s.runBalanceRefresh(ctx)
+	s.runKeepalive(ctx, true)
+	s.runBalanceRefresh(ctx, true)
 	if n := calls.Load(); n != 0 {
 		t.Errorf("已取消 ctx 下发出了 %d 次上游请求，期望 0", n)
 	}
@@ -1040,5 +1043,275 @@ func TestRunCheckinInvokesProviderCheckin(t *testing.T) {
 	s.RunCheckinNow()
 	if called.Load() != 1 || !gotIncludeDisabled.Load() {
 		t.Fatalf("providerCheckin 未随签到排程调用或参数未透传: called=%d includeDisabled=%v", called.Load(), gotIncludeDisabled.Load())
+	}
+}
+
+// TestScheduledKeepaliveRespectsRenewBefore 定时保活按 KeepaliveRenewBefore 跳过距过期很远的账号，
+// 仅刷新临近过期与无到期时间的账号；面板手动 RunKeepaliveNow 始终全量刷新。
+func TestScheduledKeepaliveRespectsRenewBefore(t *testing.T) {
+	zeroTaskDelays(t)
+	var mu sync.Mutex
+	refreshed := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/token/refresh"):
+			uid := r.Header.Get("X-User-Id")
+			mu.Lock()
+			refreshed[uid]++
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"code":0,"data":{"accessToken":"at-new-` + uid + `","refreshToken":"rt-new-` + uid + `","expiresIn":2592000}}`))
+		case r.URL.Path == "/v2/plugin/account":
+			uid := r.Header.Get("X-User-Id")
+			_, _ = w.Write([]byte(`{"code":0,"data":{"uid":"` + uid + `"}}`))
+		default:
+			http.Error(w, "not found", 404)
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Now()
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u-fresh", AccessToken: "at0", RefreshToken: "rt0", ExpiresAt: now.Add(25 * 24 * time.Hour).Unix()})
+	p.Add(&auth.Auth{UID: "u-soon", AccessToken: "at0", RefreshToken: "rt0", ExpiresAt: now.Add(3 * 24 * time.Hour).Unix()})
+	p.Add(&auth.Auth{UID: "u-noexp", AccessToken: "at0", RefreshToken: "rt0", ExpiresAt: 0})
+
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL, WebBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up, KeepaliveRenewBefore: 7 * 24 * time.Hour})
+
+	// 定时触发：跳过 u-fresh，仅刷 u-soon 和 u-noexp。
+	s.runBatch(context.Background(), []taskKind{taskKeepalive})
+	mu.Lock()
+	if refreshed["u-fresh"] != 0 || refreshed["u-soon"] != 1 || refreshed["u-noexp"] != 1 {
+		t.Fatalf("定时保活刷新分布不对: %v", refreshed)
+	}
+	mu.Unlock()
+
+	// 手动触发：即使全部已续到 30 天后，仍强制全量刷新。
+	s.RunKeepaliveNow()
+	mu.Lock()
+	defer mu.Unlock()
+	if refreshed["u-fresh"] != 1 || refreshed["u-soon"] != 2 || refreshed["u-noexp"] != 2 {
+		t.Fatalf("手动保活应全量刷新: %v", refreshed)
+	}
+}
+
+// TestTaskPacingDelaysAndJitter 验证 TaskPacing 账号间隔、随机抖动、同槽错峰与周期等待可配置、可热更新且响应取消。
+func TestTaskPacingDelaysAndJitter(t *testing.T) {
+	s := New(Config{
+		Pool: pool.New(""),
+		TaskPacing: TaskPacing{
+			Configured:    true,
+			SlotJitter:    5 * time.Minute,
+			KindStagger:   10 * time.Second,
+			AccountDelay:  2 * time.Second,
+			AccountJitter: 3 * time.Second,
+		},
+	})
+	// 确定性随机源：始终返回最大值 n-1（即满额抖动）。
+	s.SetRandomSource(func(n int64) int64 { return n - 1 })
+
+	if got := s.accountGapDelay(0); got != 5*time.Second {
+		t.Errorf("accountGapDelay = %v, want 5s (2s + 3s)", got)
+	}
+	if got := s.kindStaggerDelay(2); got != 23*time.Second {
+		t.Errorf("kindStaggerDelay(2) = %v, want 23s (10s*2 + 3s)", got)
+	}
+	if got := s.periodicWait(5 * time.Minute); got != 10*time.Minute {
+		t.Errorf("periodicWait(5m) = %v, want 10m (5m + min(5m, 5m))", got)
+	}
+	if got := s.periodicWait(2 * time.Minute); got != 4*time.Minute {
+		t.Errorf("periodicWait(2m) = %v, want 4m (slotJitter capped to interval 2m)", got)
+	}
+
+	// 热更新为全 0：立即关闭延迟与抖动。
+	s.SetTaskPacing(TaskPacing{Configured: true})
+	if got := s.accountGapDelay(time.Minute); got != 0 {
+		t.Errorf("Configured=true 且 AccountDelay=0 时应为 0，实际 %v", got)
+	}
+	if got := s.kindStaggerDelay(1); got != 0 {
+		t.Errorf("Configured=true 且 KindStagger=0 时应为 0，实际 %v", got)
+	}
+	if got := s.periodicWait(5 * time.Minute); got != 5*time.Minute {
+		t.Errorf("SlotJitter=0 时 periodicWait 应保持 5m，实际 %v", got)
+	}
+
+	// 验证后台余额刷新在 Configured=true 且有账号间隔时响应 ctx 取消，不会卡死。
+	s.SetTaskPacing(TaskPacing{Configured: true, AccountDelay: time.Hour})
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == upstreamtest.FreePath {
+			_, _ = w.Write([]byte(upstreamtest.List(upstreamtest.Package(100, 100, ""))))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{}}`))
+	}))
+	defer srv.Close()
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u1", AccessToken: "at1", RefreshToken: "rt1", ExpiresAt: 9999999999})
+	p.Add(&auth.Auth{UID: "u2", AccessToken: "at2", RefreshToken: "rt2", ExpiresAt: 9999999999})
+	s.cfg.Pool = p
+	s.cfg.Upstream = &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL, WebBaseCN: srv.URL}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		s.runBalanceRefresh(ctx, true)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("runBalanceRefresh 账号间等待未响应 ctx 取消")
+	}
+}
+
+// TestRunSpilloverDoesNotDropNextHour 验证相邻整点排程（如 21:00 签到 + 22:00 保活）：
+// 当前一槽位因随机延迟 + 多账号节流耗时跨过下一整点（如 22:05 才收尾）时，下一整点任务不会被漏跑，
+// 且顺延补跑槽位不会再次叠加 slotJitter。
+func TestRunSpilloverDoesNotDropNextHour(t *testing.T) {
+	oldNow := schedNow
+	oldGrace := wakeupGraceDelay
+	wakeupGraceDelay = 0
+	t.Cleanup(func() {
+		schedNow = oldNow
+		wakeupGraceDelay = oldGrace
+	})
+	zeroTaskDelays(t)
+
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	var clockMu sync.Mutex
+	cur := time.Date(2026, 1, 2, 20, 59, 0, 0, time.Local)
+	setClock := func(ts time.Time) {
+		clockMu.Lock()
+		cur = ts
+		clockMu.Unlock()
+	}
+	schedNow = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		// 首次 nextWake(20:59) 选出 21:00 后，推进到 21:00:00 模拟准点触发。
+		if cur.Hour() == 20 && cur.Minute() == 59 {
+			ts := cur
+			cur = time.Date(2026, 1, 2, 21, 0, 0, 0, time.Local)
+			return ts
+		}
+		return cur
+	}
+
+	var checkinHits, keepaliveHits atomic.Int32
+	keepaliveDone := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/plugin/auth/token/refresh":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"accessToken":"at-new","refreshToken":"rt-new","expiresIn":2592000}}`))
+		case "/v2/plugin/account":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"uid":"u1"}}`))
+			keepaliveHits.Add(1)
+			// 22:00 保活补跑完成后把时钟推到远期未来，让主循环进入等待便于收尾。
+			setClock(time.Now().Add(2 * time.Hour))
+			select {
+			case keepaliveDone <- struct{}{}:
+			default:
+			}
+		case upstreamtest.FreePath:
+			_, _ = w.Write([]byte(upstreamtest.List(upstreamtest.Package(100, 100, ""))))
+		default:
+			_, _ = w.Write([]byte(`{"code":0,"data":{}}`))
+		}
+	}))
+	defer srv.Close()
+
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u1", AccessToken: "at0", RefreshToken: "rt0", ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL, WebBaseCN: srv.URL}
+	s := New(Config{
+		Pool:             p,
+		Upstream:         up,
+		CheckinHours:     []int{21},
+		KeepaliveHours:   []int{22},
+		TravelDisabled:   true,
+		ActivityDisabled: true,
+		BlackcatDisabled: true,
+		GrowthDisabled:   true,
+		TaskPacing: TaskPacing{
+			Configured: true,
+			SlotJitter: 5 * time.Millisecond,
+		},
+	})
+	s.SetRandomSource(func(n int64) int64 { return n - 1 })
+	s.SetProviderCheckin(func(_ context.Context, _ bool) {
+		checkinHits.Add(1)
+		// 模拟 21:00 批次因抖动 + 多号执行跨过 22:00，在 22:05 才结束。
+		setClock(time.Date(2026, 1, 2, 22, 5, 0, 0, time.Local))
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		s.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	select {
+	case <-keepaliveDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("21:00 跨过 22:00 后未补跑 22:00 保活（checkin=%d keepalive=%d）", checkinHits.Load(), keepaliveHits.Load())
+	}
+	if checkinHits.Load() != 1 || keepaliveHits.Load() != 1 {
+		t.Fatalf("hits: checkin=%d keepalive=%d, want 1/1", checkinHits.Load(), keepaliveHits.Load())
+	}
+	logs := buf.String()
+	if !strings.Contains(logs, "槽位 21:00 随机延迟") {
+		t.Errorf("准点触发的 21:00 应执行 slotJitter，日志: %s", logs)
+	}
+	if strings.Contains(logs, "槽位 22:00 随机延迟") {
+		t.Errorf("顺延补跑的 22:00 不应再次叠加 slotJitter，日志: %s", logs)
+	}
+}
+
+// TestWaitJitterRearmAndProviderLivenessPacing 验证随机延迟等待响应热重排，且定时测活向新平台探测透传节流。
+func TestWaitJitterRearmAndProviderLivenessPacing(t *testing.T) {
+	s := New(Config{
+		Pool: pool.New(""),
+		TaskPacing: TaskPacing{
+			Configured:   true,
+			AccountDelay: 5 * time.Millisecond,
+		},
+	})
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		poke(s.rearmSchedule)
+	}()
+	start := time.Now()
+	if got := s.waitJitter(context.Background(), 2*time.Second); got != slotRearm {
+		t.Fatalf("waitJitter want slotRearm, got %v", got)
+	}
+	if time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("waitJitter rearm too slow: %v", time.Since(start))
+	}
+
+	s.SetLiveness(func(_ context.Context, _, _ string, _ bool) (pool.LivenessResult, string, error) {
+		return pool.LivenessResult{OK: true}, "ok", nil
+	})
+	var providerProbed bool
+	s.SetProviderLiveness(func(ctx context.Context, between func(context.Context) bool) {
+		if between == nil || !between(ctx) {
+			t.Errorf("between callback should succeed")
+		}
+		providerProbed = true
+	})
+	s.RunLivenessNow()
+	if !providerProbed {
+		t.Fatal("providerLiveness should be invoked")
 	}
 }

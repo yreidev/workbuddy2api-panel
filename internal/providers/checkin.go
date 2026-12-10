@@ -488,6 +488,16 @@ func formatCheckinReward(s CheckinStatus) string {
 	return "（" + strings.Join(parts, "，") + " " + unit + "）"
 }
 
+// SetCheckinPacer 挂载后台自动签到的账号间节流函数（复用 scheduler 的 TaskPacing）；未挂载时回落 ProviderCheckinDelay。
+func (m *Manager) SetCheckinPacer(fn func(ctx context.Context, fallback time.Duration) bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.checkinPace = fn
+	m.mu.Unlock()
+}
+
 // RunCheckin 供定时排程与全量签到调用：遍历支持签到的平台账号，跳过当日已完成账号并节流执行。
 func (m *Manager) RunCheckin(ctx context.Context, includeDisabled bool) {
 	if m == nil {
@@ -499,6 +509,7 @@ func (m *Manager) RunCheckin(ctx context.Context, includeDisabled bool) {
 	}
 	today := checkinDay(checkinNow())
 	m.mu.Lock()
+	pace := m.checkinPace
 	var list []candidate
 	for _, a := range m.data.Accounts {
 		if !SupportsCheckin(a.Targets) {
@@ -518,25 +529,32 @@ func (m *Manager) RunCheckin(ctx context.Context, includeDisabled bool) {
 	}
 	m.mu.Unlock()
 
-	first := true
+	needDelay := false
 	for _, item := range list {
 		if ctx.Err() != nil {
 			return
 		}
-		if !first && ProviderCheckinDelay > 0 {
-			timer := time.NewTimer(ProviderCheckinDelay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
+		if needDelay {
+			if pace != nil {
+				if !pace(ctx, ProviderCheckinDelay) {
+					return
+				}
+			} else if ProviderCheckinDelay > 0 {
+				timer := time.NewTimer(ProviderCheckinDelay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
 			}
+			needDelay = false
 		}
 		status, skipped, err := m.checkinAccount(ctx, item.id, true)
 		if skipped {
 			continue
 		}
-		first = false
+		needDelay = true
 		name := cleanCheckinText(item.name)
 		switch {
 		case err != nil:
