@@ -40,9 +40,14 @@ function archiveNote(m: Metrics | null): string {
 const clock = (e: RequestEvent) => dayClock(e.time) || '—'
 
 function Outcome({ e }: { e: RequestEvent }) {
+  const level = outcomeLevel(e.outcome)
+  const label = `${e.status || '—'} ${OUTCOME_LABEL[e.outcome] || e.outcome || '—'}`
+  if (level === 'ok') {
+    return <span className="whitespace-nowrap font-mono text-xs font-medium text-success tabular-nums">{label}</span>
+  }
   return (
-    <Chip size="sm" variant="soft" color={LEVEL_COLOR[outcomeLevel(e.outcome)]}>
-      {e.status || '—'} {OUTCOME_LABEL[e.outcome] || e.outcome || '—'}
+    <Chip size="sm" variant="soft" color={LEVEL_COLOR[level]}>
+      {label}
     </Chip>
   )
 }
@@ -82,13 +87,16 @@ export function RequestMetrics() {
       title={
         <span className="flex items-center gap-1">
           请求记录
-          <InfoTip label="调用来源说明">
-            来源 IP 取 X-Forwarded-For 首段，其次 X-Real-IP，没有代理头时取 TCP 对端；User-Agent 最多保留 200 字节。
-            配置项 logging.request_client_info 关闭后不再记录来源。
+          <InfoTip label="归档与调用来源说明">
+            {[
+              d && archiveNote(m),
+              '来源 IP 取 X-Forwarded-For 首段，其次 X-Real-IP，没有代理头时取 TCP 对端；User-Agent 最多保留 200 字节。',
+              '配置项 logging.request_client_info 关闭后不再记录来源。',
+            ].filter(Boolean).join('\n')}
           </InfoTip>
         </span>
       }
-      desc={d ? <>{summary(m)}<br />{archiveNote(m)}</> : undefined}
+      desc={d ? summary(m) : undefined}
       actions={<BusyButton size="sm" variant="secondary" busy={query.isFetching} onPress={() => void query.refetch()}>重新读取</BusyButton>}
       contentClassName="flex flex-col gap-3"
     >
@@ -131,43 +139,56 @@ export function RequestMetrics() {
         {() => shown.length === 0 ? <Empty title={all.length ? '没有符合当前筛选条件的请求记录' : '暂无请求记录'} /> : isDesktop ? (
           <Table variant="secondary">
             <Table.ScrollContainer className="max-h-[70dvh] overflow-y-auto">
-              <Table.Content aria-label="请求记录" className="min-w-[1400px]">
+              {/* 收敛为 8 列适配 1440px 视口宽度：完整展示来源 IP、UA、耗时、Token、积分与请求 ID，消除右侧列硬裁切 */}
+              <Table.Content aria-label="请求记录" className="w-full min-w-[960px]">
                 <Table.Header className="sticky top-0 z-10 bg-surface">
-                  <Table.Column isRowHeader>时间</Table.Column>
-                  <Table.Column>结果</Table.Column>
-                  <Table.Column>原因</Table.Column>
+                  <Table.Column isRowHeader>时间 / ID</Table.Column>
+                  <Table.Column>结果 / 原因</Table.Column>
                   <Table.Column>模型</Table.Column>
-                  <Table.Column>账号</Table.Column>
-                  <Table.Column>密钥</Table.Column>
-                  <Table.Column>来源 IP</Table.Column>
-                  <Table.Column>User-Agent</Table.Column>
+                  <Table.Column>账号 / 代理</Table.Column>
+                  <Table.Column>密钥 / 来源</Table.Column>
                   <Table.Column className="text-right">耗时</Table.Column>
                   <Table.Column className="text-right">Token</Table.Column>
                   <Table.Column className="text-right">积分</Table.Column>
-                  <Table.Column>请求 ID</Table.Column>
                 </Table.Header>
                 <Table.Body>
                   {shown.map((e, i) => (
                     <Table.Row key={(e.request_id || '') + i} id={(e.request_id || '') + i} aria-label={requestLogText(e)}>
-                      <Table.Cell className="whitespace-nowrap font-mono tabular-nums">{clock(e)}</Table.Cell>
-                      <Table.Cell><Outcome e={e} /></Table.Cell>
-                      <Table.Cell>
-                        {e.error ? <Hint tip={e.error} className="block max-w-64 truncate text-xs text-danger">{e.error}</Hint> : dash}
-                      </Table.Cell>
-                      <Table.Cell className="whitespace-nowrap font-mono">{e.model || '—'}</Table.Cell>
                       <Table.Cell className="whitespace-nowrap">
-                        {accountName(e)}
+                        <div className="font-mono text-sm tabular-nums">{clock(e)}</div>
+                        {e.request_id && (
+                          <Hint tip={e.request_id} className="block max-w-28 select-all truncate font-mono text-[11px] text-muted">
+                            {e.request_id}
+                          </Hint>
+                        )}
+                      </Table.Cell>
+                      <Table.Cell>
+                        <div className="flex max-w-56 flex-col items-start gap-0.5">
+                          <Outcome e={e} />
+                          {e.error && <Hint tip={e.error} className="line-clamp-2 wrap-anywhere text-xs leading-4.5 text-danger">{e.error}</Hint>}
+                        </div>
+                      </Table.Cell>
+                      <Table.Cell className="max-w-44">
+                        <span className="block truncate font-mono text-xs" title={e.model || ''}>{e.model || '—'}</span>
+                      </Table.Cell>
+                      <Table.Cell className="whitespace-nowrap">
+                        <div>{accountName(e)}</div>
                         {e.proxy && <div className="text-xs text-muted">代理 {e.proxy}</div>}
                       </Table.Cell>
-                      <Table.Cell className="whitespace-nowrap">{e.api_key || dash}</Table.Cell>
-                      <Table.Cell className="whitespace-nowrap font-mono text-xs">{e.client_ip || dash}</Table.Cell>
-                      <Table.Cell>
-                        {e.user_agent ? <Hint tip={e.user_agent} className="block max-w-56 truncate text-xs">{e.user_agent}</Hint> : dash}
+                      <Table.Cell className="max-w-48">
+                        <div className="truncate text-sm">{e.api_key || dash}</div>
+                        {(e.client_ip || e.user_agent) && (
+                          <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted">
+                            {e.client_ip && <span className="font-mono">{e.client_ip}</span>}
+                            {e.user_agent && (
+                              <Hint tip={e.user_agent} className="max-w-28 truncate font-mono text-[11px]">{e.user_agent}</Hint>
+                            )}
+                          </div>
+                        )}
                       </Table.Cell>
-                      <Table.Cell className="text-right font-mono tabular-nums">{fmtMs(e.duration_ms)}</Table.Cell>
-                      <Table.Cell className="text-right font-mono tabular-nums"><Tokens e={e} /></Table.Cell>
-                      <Table.Cell className="whitespace-nowrap text-right font-mono tabular-nums">{requestCreditCell(e)}</Table.Cell>
-                      <Table.Cell><span className="select-all font-mono text-xs text-muted">{e.request_id || '—'}</span></Table.Cell>
+                      <Table.Cell className="whitespace-nowrap text-right font-mono text-xs tabular-nums">{fmtMs(e.duration_ms)}</Table.Cell>
+                      <Table.Cell className="whitespace-nowrap text-right font-mono text-xs tabular-nums"><Tokens e={e} /></Table.Cell>
+                      <Table.Cell className="whitespace-nowrap text-right font-mono text-xs tabular-nums">{requestCreditCell(e)}</Table.Cell>
                     </Table.Row>
                   ))}
                 </Table.Body>

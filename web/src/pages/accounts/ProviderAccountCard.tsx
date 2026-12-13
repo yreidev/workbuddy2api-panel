@@ -3,7 +3,8 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 import { useMemo, useState } from 'react'
-import { Button, Chip, Disclosure, Drawer, ProgressBar, Surface, Switch, toast, useMediaQuery } from '@heroui/react'
+import { Ellipsis } from '@gravity-ui/icons'
+import { Button, Chip, Disclosure, Drawer, Dropdown, Label, ProgressBar, Switch, toast, useMediaQuery } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { BusyButton } from '../../components/Feedback'
 import { ProviderQuotaDetails } from '../../components/ProviderQuota'
@@ -73,9 +74,9 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
   const total = snapshot?.total
   const cooling = !!a.cool_until && Date.parse(a.cool_until) > now
   const targets = a.targets.map(targetName).join(' / ')
-  const status = a.disabled ? '已停止派发' : a.paused ? '暂停选号' : a.error ? '需要处理' : cooling ? '冷却中' : '已启用'
+  const status = a.disabled ? '已停止派发' : a.paused ? '暂停选号' : a.error ? '需要处理' : cooling ? '冷却中' : '可用'
   const color = a.disabled ? 'danger' : a.paused ? 'default' : a.error ? 'danger' : cooling ? 'warning' : 'success'
-  const ring = color === 'danger' ? 'ring-1 ring-danger/40' : color === 'warning' || proxy?.blocked ? 'ring-1 ring-warning/40' : a.paused ? 'ring-1 ring-border' : ''
+  const ring = color === 'danger' ? 'ring-1 ring-danger/45' : color === 'warning' || proxy?.blocked ? 'ring-1 ring-warning/45' : a.paused ? 'ring-1 ring-border' : ''
   const requests = usage?.requests ?? 0
   const failed = usage?.failed ?? 0
   const tokens = usage?.tokensKnown ? formatTokenCount(usage.tokens) + ' tok' : 'Token 未知'
@@ -83,22 +84,37 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
 
   return <>
     <AccountCardLayout name={a.name} ring={ring} selected={selected} onSelect={onSelect} onOpen={() => setOpen(true)}
-      heading={<div className="min-w-0">
-        <div className="truncate font-medium">{a.name}</div>
-        <div className="truncate text-xs text-muted">{targets}</div>
+      heading={<div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-medium leading-5">{a.name}</div>
+        <div className="mt-0.5 truncate text-xs leading-4.5 text-muted">{targets}</div>
       </div>}
-      status={<Chip size="sm" variant="soft" color={color}>{status}</Chip>}
-      actions={<div className="flex flex-wrap items-center">
-        {canCheckin && <Button size="sm" variant="ghost" className="px-2" isPending={checkingIn} onPress={() => void runCheckin()}>{doneToday ? '已签' : '签到'}</Button>}
-        <Button size="sm" variant="ghost" className="px-2" aria-label="刷新额度" isPending={quota.query.isFetching || quota.refresh.isPending} onPress={() => quota.refresh.mutate()}>额度</Button>
-        <Button size="sm" variant="ghost" className="px-2" onPress={onEdit}>设置</Button>
-        <Button size="sm" variant="ghost" className="px-2" onPress={onTest}>测活</Button>
-        <Button size="sm" variant="ghost" className="px-2 text-danger" onPress={onRemove}>移除</Button>
+      status={color === 'success'
+        ? <span className="shrink-0 px-1.5 text-xs font-medium text-success">{status}</span>
+        : <Chip size="sm" variant="soft" color={color}>{status}</Chip>}
+      actions={<div className="flex items-center justify-between gap-1">
+        <div className="flex flex-wrap items-center gap-0.5">
+          {canCheckin && <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" isPending={checkingIn} onPress={() => void runCheckin()}>{doneToday ? '已签' : '签到'}</Button>}
+          <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" aria-label="刷新额度" isPending={quota.query.isFetching || quota.refresh.isPending} onPress={() => quota.refresh.mutate()}>额度</Button>
+          <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onPress={onEdit}>编辑</Button>
+          <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onPress={onTest}>测活</Button>
+        </div>
+        <Dropdown>
+          <Button isIconOnly size="sm" variant="ghost" aria-label="更多操作" className="size-7 min-w-7 text-muted">
+            <Ellipsis className="size-4" />
+          </Button>
+          <Dropdown.Popover placement="bottom end">
+            <Dropdown.Menu onAction={(k) => { if (k === 'remove') onRemove() }}>
+              <Dropdown.Item id="remove" textValue="移除账号" variant="danger">
+                <Label>移除账号</Label>
+              </Dropdown.Item>
+            </Dropdown.Menu>
+          </Dropdown.Popover>
+        </Dropdown>
       </div>}>
-      {(a.error || proxy?.blocked) && <Surface className="flex flex-col gap-1 rounded-xl px-3 py-2">
-        {a.error && <span className="line-clamp-2 break-all text-xs text-danger">{a.error}</span>}
-        {proxy?.blocked && <span className="line-clamp-2 break-all text-xs text-warning">{proxy.blocked}</span>}
-      </Surface>}
+      {(a.error || proxy?.blocked) && <div className={`flex flex-col gap-1 rounded-xl px-2.5 py-2 ${a.error ? 'bg-danger-soft/55' : 'bg-warning-soft/55'}`}>
+        {a.error && <span className="line-clamp-2 break-all text-xs leading-5 text-danger">{a.error}</span>}
+        {proxy?.blocked && <span className="line-clamp-2 break-all text-xs leading-5 text-warning">{proxy.blocked}</span>}
+      </div>}
       <div className="grid grid-cols-2 gap-3 text-sm">
         <div className="flex min-w-0 flex-col gap-1">
           <span className="break-words font-mono text-sm tabular-nums" aria-label="官方剩余额度与总额">
@@ -117,9 +133,10 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
           <span>模型 {visibleModels.length}{blockedModelCount > 0 ? `/${a.models.length}` : ''} 个</span>
         </div>
       </div>
-      <div className="flex flex-wrap gap-1">
-        <Chip size="sm" variant="soft" color="accent">{requests} 次</Chip>
-        <Chip size="sm" variant="soft" color="accent">{!!usage?.tokensKnown && usage.tokensKnown < requests && '已知 '}{tokens}</Chip>
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg bg-surface-secondary/70 px-2 py-1 text-xs leading-4.5 tabular-nums text-foreground/85">
+        <span>{requests} 次</span>
+        <span className="text-border" aria-hidden="true">·</span>
+        <span>{!!usage?.tokensKnown && usage.tokensKnown < requests && '已知 '}{tokens}</span>
       </div>
       {groupNames && <p className="text-xs text-muted">分组：{groupNames}</p>}
       {a.proxy_id && <p className="break-all text-xs text-muted">代理：{proxy?.proxy_name || a.proxy_id}</p>}

@@ -20,7 +20,7 @@ import type { KeyedUsage, UsagePoint, UsageResp } from '../../lib/types'
 import { chartPoints, chartStats, dayBoundaries, matchesUsageFilter, minGap, nearestTicks, share, tickLabel, usageTokenText, type ChartPoint } from '../../lib/usage'
 import { ChartTooltipCard, ChartTooltipRow } from '../../components/ChartTooltip'
 import { BusyButton, Empty, Loaded } from '../../components/Feedback'
-import { MixBar, Panel, Stat } from '../../components/Panel'
+import { MixBar, InfoTip, MetricStrip, Panel, Stat } from '../../components/Panel'
 import { TimeRangePicker } from '../../components/TimeRangePicker'
 import { CreditHistory } from './CreditHistory'
 import { TargetSelect } from '../../components/TargetSelect'
@@ -51,20 +51,28 @@ export function UsagePage() {
   return (
     <>
       <Panel
-        title="用量总览"
-        desc={d && [
-          windowText,
-          d.buckets + ' 个分桶',
-          d.since && '数据自 ' + d.since.replace('T', ' '),
-          d.file_bytes && '文件 ' + (d.file_bytes / 1024).toFixed(1) + ' KB',
-        ].filter(Boolean).join(' · ')}
+        title={
+          <span className="inline-flex items-center gap-1">
+            用量总览
+            {d && (
+              <InfoTip label="用量账本信息">
+                {[
+                  d.buckets + ' 个分桶',
+                  d.since && '数据自 ' + echo(d.since),
+                  d.file_bytes && '文件大小 ' + (d.file_bytes / 1024).toFixed(1) + ' KB',
+                ].filter(Boolean).join('\n')}
+              </InfoTip>
+            )}
+          </span>
+        }
+        desc={d ? windowText : undefined}
         actions={
-          <>
+          <div className="grid w-full grid-cols-2 items-center gap-2 sm:flex sm:w-auto sm:flex-wrap">
             {showTarget && <TargetSelect compact label="按上游筛选" value={target || 'all'} onChange={(v) => setTarget(v === 'all' ? '' : v)} targets={[{ id: 'all', name: '全部上游' }, ...TARGETS]} />}
             <KeyFilter value={key} onChange={setKey} showSources={showKeySources} />
             <TimeRangePicker value={range} onChange={setRange} />
-            <BusyButton size="sm" variant="secondary" busy={query.isFetching} onPress={() => void query.refetch()}>刷新</BusyButton>
-          </>
+            <BusyButton size="sm" variant="secondary" className="h-9" busy={query.isFetching} onPress={() => void query.refetch()}>刷新</BusyButton>
+          </div>
         }
         contentClassName="flex flex-col gap-4"
       >
@@ -125,20 +133,21 @@ function Totals({ u }: { u: UsageResp }) {
   const reqs = t.requests || 0, errs = t.errors || 0
   const pp = share(t.prompt_tokens, t.total_tokens), cp = share(t.completion_tokens, t.total_tokens)
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
-      <Stat label="请求数" value={fmtTok(reqs)} icon={<Pulse className="size-4" />} sub={errs ? `其中失败 ${errs} 次` : '全部成功'} />
-      <Stat label="总 token" value={usageTokenText(t, t.total_tokens)} icon={<ChartColumn className="size-4" />} sub={`prompt ${pct(pp)} · completion ${pct(cp)}`}>
+    <MetricStrip className="grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
+      <Stat bare label="请求数" value={fmtTok(reqs)} icon={<Pulse className="size-4" />} sub={errs ? `其中失败 ${errs} 次` : '全部成功'} />
+      <Stat bare label="总 token" value={usageTokenText(t, t.total_tokens)} icon={<ChartColumn className="size-4" />} sub={`prompt ${pct(pp)} · completion ${pct(cp)}`}>
         <MixBar prompt={t.prompt_tokens} completion={t.completion_tokens} total={t.total_tokens} className="mt-1" />
       </Stat>
-      <Stat label="prompt" value={usageTokenText(t, t.prompt_tokens)} sub={'占比 ' + pct(pp)} />
-      <Stat label="completion" value={usageTokenText(t, t.completion_tokens)} sub={'占比 ' + pct(cp)} />
+      <Stat bare label="prompt" value={usageTokenText(t, t.prompt_tokens)} sub={'占比 ' + pct(pp)} />
+      <Stat bare label="completion" value={usageTokenText(t, t.completion_tokens)} sub={'占比 ' + pct(cp)} />
       <Stat
+        bare
         label="失败尝试" value={errs} tone={errs ? 'warning' : undefined}
         icon={errs ? <ShieldExclamation className="size-4" /> : undefined}
         sub={reqs ? '成功率 ' + pct((reqs - errs) / reqs * 100) : '—'}
       />
-      <Stat label="平均延迟" value={fmtMs(t.avg_latency_ms)} icon={<Thunderbolt className="size-4" />} sub={t.avg_tokens_per_second ? '吐字 ' + fmtRate(t.avg_tokens_per_second) : '无速率样本'} />
-    </div>
+      <Stat bare label="平均延迟" value={fmtMs(t.avg_latency_ms)} icon={<Thunderbolt className="size-4" />} sub={t.avg_tokens_per_second ? '吐字 ' + fmtRate(t.avg_tokens_per_second) : '无速率样本'} />
+    </MetricStrip>
   )
 }
 
@@ -173,8 +182,11 @@ function UsageChart({ series }: { series: UsagePoint[] }) {
         <span className="text-muted tabular-nums">
           {pts.length} 个点 · 峰值 {fmtTok(stats.peak.total)} @ {tickLabel(stats.peak)} · 均值 {fmtTok(stats.avg)}
         </span>
-        <span className="ml-auto flex items-center gap-1.5 text-muted"><span className="size-2.5 rounded-sm bg-(--viz-1)" />prompt</span>
-        <span className="flex items-center gap-1.5 text-muted"><span className="size-2.5 rounded-sm bg-(--viz-2)" />completion</span>
+        <span className="ml-auto flex items-center gap-3 text-muted">
+          <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-(--viz-1)" />prompt</span>
+          <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-(--viz-2)" />completion</span>
+          {pts.length > 1 && <span className="hidden items-center gap-1.5 sm:flex"><span className="w-3 border-t border-dashed border-muted" />均值</span>}
+        </span>
       </div>
       <ResponsiveContainer width="100%" height={220}>
         <BarChart data={pts} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
@@ -189,12 +201,9 @@ function UsageChart({ series }: { series: UsagePoint[] }) {
           {dayBoundaries(pts).map((x) => <ReferenceLine key={x} x={x - pad} stroke="var(--separator)" />)}
           <Bar dataKey="prompt" stackId="tok" fill="var(--viz-1)" stroke="var(--surface)" strokeWidth={seam} maxBarSize={30} isAnimationActive={!reducedMotion} animationDuration={420} />
           <Bar dataKey="completion" stackId="tok" fill="var(--viz-2)" stroke="var(--surface)" strokeWidth={seam} maxBarSize={30} radius={[4, 4, 0, 0]} isAnimationActive={!reducedMotion} animationDuration={420} />
-          {/* 均值参考线：一眼看出哪根异常高；只有一个点（均值 = 峰值）时不画 */}
+          {/* 均值参考线：数值已在图头展示，不再在柱体上方叠压文字 */}
           {pts.length > 1 && (
-            <ReferenceLine
-              y={stats.avg} stroke="var(--muted)" strokeDasharray="4 4"
-              label={{ value: '均值 ' + fmtTok(stats.avg), position: 'insideTopLeft', fill: 'var(--muted)', fontSize: 11 }}
-            />
+            <ReferenceLine y={stats.avg} stroke="var(--muted)" strokeDasharray="4 4" />
           )}
         </BarChart>
       </ResponsiveContainer>
@@ -293,7 +302,9 @@ function UsageTable({ kind, rows }: { kind: UsageKind; rows: KeyedUsage[] }) {
                   {kind === 'account' ? (
                     <div className="flex flex-col">
                       <span className="font-medium">{names.name(r.key, r.extra)}</span>
-                      {names.name(r.key, r.extra) !== r.key.slice(0, 8) && <span className="font-mono text-xs text-muted">{r.key.slice(0, 8)}</span>}
+                      {names.name(r.key, r.extra) !== r.key && (
+                        <span className="font-mono text-xs text-muted">{r.key.length > 16 ? r.key.slice(0, 16) + '…' : r.key}</span>
+                      )}
                     </div>
                   ) : kind === 'key' ? (
                     <div className="flex flex-col">

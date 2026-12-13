@@ -20,13 +20,15 @@ export function HiddenModels() {
   const query = useConfig()
   return (
     <Panel
-      title="对外隐藏的模型"
-      desc="这里的模型不出现在 /v1/models 里，点名调用回 400 model_unavailable。"
-      actions={
-        <InfoTip label="匹配规则">
-          {'完整产品／地区前缀只隐藏对应上游，例如 qoder:cn:模型名。cn: / global: 和不带前缀的名字继续只作用于 WorkBuddy；裸名同时隐藏其两个地区。\n精确匹配、区分大小写，不认通配。\n按模型路由改写后的完整模型名判断，和客户端密钥白名单叠加。\n加一项、删一项都立即保存生效。'}
-        </InfoTip>
+      title={
+        <span className="inline-flex items-center gap-1">
+          对外隐藏的模型
+          <InfoTip label="匹配规则">
+            {'完整产品／地区前缀只隐藏对应上游，例如 qoder:cn:模型名。cn: / global: 和不带前缀的名字继续只作用于 WorkBuddy；裸名同时隐藏其两个地区。\n精确匹配、区分大小写，不认通配。\n按模型路由改写后的完整模型名判断，和客户端密钥白名单叠加。\n加一项、删一项都立即保存生效。'}
+          </InfoTip>
+        </span>
       }
+      desc="这里的模型不出现在 /v1/models 里，点名调用回 400 model_unavailable。"
       contentClassName="flex flex-col gap-3"
     >
       <Loaded query={query} rows={1}>

@@ -3,56 +3,145 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 import type { ReactNode } from 'react'
-import { Button, Tooltip } from '@heroui/react'
+import { Ellipsis } from '@gravity-ui/icons'
+import { Button, Dropdown, Label, Separator, Tooltip } from '@heroui/react'
 import { isFrozen, type Health } from '../../lib/accounts'
 import type { Account } from '../../lib/types'
 import type { AccountAction } from './useAccountActions'
 
 /**
- * 一排操作按钮（口径同上游旧面板）：禁用或冷却中给「解冻」，否则在「暂停选号 / 恢复选号」间切换；
- * 没禁用的号都给「禁用」。企业版没有个人成长体系（签到上游 400、成长任务 403），
- * 不给「签到」「任务」，「余额」改叫「额度」（刷新分配给这个号的企业额度）。
- * 国际版没有签到活动（上游 400「签到活动未开启或已过期」），也不给「签到」。
+ * 账号操作按钮组：
+ * - 表格（nowrap）：仅内联保留「恢复类动作（解冻/恢复选号）+ 测活」，其余收纳进「更多 ···」下拉菜单，
+ *   彻底解决 1440px 宽屏下右侧操作列被裁切的问题，并隔离高危「移除」。
+ * - 卡片（compact）：常用运维按钮（签到/余额/任务/测活 + 恢复）平铺，低频与破坏性操作（暂停选号/禁用/移除）
+ *   收纳到右侧「更多 ···」菜单，避免与主按钮视觉打架或误点移除。
+ * - 抽屉底栏（默认）：完整展示所有操作（含导出凭证），高危「移除」置于最末。
  */
 export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }: {
   a: Account
   health: Health
-  /** 表格里一行放下，不折行（卡片和抽屉里允许折行） */
+  /** 表格模式：一行紧凑展示，低频项收进更多菜单 */
   nowrap?: boolean
-  /** 按钮收紧间距（卡片用，按钮之间不留空隙，靠按钮自身的内边距隔开），放不下照样折行 */
+  /** 卡片模式：常用按钮内联，破坏性操作收进更多菜单 */
   compact?: boolean
-  /** 额外按钮（如抽屉里的「导出凭证」），放在「移除」之前，让危险操作留在最后 */
+  /** 额外按钮（如抽屉里的「导出凭证」），放在「移除」之前 */
   extra?: ReactNode
   busy: string | null
   run: (a: Account, action: AccountAction) => void
 }) {
-  const btn = (action: AccountAction, label: string, opts: { variant?: 'ghost' | 'primary'; className?: string; ariaLabel?: string } = {}) => (
+  const frozen = isFrozen(health)
+  const canCheckin = !a.enterprise && a.realm !== 'global'
+  const balanceLabel = a.enterprise ? '额度' : '余额'
+
+  const btn = (
+    action: AccountAction,
+    label: string,
+    opts: { variant?: 'ghost' | 'secondary'; className?: string; ariaLabel?: string } = {},
+  ) => (
     <Button
       size="sm"
       variant={opts.variant ?? 'ghost'}
       aria-label={opts.ariaLabel}
-      className={`${nowrap || compact ? 'px-2' : ''} ${opts.className ?? ''}`}
+      className={`h-7 ${nowrap || compact ? 'px-2 text-xs' : ''} ${opts.className ?? ''}`}
       isPending={busy === a.uid + ':' + action}
       onPress={() => run(a, action)}
     >
       {label}
     </Button>
   )
+
+  const recoveryBtn = frozen
+    ? btn('revive', '解冻', { variant: 'secondary', className: 'bg-accent-soft text-accent-soft-foreground' })
+    : a.paused
+      ? btn('resume', '恢复选号', { variant: 'secondary', className: 'bg-accent-soft text-accent-soft-foreground' })
+      : null
+
+  const moreMenu = (includeQuick: boolean) => (
+    <Dropdown>
+      <Button
+        isIconOnly
+        size="sm"
+        variant="ghost"
+        aria-label="更多操作"
+        className="size-7 min-w-7 text-muted"
+      >
+        <Ellipsis className="size-4" />
+      </Button>
+      <Dropdown.Popover placement="bottom end">
+        <Dropdown.Menu onAction={(k) => run(a, k as AccountAction)}>
+          {includeQuick && canCheckin ? (
+            <Dropdown.Item id="checkin" textValue={a.checkin_done ? '重新签到' : '签到'}>
+              <Label>{a.checkin_done ? '重新签到（今日已签）' : '签到'}</Label>
+            </Dropdown.Item>
+          ) : null}
+          {includeQuick ? (
+            <Dropdown.Item id="balance" textValue={`刷新${balanceLabel}`}>
+              <Label>刷新{balanceLabel}</Label>
+            </Dropdown.Item>
+          ) : null}
+          {includeQuick && !a.enterprise ? (
+            <Dropdown.Item id="tasks" textValue="成长任务">
+              <Label>成长任务</Label>
+            </Dropdown.Item>
+          ) : null}
+          {!frozen && !a.paused ? (
+            <Dropdown.Item id="pause" textValue="暂停选号">
+              <Label>暂停选号</Label>
+            </Dropdown.Item>
+          ) : null}
+          {!a.disabled ? (
+            <Dropdown.Item id="disable" textValue="禁用">
+              <Label>禁用</Label>
+            </Dropdown.Item>
+          ) : null}
+          <Separator className="my-1" />
+          <Dropdown.Item id="remove" textValue="移除" variant="danger">
+            <Label>移除账号</Label>
+          </Dropdown.Item>
+        </Dropdown.Menu>
+      </Dropdown.Popover>
+    </Dropdown>
+  )
+
+  if (nowrap) {
+    return (
+      <div className="flex flex-nowrap items-center justify-end gap-0.5">
+        {recoveryBtn}
+        {btn('liveness', '测活', { ariaLabel: '测活：给这个号发一条最短的对话，看它现在能不能用' })}
+        {moreMenu(true)}
+      </div>
+    )
+  }
+
+  if (compact) {
+    return (
+      <div className="flex items-center justify-between gap-1">
+        <div className="flex flex-wrap items-center gap-0.5">
+          {canCheckin && (a.checkin_done
+            ? btn('checkin', '已签', { className: 'text-muted', ariaLabel: '今日已签到，点击重新签到并刷新余额' })
+            : btn('checkin', '签到'))}
+          {btn('balance', balanceLabel, { ariaLabel: a.enterprise ? '刷新企业版分配额度' : '刷新余额' })}
+          {!a.enterprise && btn('tasks', '任务')}
+          {btn('liveness', '测活', { ariaLabel: '测活：给这个号发一条最短的对话，看它现在能不能用' })}
+          {recoveryBtn}
+        </div>
+        {moreMenu(false)}
+      </div>
+    )
+  }
+
   return (
-    <div className={`flex items-center ${nowrap ? 'flex-nowrap gap-0.5' : compact ? 'flex-wrap' : 'flex-wrap gap-1'}`}>
-      {/* 今日已签仍可点：重新签到会顺带刷新余额 */}
-      {!a.enterprise && a.realm !== 'global' && (a.checkin_done ? btn('checkin', '已签', { className: 'text-muted', ariaLabel: '今日已签到，点击重新签到并刷新余额' }) : btn('checkin', '签到'))}
-      {a.enterprise ? btn('balance', '额度', { ariaLabel: '刷新企业版分配额度' }) : btn('balance', '余额')}
+    <div className="flex flex-wrap items-center gap-1">
+      {canCheckin && (a.checkin_done ? btn('checkin', '已签', { className: 'text-muted', ariaLabel: '今日已签到，点击重新签到并刷新余额' }) : btn('checkin', '签到'))}
+      {btn('balance', balanceLabel, { ariaLabel: a.enterprise ? '刷新企业版分配额度' : '刷新余额' })}
       {!a.enterprise && btn('tasks', '任务')}
       {btn('liveness', '测活', { ariaLabel: '测活：给这个号发一条最短的对话，看它现在能不能用' })}
-      {isFrozen(health) ? btn('revive', '解冻', { variant: 'primary' })
-        : a.paused ? btn('resume', '恢复选号', { variant: 'primary' })
-        : (
-          <Tooltip delay={300}>
-            {btn('pause', '暂停选号')}
-            <Tooltip.Content>{a.enterprise ? '退出选号，但照常保活 / 刷新额度' : '退出选号，但照常签到 / 活跃上报 / 保活 / 刷新余额'}</Tooltip.Content>
-          </Tooltip>
-        )}
+      {recoveryBtn ?? (
+        <Tooltip delay={300}>
+          {btn('pause', '暂停选号')}
+          <Tooltip.Content>{a.enterprise ? '退出选号，但照常保活 / 刷新额度' : '退出选号，但照常签到 / 活跃上报 / 保活 / 刷新余额'}</Tooltip.Content>
+        </Tooltip>
+      )}
       {!a.disabled && btn('disable', '禁用')}
       {extra}
       {btn('remove', '移除', { className: 'text-danger' })}

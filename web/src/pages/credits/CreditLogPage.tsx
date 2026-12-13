@@ -15,7 +15,7 @@ import { retentionText, storageProblem, storageSummary } from '../../lib/storage
 import { initialRange } from '../../lib/timerange'
 import type { CreditEarning, CreditLogResp, CreditSum } from '../../lib/types'
 import { BusyButton, Empty, Loaded } from '../../components/Feedback'
-import { Panel, Stat } from '../../components/Panel'
+import { InfoTip, MetricStrip, Panel, Stat } from '../../components/Panel'
 import { TimeRangePicker } from '../../components/TimeRangePicker'
 
 const LIMITS = [100, 500, 2000]
@@ -62,9 +62,17 @@ export function CreditLogPage() {
   return (
     <>
       <Panel
-        title={multiPlatform ? 'WorkBuddy 积分获取' : '积分获取'}
-        desc={['只记领到的积分，扣除见「用量 → 积分扣除历史」', st && retentionText(st.retention_days), st && storageSummary('credit', st), storageProblem(st)]
-          .filter(Boolean).join(' · ')}
+        title={
+          <span className="inline-flex items-center gap-1">
+            {multiPlatform ? 'WorkBuddy 积分获取' : '积分获取'}
+            {st && (
+              <InfoTip label="积分留存信息">
+                {[retentionText(st.retention_days), storageSummary('credit', st), storageProblem(st)].filter(Boolean).join('\n')}
+              </InfoTip>
+            )}
+          </span>
+        }
+        desc="只记领到的积分，扣除见「用量 → 积分扣除历史」"
         actions={
           <>
             <Pick label="按账号筛选" value={uid} options={accounts} onChange={setUid} className="w-40" />
@@ -97,19 +105,20 @@ export function CreditLogPage() {
 
 function Totals({ d }: { d: CreditLogResp }) {
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
-      <Stat label="领到积分" value={plus(d.total)} tone="success" sub={`${d.count} 笔 · ${d.by_account.length} 个账号`} />
-      {d.by_source.map((s) => <Stat key={s.key} label={earnLabel(s.key)} value={plus(s.credit)} sub={`${s.count} 笔`} />)}
-    </div>
+    <MetricStrip className="grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
+      <Stat bare label="领到积分" value={plus(d.total)} tone="success" sub={`${d.count} 笔 · ${d.by_account.length} 个账号`} />
+      {d.by_source.map((s) => <Stat bare key={s.key} label={earnLabel(s.key)} value={plus(s.credit)} sub={`${s.count} 笔`} />)}
+    </MetricStrip>
   )
 }
 
 function AccountCell({ uid, nickname, realm }: { uid: string; nickname?: string; realm?: string }) {
   const names = useAccountNames()
+  const shortUid = uid.length > 16 ? uid.slice(0, 16) + '…' : uid
   return (
     <div className="flex flex-col">
       <span className="font-medium">{names.name(uid, nickname)}</span>
-      <span className="font-mono text-xs text-muted">{[realm, uid.slice(0, 8)].filter(Boolean).join(' · ')}</span>
+      <span className="font-mono text-xs text-muted">{[realm, shortUid].filter(Boolean).join(' · ')}</span>
     </div>
   )
 }

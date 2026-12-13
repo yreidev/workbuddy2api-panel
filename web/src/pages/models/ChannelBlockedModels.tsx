@@ -23,13 +23,15 @@ export function ChannelBlockedModels() {
   const query = useConfig()
   return (
     <Panel
-      title="渠道级禁用的模型"
-      desc="在指定渠道维度禁止承接匹配的模型，对该渠道下所有存量及新导入账号自动生效。"
-      actions={
-        <InfoTip label="匹配与调度规则">
-          {'支持 * 通配（任意长度），不区分大小写，例如 global:gpt-* 或 traework:cn:glm-5.4。\n与「对外隐藏的模型」不同：开启跨域负载均衡时，不带前缀的裸模型请求会自动避开被禁用的域而走另一可用域；若该渠道下所有模型调用被禁，/v1/models 也不再列出该渠道条目。\n加一项、删一项都立即保存生效。'}
-        </InfoTip>
+      title={
+        <span className="inline-flex items-center gap-1">
+          渠道级禁用的模型
+          <InfoTip label="匹配与调度规则">
+            {'支持 * 通配（任意长度），不区分大小写，例如 global:gpt-* 或 traework:cn:glm-5.4。\n与「对外隐藏的模型」不同：开启跨域负载均衡时，不带前缀的裸模型请求会自动避开被禁用的域而走另一可用域；若该渠道下所有模型调用被禁，/v1/models 也不再列出该渠道条目。\n加一项、删一项都立即保存生效。'}
+          </InfoTip>
+        </span>
       }
+      desc="在指定渠道维度禁止承接匹配的模型，对该渠道下所有存量及新导入账号自动生效。"
       contentClassName="flex flex-col gap-3"
     >
       <Loaded query={query} rows={1}>

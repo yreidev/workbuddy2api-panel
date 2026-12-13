@@ -22,8 +22,8 @@ export const LEVEL_FILTERS = ['all', 'warn', 'error'] as const
 export type LevelFilter = (typeof LEVEL_FILTERS)[number]
 
 export function logLevel(text: string): LogLevel {
-  if (/error|失败|错误/.test(text)) return 'error'
-  if (/warn|冷却|熔断/.test(text)) return 'warn'
+  if (/error|失败|错误/i.test(text)) return 'error'
+  if (/warn|冷却|熔断/i.test(text)) return 'warn'
   return 'info'
 }
 

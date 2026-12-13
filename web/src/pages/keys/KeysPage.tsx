@@ -126,9 +126,9 @@ function AdminKeyPanel({ adminKeySet, usage, onOpenUsage, onOpenConfig }: {
       title={
         <span className="flex items-center gap-2">
           管理员密钥
-          <Chip size="sm" variant="soft" color={adminKeySet ? 'success' : 'default'}>
-            {adminKeySet ? '启用中' : '未设置 · 历史记录'}
-          </Chip>
+          {adminKeySet
+            ? <span className="text-xs font-medium text-success">启用中</span>
+            : <Chip size="sm" variant="soft" color="default">未设置 · 历史记录</Chip>}
         </span>
       }
       desc="即配置页的 api_key，用于登录管理面板或直接调用全部接口；不受限额、白名单与分组约束。用量聚合自时序账本（受用量保留天数与清空操作影响）。"
@@ -207,12 +207,14 @@ function KeyRow({ k, onEdit, onShowGuide, onOpenUsage }: { k: ApiKey; onEdit: ()
 
   const expMs = timeMs(k.expires_at)
   return (
-    <Surface<'li'> variant="secondary" render={(props) => <li {...props} />} className="flex flex-col gap-3 rounded-2xl p-3">
+    <li className="flex flex-col gap-3 rounded-xl bg-surface-secondary/55 p-3.5">
       <div className="flex flex-wrap items-start gap-2">
         <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium break-all">{k.name}</span>
-            <Chip size="sm" variant="soft" color={status.color}>{status.label}</Chip>
+            {status.color === 'success'
+              ? <span className="text-xs font-medium text-success">{status.label}</span>
+              : <Chip size="sm" variant="soft" color={status.color}>{status.label}</Chip>}
           </div>
           {k.note && <p className="text-sm whitespace-pre-line text-muted">{k.note}</p>}
         </div>
@@ -296,7 +298,7 @@ function KeyRow({ k, onEdit, onShowGuide, onOpenUsage }: { k: ApiKey; onEdit: ()
         </div>
       </div>
       {confirmEl}
-    </Surface>
+    </li>
   )
 }
 

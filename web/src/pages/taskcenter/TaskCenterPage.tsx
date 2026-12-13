@@ -119,6 +119,8 @@ export function TaskCenterPage() {
 
   const groups = showQueue ? groupsFromQueue(q?.items || []) : scan.data ? groupsFromScan(scan.data.accounts || []) : null
   const total = groups?.reduce((n, g) => n + g.rows.length, 0) ?? 0
+  const hasPending = !showQueue && groups !== null && total > 0
+  const confirmedEmpty = !showQueue && groups !== null && total === 0
 
   return (
     <>
@@ -142,14 +144,19 @@ export function TaskCenterPage() {
                 </ListBox>
               </Select.Popover>
             </Select>
-            <BusyButton size="sm" variant="secondary" busy={scan.isFetching} onPress={() => void doScan()}>
+            <BusyButton
+              size="sm"
+              variant={hasPending ? 'secondary' : 'primary'}
+              busy={scan.isFetching}
+              onPress={() => void doScan()}
+            >
               {scan.isFetching ? '扫描中…' : '扫描待办'}
             </BusyButton>
             <BusyButton
               size="sm"
-              variant="primary"
+              variant={hasPending ? 'primary' : 'secondary'}
               busy={starting}
-              isDisabled={!!q?.running}
+              isDisabled={!!q?.running || confirmedEmpty}
               onPress={() => ask({
                 title: '执行全部待办？',
                 body: `扫描全部账号待办并排队执行（账号并发 ${conc}，账号内串行）。含真实对话的任务耗时较长。`,
@@ -166,9 +173,18 @@ export function TaskCenterPage() {
       >
         {showQueue && q && <QueueProgress q={q} />}
         {groups === null ? (
-          <Empty title="还没有扫描过">扫描所有账号的成长任务待办，把没做的和已达标没领奖的排成一列，一键执行。</Empty>
+          <Empty
+            title="还没有扫描过"
+            action={
+              <BusyButton size="sm" variant="secondary" busy={scan.isFetching} onPress={() => void doScan()}>
+                {scan.isFetching ? '扫描中…' : '立即扫描待办'}
+              </BusyButton>
+            }
+          >
+            扫描全部账号的成长任务待办，按顺序排队完成并领取奖励。
+          </Empty>
         ) : groups.length === 0 ? (
-          <Empty title="没有待办任务 🎉">全部账号的成长任务都已完成，明日再来。</Empty>
+          <Empty title="没有待办任务">全部账号的成长任务都已完成，明日再来。</Empty>
         ) : (
           groups.map((g) => (
             <section key={g.uid} className="flex flex-col">

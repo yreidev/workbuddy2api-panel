@@ -5,7 +5,7 @@
 // 账号分组（账号池页下方）：建、改名、写备注、删；每组看有几个号、哪些客户端密钥限定了它，点「筛选」只看组里的号。
 // 号进出分组在账号详情里改，或多选后批量加进、退出。分组本身不影响选号，客户端密钥限定了分组才只用组里的号。
 import { useState } from 'react'
-import { Button, Card, Description, FieldError, Input, Label, Modal, Tag, TagGroup, TextField, toast } from '@heroui/react'
+import { Button, Description, FieldError, Input, Label, Modal, Tag, TagGroup, TextField, toast } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { post } from '../../lib/api'
 import { toastError, useLast } from '../../lib/hooks'
@@ -63,22 +63,22 @@ export function GroupsPanel({ groups, onFilter }: { groups: Group[]; onFilter: (
       {groups.length > 0 && (
         <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr))]">
           {groups.map((g) => (
-            <Card key={g.id} variant="secondary" className="gap-2 p-4">
+            <div key={g.id} className="flex flex-col gap-2 rounded-xl bg-surface-secondary/55 p-3.5">
               <span className="truncate font-medium">{g.name}</span>
               {g.note && <span className="line-clamp-2 text-sm text-muted">{g.note}</span>}
               <span className="text-sm">{g.accounts} 个号</span>
               {!!g.blocked_models?.length && (
-                <span className="line-clamp-2 break-all text-xs text-warning">
+                <span className="line-clamp-2 break-all text-xs leading-5 text-warning">
                   不接 {g.blocked_models.length} 项：{g.blocked_models.join('、')}
                 </span>
               )}
               <span className="text-xs text-muted">{g.keys.length ? '限定它的密钥：' + g.keys.join('、') : '没有密钥限定它'}</span>
-              <div className="-mx-1 mt-auto flex flex-wrap gap-1">
+              <div className="-mx-1 mt-auto flex flex-wrap gap-1 pt-1">
                 <Button size="sm" variant="ghost" isDisabled={g.accounts === 0} onPress={() => onFilter(g.id)}>筛选</Button>
-                <Button size="sm" variant="ghost" onPress={() => setEdit(g)}>改</Button>
-                <Button size="sm" variant="ghost" className="text-danger" onPress={() => remove(g)}>删</Button>
+                <Button size="sm" variant="ghost" onPress={() => setEdit(g)}>编辑</Button>
+                <Button size="sm" variant="ghost" className="text-danger" onPress={() => remove(g)}>删除</Button>
               </div>
-            </Card>
+            </div>
           ))}
         </div>
       )}

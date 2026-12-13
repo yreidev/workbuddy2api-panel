@@ -23,7 +23,7 @@ export function Panel({ title, desc, actions, children, className = '', contentC
             {title && <Card.Title>{title}</Card.Title>}
             {desc && <Card.Description>{desc}</Card.Description>}
           </div>
-          {actions && <div className="ml-auto flex flex-wrap items-center gap-2">{actions}</div>}
+          {actions && <div className="flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto">{actions}</div>}
         </Card.Header>
       )}
       {children !== undefined && <Card.Content className={contentClassName}>{children}</Card.Content>}
@@ -31,8 +31,11 @@ export function Panel({ title, desc, actions, children, className = '', contentC
   )
 }
 
-/** 统计数字。icon 放右上角语义图标徽章，sub 放「占比 / 成功率」这类解释性的小字，children 放卡片内的构成条 */
-export function Stat({ label, value, tone, icon, sub, children, className = '' }: {
+/**
+ * 统一统计指标单元格：放进 MetricStrip（无外层独立卡片墙）或独立使用时保持一致的字重与排版层级。
+ * 数值用 22px font-medium + tabular-nums，靠尺度而非全员粗黑与标签拉开层次。
+ */
+export function Stat({ label, value, tone, icon, sub, children, className = '', bare = false }: {
   label: ReactNode
   value: ReactNode
   tone?: 'success' | 'warning' | 'danger'
@@ -40,26 +43,36 @@ export function Stat({ label, value, tone, icon, sub, children, className = '' }
   sub?: ReactNode
   children?: ReactNode
   className?: string
+  /** 置于 MetricStrip 内部时去掉外框，仅靠网格分隔 */
+  bare?: boolean
 }) {
-  const color = tone === 'success' ? 'text-success' : tone === 'warning' ? 'text-warning' : tone === 'danger' ? 'text-danger' : ''
-  const iconTone = tone === 'success' ? 'bg-success/12 text-success'
-    : tone === 'warning' ? 'bg-warning/12 text-warning'
-    : tone === 'danger' ? 'bg-danger/12 text-danger'
-    : 'bg-default text-muted'
+  const color = tone === 'success' ? 'text-success' : tone === 'warning' ? 'text-warning' : tone === 'danger' ? 'text-danger' : 'text-foreground'
+  const iconTone = tone === 'success' ? 'text-success'
+    : tone === 'warning' ? 'text-warning'
+    : tone === 'danger' ? 'text-danger'
+    : 'text-muted'
+  const shell = bare
+    ? `flex min-w-0 flex-col gap-1 px-4 py-3 ${className}`
+    : `flex min-w-0 flex-col gap-1 rounded-2xl border border-separator bg-surface px-4 py-3 ${className}`
   return (
-    <Card className={`gap-1 p-4 transition-[border-color,box-shadow] duration-200 hover:shadow-sm ${className}`}>
-      <div className="flex items-start justify-between gap-2">
-        <span className={`text-2xl font-semibold tabular-nums ${color}`}>{value}</span>
-        {icon && (
-          <span className={`flex size-8 shrink-0 items-center justify-center rounded-xl ${iconTone}`} aria-hidden="true">
-            {icon}
-          </span>
-        )}
+    <div className={shell}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-xs text-muted">{label}</span>
+        {icon && <span className={`shrink-0 ${iconTone}`} aria-hidden="true">{icon}</span>}
       </div>
-      <span className="text-xs text-muted">{label}</span>
+      <span className={`text-[22px] leading-7 font-medium tracking-tight tabular-nums ${color}`}>{value}</span>
       {children}
-      {sub && <span className="text-xs text-muted tabular-nums">{sub}</span>}
-    </Card>
+      {sub && <span className="text-xs leading-4.5 text-muted tabular-nums">{sub}</span>}
+    </div>
+  )
+}
+
+/** 紧凑指标条：把一组关联指标收纳进单个通透面块，用细分隔线代替满屏独立卡片墙 */
+export function MetricStrip({ children, className = '' }: { children: ReactNode; className?: string }) {
+  return (
+    <div className={`grid overflow-hidden rounded-2xl border border-separator bg-surface divide-y divide-separator/70 sm:divide-y-0 sm:divide-x ${className}`}>
+      {children}
+    </div>
   )
 }
 
@@ -69,7 +82,7 @@ export function MixBar({ prompt, completion, total, className = '' }: { prompt?:
   if (!t) return null
   const w = (v?: number) => Math.max(0, Math.min(100, Number(v || 0) / t * 100))
   return (
-    <span className={`flex h-1.5 w-full overflow-hidden rounded-full bg-surface-secondary ${className}`} aria-hidden="true">
+    <span className={`flex h-1 w-full overflow-hidden rounded-full bg-surface-secondary ${className}`} aria-hidden="true">
       <span className="h-full bg-(--viz-1)" style={{ width: w(prompt) + '%' }} />
       <span className="h-full bg-(--viz-2)" style={{ width: w(completion) + '%' }} />
     </span>

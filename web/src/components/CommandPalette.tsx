@@ -241,7 +241,7 @@ function CommandPaletteBody({
         </SearchField>
       </div>
 
-      <ScrollShadow ref={listRef} hideScrollBar className="max-h-80 px-2 py-2">
+      <ScrollShadow ref={listRef} className="max-h-80 px-2 py-2">
         {flatEntries.length === 0 ? (
           <EmptyState className="py-10 text-center text-sm text-muted">
             没有找到与「{query.trim()}」匹配的页面或操作
@@ -277,9 +277,10 @@ function CommandPaletteBody({
           <span>选择</span>
           <Kbd variant="light"><Kbd.Abbr keyValue="enter" /></Kbd>
           <span>执行</span>
+          {flatEntries.length > 7 && <span className="ms-1 text-muted">· 共 {flatEntries.length} 项，可滚动</span>}
         </span>
         <span className="flex items-center gap-1.5">
-          <Kbd variant="light"><Kbd.Abbr keyValue="escape" /></Kbd>
+          <Kbd variant="light"><Kbd.Content>Esc</Kbd.Content></Kbd>
           <span>关闭</span>
         </span>
       </div>

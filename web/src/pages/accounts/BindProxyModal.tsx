@@ -12,8 +12,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { post } from '../../lib/api'
 import { toastError, useLast } from '../../lib/hooks'
 import { bindSummary, defaultForLabels, loadText, poolSummary, proxyStatus } from '../../lib/proxies'
-import { qk, useAccountNames, useProxies } from '../../lib/queries'
-import type { ProxiesView, ProxyBindResult } from '../../lib/types'
+import { qk, useAccountNames, useOverview, useProxies } from '../../lib/queries'
+import type { ProxiesView, ProxyAccount, ProxyBindResult } from '../../lib/types'
 import { BusyButton, Empty, Loaded } from '../../components/Feedback'
 
 type Mode = 'pool' | 'proxy' | 'unbind'
@@ -40,8 +40,19 @@ export function BindProxyModal({ uids, onClose }: { uids: string[] | null; onClo
 
 function BindBody({ uids, onClose }: { uids: string[]; onClose: () => void }) {
   const query = useProxies()
+  const overview = useOverview()
   const view = query.data?.view
-  if (view && view.pools.length > 0) return <BindForm view={view} uids={uids} onClose={onClose} />
+  if (view && view.pools.length > 0) {
+    return (
+      <BindForm
+        view={view}
+        boundAccounts={query.data?.accounts ?? {}}
+        accountRealms={new Map((overview.data?.accounts ?? []).map((a) => [a.uid, a.realm || 'cn']))}
+        uids={uids}
+        onClose={onClose}
+      />
+    )
+  }
   return (
     <Modal.Body>
       <Loaded query={query} rows={3}>
@@ -51,12 +62,45 @@ function BindBody({ uids, onClose }: { uids: string[]; onClose: () => void }) {
   )
 }
 
-function BindForm({ view, uids, onClose }: { view: ProxiesView; uids: string[]; onClose: () => void }) {
+function pickInitialBind(
+  view: ProxiesView,
+  boundAccounts: Record<string, ProxyAccount>,
+  accountRealms: Map<string, string>,
+  uids: string[],
+): { mode: Mode; pool: string; proxy: string } {
+  const validPool = (id?: string) => (id && view.pools.some((p) => p.id === id) ? id : '')
+  // 按选中账号共同所属地区预选对应默认池，避免国际版账号误落到国内默认池
+  const realms = [...new Set(uids.map((uid) => accountRealms.get(uid)).filter((r): r is string => !!r))]
+  const realmDefault = realms.length === 1
+    ? view.pools.find((p) => p.default_for?.includes(realms[0]))?.id ?? ''
+    : ''
+  const fallbackPool = realmDefault || view.pools[0].id
+
+  if (uids.length === 1) {
+    const cur = boundAccounts[uids[0]]
+    if (cur?.manual && cur.proxy && view.proxies.some((p) => p.id === cur.proxy)) {
+      return { mode: 'proxy', pool: validPool(cur.pool) || fallbackPool, proxy: cur.proxy }
+    }
+    if (validPool(cur?.pool)) {
+      return { mode: 'pool', pool: validPool(cur?.pool), proxy: '' }
+    }
+  }
+  return { mode: 'pool', pool: fallbackPool, proxy: '' }
+}
+
+function BindForm({ view, boundAccounts, accountRealms, uids, onClose }: {
+  view: ProxiesView
+  boundAccounts: Record<string, ProxyAccount>
+  accountRealms: Map<string, string>
+  uids: string[]
+  onClose: () => void
+}) {
   const qc = useQueryClient()
   const names = useAccountNames()
-  const [mode, setMode] = useState<Mode>('pool')
-  const [pool, setPool] = useState(view.pools[0].id)
-  const [proxy, setProxy] = useState('')
+  const initial = pickInitialBind(view, boundAccounts, accountRealms, uids)
+  const [mode, setMode] = useState<Mode>(initial.mode)
+  const [pool, setPool] = useState(initial.pool)
+  const [proxy, setProxy] = useState(initial.proxy)
   const [busy, setBusy] = useState(false)
   const [errors, setErrors] = useState<string[]>([])
   const poolOf = (id: string) => view.pools.find((p) => p.id === id)

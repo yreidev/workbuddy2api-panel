@@ -14,7 +14,7 @@ import { cacheLevel, cacheRate, cacheRateText } from '../../lib/requests'
 import { targetName } from '../../lib/targets'
 import type { CreditUsage, UsageAgg, UsageResp } from '../../lib/types'
 import { Empty } from '../../components/Feedback'
-import { Panel, Stat } from '../../components/Panel'
+import { MetricStrip, Panel, Stat } from '../../components/Panel'
 
 type Kind = 'account' | 'model'
 
@@ -53,7 +53,7 @@ export function CreditHistory({ data }: { data: UsageResp }) {
   const rate = cacheRate(t.cache_hit_tokens, t.cache_miss_tokens)
   const units = t.credit_by_unit || (t.credit_samples ? [{ ...t, key: t.credit_unit || 'workbuddy:credits', unit: t.credit_unit }] : [])
   const single = units[0]
-  const cache = <Stat label="缓存命中率" value={cacheRateText(t.cache_hit_tokens, t.cache_miss_tokens)}
+  const cache = <Stat bare label="缓存命中率" value={cacheRateText(t.cache_hit_tokens, t.cache_miss_tokens)}
     tone={rate == null ? undefined : LEVEL_TONE[cacheLevel(rate)]} sub="上游前缀缓存命中 / (命中 + 未命中)" />
   return (
     <Panel
@@ -70,16 +70,16 @@ export function CreditHistory({ data }: { data: UsageResp }) {
     >
       {units.length <= 1 ? <>
         {single?.unit && single.unit !== 'workbuddy:credits' && <span className="text-sm font-medium">{creditUnitName(single.unit)}</span>}
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        <MetricStrip className="grid-cols-2 lg:grid-cols-5">
           <CreditStats data={single} workBuddy={!single?.unit || single.unit === 'workbuddy:credits'} />
           {cache}
-        </div>
+        </MetricStrip>
       </> : <>
-        {units.map((u) => <div key={u.key} className="flex flex-col gap-2 rounded-lg border border-separator p-3">
+        {units.map((u) => <div key={u.key} className="flex flex-col gap-2">
           <span className="text-sm font-medium">{creditUnitName(u.unit)}</span>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4"><CreditStats data={u} workBuddy={u.unit === 'workbuddy:credits'} /></div>
+          <MetricStrip className="grid-cols-2 lg:grid-cols-4"><CreditStats data={u} workBuddy={u.unit === 'workbuddy:credits'} /></MetricStrip>
         </div>)}
-        {cache}
+        <MetricStrip className="grid-cols-1 sm:max-w-xs">{cache}</MetricStrip>
       </>}
       <CreditTable key={kind} kind={kind} rows={kind === 'account' ? accounts : models} />
     </Panel>
@@ -88,10 +88,10 @@ export function CreditHistory({ data }: { data: UsageResp }) {
 
 function CreditStats({ data, workBuddy }: { data?: Pick<UsageAgg, 'credits' | 'credit_tokens' | 'credit_samples' | 'credits_per_1m_tokens'>; workBuddy: boolean }) {
   return <>
-    <Stat label={workBuddy ? '扣除积分' : '已知扣费合计'} value={data?.credit_samples ? chargeText(data.credits ?? 0) : '未知'} sub="仅累计官方已返回的单次扣费" />
-    <Stat label="匹配 Token" value={fmtTok(data?.credit_tokens)} sub="与费用同时观测到的 Token" />
-    <Stat label={workBuddy ? '平均积分 / 1M Token' : 'credits / 1M Token'} value={fmtCreditRatio(data?.credits_per_1m_tokens, data?.credit_samples, data?.credit_tokens)} sub="仅使用费用与 Token 配对的样本" />
-    <Stat label={workBuddy ? '有效积分样本' : '有效费用样本'} value={data?.credit_samples || 0} sub="未知费用不参与合计" />
+    <Stat bare label={workBuddy ? '扣除积分' : '已知扣费合计'} value={data?.credit_samples ? chargeText(data.credits ?? 0) : '未知'} sub="仅累计官方已返回的单次扣费" />
+    <Stat bare label="匹配 Token" value={fmtTok(data?.credit_tokens)} sub="与费用同时观测到的 Token" />
+    <Stat bare label={workBuddy ? '平均积分 / 1M Token' : 'credits / 1M Token'} value={fmtCreditRatio(data?.credits_per_1m_tokens, data?.credit_samples, data?.credit_tokens)} sub="仅使用费用与 Token 配对的样本" />
+    <Stat bare label={workBuddy ? '有效积分样本' : '有效费用样本'} value={data?.credit_samples || 0} sub="未知费用不参与合计" />
   </>
 }
 

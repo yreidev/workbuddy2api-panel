@@ -9,6 +9,7 @@ import {
 } from '@tanstack/react-router'
 import { RouteError } from './components/RouteError'
 import { Shell } from './components/Shell'
+import type { StatusFilter } from './lib/accounts'
 import { isLegacyChatLink, isLogChannel, type LogChannel } from './lib/logs'
 import { AccountsPage } from './pages/accounts/AccountsPage'
 import { ConfigPage } from './pages/config/ConfigPage'
@@ -27,7 +28,29 @@ const rootRoute = createRootRoute({
 
 // 每个路由单独 createRoute（路径要保持字面量类型，封装成接收 string 的辅助函数会让整棵路由树的类型退化成 any）
 const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => <Navigate to="/accounts" replace /> })
-const accountsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/accounts', component: AccountsPage, staticData: { title: '账号池' } })
+const ACCOUNT_STATUSES = new Set<StatusFilter>(['all', 'ok', 'cooling', 'disabled', 'paused', 'blocked'])
+
+const accountsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/accounts',
+  component: AccountsPage,
+  staticData: { title: '账号池' },
+  validateSearch: (s: Record<string, unknown>): {
+    q?: string
+    product?: string
+    region?: string
+    group?: string
+    status?: StatusFilter
+  } => ({
+    q: typeof s.q === 'string' && s.q ? s.q : undefined,
+    product: typeof s.product === 'string' && s.product && s.product !== 'all' ? s.product : undefined,
+    region: typeof s.region === 'string' && s.region && s.region !== 'all' ? s.region : undefined,
+    group: typeof s.group === 'string' && s.group ? s.group : undefined,
+    status: typeof s.status === 'string' && ACCOUNT_STATUSES.has(s.status as StatusFilter) && s.status !== 'all'
+      ? (s.status as StatusFilter)
+      : undefined,
+  }),
+})
 const providersRoute = createRoute({ getParentRoute: () => rootRoute, path: '/providers', beforeLoad: () => { throw redirect({ to: '/accounts', replace: true }) } })
 const proxiesRoute = createRoute({ getParentRoute: () => rootRoute, path: '/proxies', component: ProxiesPage, staticData: { title: '代理' } })
 const usageRoute = createRoute({

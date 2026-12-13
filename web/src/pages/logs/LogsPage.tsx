@@ -101,7 +101,7 @@ function Lines({ entries, ch }: { entries: LogEntry[]; ch: LogChannel }) {
   ))
 }
 
-const BOX = 'h-[60dvh] min-h-72 overflow-auto rounded-xl p-3 font-mono text-xs leading-6'
+const BOX = 'max-h-[65dvh] min-h-44 overflow-auto rounded-xl border border-separator p-3 font-mono text-xs leading-6'
 
 function LiveLogs({ ch, level, q, filters, modeSwitch }: ViewProps) {
   const [following, setFollowing] = useState(true)

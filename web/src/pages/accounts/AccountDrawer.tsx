@@ -18,6 +18,7 @@ import { toastError } from '../../lib/hooks'
 import { qk, useGroups } from '../../lib/queries'
 import type { Account, BlockedModel, Overview, ProxyAccount } from '../../lib/types'
 import { ModelPatternInput } from '../../components/ModelPatternInput'
+import { useConfirm } from '../../components/useConfirm'
 import { AccountButtons } from './AccountButtons'
 import { HealthChip, RealmChips } from './AccountCells'
 import { PriorityField } from './BatchMenu'
@@ -60,15 +61,53 @@ export function AccountDrawer({ account: a, health, proxy, now, busy, run, onBin
   onClose: () => void
 }) {
   const isWide = useMediaQuery('(min-width: 640px)')
+  const [noteDirty, setNoteDirty] = useState(false)
+  const [priorityDirty, setPriorityDirty] = useState(false)
+  const [confirmEl, ask] = useConfirm()
+  const hasUnsaved = noteDirty || priorityDirty
+
+  const requestClose = () => {
+    if (!hasUnsaved) {
+      onClose()
+      return
+    }
+    ask({
+      title: '放弃未保存的更改？',
+      body: '备注或优先级有尚未点击「保存」的改动，关闭抽屉后这些改动将丢失。',
+      confirmLabel: '放弃并关闭',
+      danger: false,
+      onConfirm: () => {
+        setNoteDirty(false)
+        setPriorityDirty(false)
+        onClose()
+      },
+    })
+  }
+
   return (
-    <Drawer.Backdrop isOpen={!!a} onOpenChange={(v) => { if (!v) onClose() }}>
-      <Drawer.Content placement={isWide ? 'right' : 'bottom'}>
-        <Drawer.Dialog className={isWide ? 'w-[440px] max-w-full' : 'max-h-[88dvh]'}>
-          {isWide ? <Drawer.CloseTrigger /> : <Drawer.Handle />}
-          {a && health && <Body a={a} health={health} proxy={proxy} now={now} busy={busy} run={run} onBind={onBind} />}
-        </Drawer.Dialog>
-      </Drawer.Content>
-    </Drawer.Backdrop>
+    <>
+      <Drawer.Backdrop isOpen={!!a} onOpenChange={(v) => { if (!v) requestClose() }}>
+        <Drawer.Content placement={isWide ? 'right' : 'bottom'}>
+          <Drawer.Dialog className={isWide ? 'w-[440px] max-w-full' : 'max-h-[88dvh]'}>
+            {isWide ? <Drawer.CloseTrigger /> : <Drawer.Handle />}
+            {a && health && (
+              <Body
+                a={a}
+                health={health}
+                proxy={proxy}
+                now={now}
+                busy={busy}
+                run={run}
+                onBind={onBind}
+                onNoteDirty={setNoteDirty}
+                onPriorityDirty={setPriorityDirty}
+              />
+            )}
+          </Drawer.Dialog>
+        </Drawer.Content>
+      </Drawer.Backdrop>
+      {confirmEl}
+    </>
   )
 }
 
@@ -80,23 +119,29 @@ function usePatchAccount(uid: string) {
 }
 
 /** 改备注：改完点保存，清空再保存就是去掉备注。存好后直接改总览缓存，不等下一次轮询 */
-function NoteEditor({ a }: { a: Account }) {
+function NoteEditor({ a, onDirtyChange }: { a: Account; onDirtyChange: (dirty: boolean) => void }) {
   const patch = usePatchAccount(a.uid)
   const [value, setValue] = useState(a.note || '')
   const note = value.trim()
   const tooLong = [...note].length > NOTE_MAX
+  const update = (next: string) => {
+    setValue(next)
+    onDirtyChange(next.trim() !== (a.note || ''))
+  }
   const save = useMutation({
     mutationFn: () => post<{ note: string }>(acct(a.uid, 'note'), { note }),
     onSuccess: (d) => {
-      patch({ note: d.note })
-      setValue(d.note)
-      toast.success(d.note ? '备注已保存' : '备注已清除')
+      const saved = typeof d?.note === 'string' ? d.note : note
+      patch({ note: saved })
+      setValue(saved)
+      onDirtyChange(false)
+      toast.success(saved ? '备注已保存' : '备注已清除')
     },
     onError: toastError,
   })
   return (
     <div className="flex items-start gap-2">
-      <TextField value={value} onChange={setValue} isInvalid={tooLong} autoComplete="off" className="min-w-0 flex-1">
+      <TextField value={value} onChange={update} isInvalid={tooLong} autoComplete="off" className="min-w-0 flex-1">
         <Label>备注</Label>
         <Input placeholder="比如这个号是谁的、拿来做什么" />
         {tooLong ? <FieldError>最多 {NOTE_MAX} 个字</FieldError> : <Description>只在面板上显示，各页的账号名优先用它</Description>}
@@ -185,20 +230,26 @@ function GroupsEditor({ a }: { a: Account }) {
 }
 
 /** 改优先级：改完点保存 */
-function PriorityEditor({ a }: { a: Account }) {
+function PriorityEditor({ a, onDirtyChange }: { a: Account; onDirtyChange: (dirty: boolean) => void }) {
   const patch = usePatchAccount(a.uid)
   const [value, setValue] = useState(a.priority ?? 0)
+  const update = (next: number) => {
+    setValue(next)
+    onDirtyChange(next !== (a.priority ?? 0))
+  }
   const save = useMutation({
     mutationFn: () => post<{ priority: number }>(acct(a.uid, 'priority'), { priority: value }),
     onSuccess: (d) => {
-      patch({ priority: d.priority })
+      const saved = typeof d?.priority === 'number' ? d.priority : value
+      patch({ priority: saved })
+      onDirtyChange(false)
       toast.success('优先级已保存')
     },
     onError: (e) => toastError(e),
   })
   return (
     <div className="flex items-start gap-2">
-      <PriorityField value={value} onChange={setValue} className="min-w-0 flex-1" />
+      <PriorityField value={value} onChange={update} className="min-w-0 flex-1" />
       <Button size="sm" variant="secondary" className="mt-6" isDisabled={value === (a.priority ?? 0)} isPending={save.isPending} onPress={() => save.mutate()}>
         保存
       </Button>
@@ -206,7 +257,7 @@ function PriorityEditor({ a }: { a: Account }) {
   )
 }
 
-function Body({ a, health, proxy, now, busy, run, onBind }: {
+function Body({ a, health, proxy, now, busy, run, onBind, onNoteDirty, onPriorityDirty }: {
   a: Account
   health: Health
   proxy?: ProxyAccount
@@ -214,6 +265,8 @@ function Body({ a, health, proxy, now, busy, run, onBind }: {
   busy: string | null
   run: (a: Account, action: AccountAction) => void
   onBind?: (uid: string) => void
+  onNoteDirty: (dirty: boolean) => void
+  onPriorityDirty: (dirty: boolean) => void
 }) {
   const limited = activeRateLimits(a)
   const costs = (a.model_costs || []).filter((c) => c.model)
@@ -234,7 +287,7 @@ function Body({ a, health, proxy, now, busy, run, onBind }: {
         <p className="select-all break-all font-mono text-xs text-muted">{a.uid}</p>
       </Drawer.Header>
       <Drawer.Body className="flex flex-col gap-5">
-        <NoteEditor key={a.uid} a={a} />
+        <NoteEditor key={a.uid} a={a} onDirtyChange={onNoteDirty} />
 
         <Section title="状态">
           <Row label="当前"><HealthChip health={health} now={now} /></Row>
@@ -276,7 +329,7 @@ function Body({ a, health, proxy, now, busy, run, onBind }: {
         <Section title="分组与优先级">
           <div className="flex flex-col gap-4">
             <GroupsEditor a={a} />
-            <PriorityEditor key={a.uid} a={a} />
+            <PriorityEditor key={a.uid} a={a} onDirtyChange={onPriorityDirty} />
           </div>
         </Section>
 

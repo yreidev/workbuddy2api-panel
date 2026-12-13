@@ -6,7 +6,7 @@
 // ⌘K/Ctrl+K 命令面板、明暗切换、刷新余额、添加账号）+ 路由切换轻过渡。交互组件全部使用 HeroUI v3。
 import { useCallback, useEffect, useState } from 'react'
 import {
-  ArrowsRotateRight, Bars, LayoutSideContentLeft, LogoGithub, Magnifier, Moon, Plus, Sun,
+  ArrowsRotateRight, Bars, LayoutSideContentLeft, LogoGithub, Magnifier, Moon, Plus, Sun, Xmark,
 } from '@gravity-ui/icons'
 import {
   Button, Drawer, Link, RouterProvider, ScrollShadow, Separator, Toast, Tooltip, toast, useMediaQuery, useTheme,
@@ -49,6 +49,7 @@ export function Shell() {
   const matches = useMatches()
   const title = matches.map((x) => x.staticData.title).filter(Boolean).pop() ?? ''
   const balance = useRefreshBalance()
+  const isAccountsPage = pathname === '/accounts' || pathname === '/'
   const canRefreshBalance = overview.data != null && overview.data.total > 0
 
   const toggleTheme = useCallback(() => setTheme(isDark ? 'light' : 'dark'), [isDark, setTheme])
@@ -88,12 +89,13 @@ export function Shell() {
         >
           <Sidebar collapsed={collapsed} layoutPrefix="desktop" onShow={setManualPanel} />
         </aside>
-        <Drawer.Backdrop isOpen={drawer && !isDesktop} onOpenChange={setDrawer}>
+        <Drawer.Backdrop isOpen={drawer && !isDesktop} onOpenChange={setDrawer} className="z-50">
           <Drawer.Content placement="left">
             <Drawer.Dialog aria-label="导航菜单" className="w-64 p-0">
               <Sidebar
                 collapsed={false}
                 layoutPrefix="drawer"
+                onClose={() => setDrawer(false)}
                 onNavigate={() => setDrawer(false)}
                 onShow={(panel) => { setDrawer(false); setManualPanel(panel) }}
               />
@@ -145,8 +147,10 @@ export function Shell() {
                 </Button>
               )}
               <ThemeSwitch isDark={isDark} onToggle={toggleTheme} />
-              {canRefreshBalance && (
+              {/* 账号池专属主操作仅在账号池页高亮；其余页面桌面端弱化为次级入口，移动端不展示无语境跨页裸图标（可通过命令面板直达） */}
+              {canRefreshBalance && isAccountsPage && (
                 <BusyButton
+                  size="sm"
                   variant="secondary"
                   busy={balance.busy}
                   isIconOnly={!isDesktop}
@@ -156,9 +160,17 @@ export function Shell() {
                   {!balance.busy && <ArrowsRotateRight />}{isDesktop && balance.label}
                 </BusyButton>
               )}
-              <Button variant="primary" isIconOnly={!isDesktop} aria-label="添加账号" onPress={() => setAdding(true)}>
-                <Plus />{isDesktop && '添加账号'}
-              </Button>
+              {(isDesktop || isAccountsPage) && (
+                <Button
+                  size={isDesktop ? 'sm' : 'md'}
+                  variant={isAccountsPage ? 'primary' : 'secondary'}
+                  isIconOnly={!isDesktop}
+                  aria-label="添加账号"
+                  onPress={() => setAdding(true)}
+                >
+                  <Plus />{isDesktop && '添加账号'}
+                </Button>
+              )}
             </div>
           </header>
           <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-3 pb-24 pt-4 sm:px-6 sm:pt-6">
@@ -196,10 +208,11 @@ export function Shell() {
   )
 }
 
-function Sidebar({ collapsed, layoutPrefix, onNavigate, onShow }: {
+function Sidebar({ collapsed, layoutPrefix, onNavigate, onClose, onShow }: {
   collapsed: boolean
   layoutPrefix: 'desktop' | 'drawer'
   onNavigate?: () => void
+  onClose?: () => void
   onShow: (panel: ManualPanel) => void
 }) {
   const { pathname } = useLocation()
@@ -237,21 +250,28 @@ function Sidebar({ collapsed, layoutPrefix, onNavigate, onShow }: {
           <UpdateBadge compact onPress={() => onShow('update')} />
         </div>
       ) : (
-        <div className="px-5 pb-3 pt-5">
-          <div className="truncate font-semibold">WorkBuddy2API</div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-            {data
-              ? (
-                <Tooltip delay={300}>
-                  <Button size="sm" variant="ghost" onPress={() => onShow('about')} className="-ms-1 h-auto min-w-0 px-1 py-0 text-xs font-normal text-muted hover:text-foreground">
-                    v{data.version}
-                  </Button>
-                  <Tooltip.Content>版本信息</Tooltip.Content>
-                </Tooltip>
-              )
-              : '控制台'}
-            <UpdateBadge onPress={() => onShow('update')} />
+        <div className="flex items-start justify-between gap-2 px-5 pb-3 pt-5">
+          <div className="min-w-0">
+            <div className="truncate font-semibold">WorkBuddy2API</div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+              {data
+                ? (
+                  <Tooltip delay={300}>
+                    <Button size="sm" variant="ghost" onPress={() => onShow('about')} className="-ms-1 h-auto min-w-0 px-1 py-0 text-xs font-normal text-muted hover:text-foreground">
+                      v{data.version}
+                    </Button>
+                    <Tooltip.Content>版本信息</Tooltip.Content>
+                  </Tooltip>
+                )
+                : '控制台'}
+              <UpdateBadge onPress={() => onShow('update')} />
+            </div>
           </div>
+          {onClose && (
+            <Button isIconOnly size="sm" variant="ghost" aria-label="关闭菜单" onPress={onClose} className="-me-1.5 -mt-1 shrink-0 text-muted">
+              <Xmark />
+            </Button>
+          )}
         </div>
       )}
 
@@ -337,8 +357,11 @@ function Sidebar({ collapsed, layoutPrefix, onNavigate, onShow }: {
         </div>
       ) : (
         <div className="flex flex-col gap-1 border-t border-separator px-5 py-3 text-xs text-muted">
-          <span className="flex items-center gap-2"><span className={`size-2 rounded-full ${state.dot}`} />{state.text}</span>
-          {data && <span>v{data.version} · {data.redis_mode === 'upstash' ? 'Redis 镜像' : '本地内存'}</span>}
+          <span className="flex items-center gap-2">
+            <span className={`size-2 rounded-full ${state.dot}`} />
+            <span>{state.text}</span>
+            {data && <span className="text-muted">· {data.redis_mode === 'upstash' ? 'Redis 镜像' : '本地内存'}</span>}
+          </span>
           <Link
             href={REPO.url}
             target="_blank"
