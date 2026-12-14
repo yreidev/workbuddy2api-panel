@@ -11,17 +11,16 @@ import { useGroups } from '../../lib/queries'
 import type { Account, ProxyAccount } from '../../lib/types'
 import { Hint } from '../../components/Hint'
 
-/** 账号名：主名独占首行避免截断；次行紧凑展示昵称、域/企业标记与 UID */
+/** 账号名：主名独占首行避免截断；次行紧凑展示昵称、域/企业柔和胶囊与 UID */
 export function AccountName({ a }: { a: Account }) {
   const name = a.note || a.nickname
   const uidShort = a.uid.length > 16 ? a.uid.slice(0, 16) + '…' : a.uid
-  const tag = [a.realm === 'global' ? '国际版' : '', a.enterprise ? '企业版' : ''].filter(Boolean).join(' · ')
   return (
     <div className="min-w-0 flex-1">
       <div className={`truncate text-sm font-medium leading-5 ${name ? 'text-foreground' : 'text-muted'}`}>{name || '未命名'}</div>
       <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-4.5 text-muted">
         {a.note && a.nickname && <span className="truncate">{a.nickname}</span>}
-        {tag && <span className="shrink-0 font-medium text-accent-soft-foreground">{tag}</span>}
+        <RealmChips a={a} />
         <span className="truncate font-mono">{uidShort}</span>
       </div>
     </div>
@@ -38,7 +37,7 @@ export function RealmChips({ a }: { a: Account }) {
   )
 }
 
-/** 状态表达：常规「可用」保持安静中性文字，仅异常状态（冷却/代理阻断/禁用/暂停）启用标签高亮 */
+/** 状态胶囊：保留原版柔和彩底语义标签（可用浅绿、冷却/代理阻断浅橙、禁用浅红、暂停浅灰） */
 export function HealthChip({ health, now }: { health: Health; now: number }) {
   if (health.state === 'disabled') return <Chip size="sm" variant="soft" color="danger">已禁用</Chip>
   const cooling = health.coolEnd != null && (
@@ -55,7 +54,7 @@ export function HealthChip({ health, now }: { health: Health; now: number }) {
       </span>
     )
   }
-  return cooling || <span className="shrink-0 px-1.5 text-xs font-medium text-success">可用</span>
+  return cooling || <Chip size="sm" variant="soft" color="success">可用</Chip>
 }
 
 /** 号的分组和优先级：「分组 主力、备用 · 优先级 3」；没分组、优先级是 0 时不显示 */
@@ -165,7 +164,7 @@ export function CreditsCell({ a, poolMax, now }: { a: Account; poolMax: number; 
   )
 }
 
-/** 最近一次请求的用量：改为紧凑中性等宽纯文本（消除满屏彩色胶囊堆叠；无数据时不再铺空胶囊） */
+/** 最近一次请求的用量：有数据时恢复原版蓝/橙/绿柔和胶囊，无数据时仅显示轻提示、不铺空壳 */
 export function UsageChips({ a, inline = false }: { a: Account; inline?: boolean }) {
   const tu = a.token_usage || {}
   const req = tu.request_count || 0
@@ -175,20 +174,12 @@ export function UsageChips({ a, inline = false }: { a: Account; inline?: boolean
   if (!req && total === '—' && lat === '—' && rate === '—') {
     return <span className="text-xs text-muted">暂无调用记录</span>
   }
-  const parts = [
-    `${req} 次`,
-    total !== '—' ? `${total} tok` : null,
-    lat !== '—' ? lat : null,
-    rate !== '—' ? rate : null,
-  ].filter(Boolean)
   return (
-    <div className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-4.5 tabular-nums text-foreground/85 ${inline ? '' : 'rounded-lg bg-surface/80 px-2 py-1'}`}>
-      {parts.map((part, i) => (
-        <span key={part} className="inline-flex items-center gap-1.5 whitespace-nowrap">
-          {i > 0 && <span className="text-border" aria-hidden="true">·</span>}
-          <span>{part}</span>
-        </span>
-      ))}
+    <div className={`flex flex-wrap gap-1 ${inline ? 'max-w-52' : ''}`}>
+      <Chip size="sm" variant="soft" color="accent">{req} 次</Chip>
+      {total !== '—' && <Chip size="sm" variant="soft" color="accent">{total} tok</Chip>}
+      {lat !== '—' && <Chip size="sm" variant="soft" color="warning">{lat}</Chip>}
+      {rate !== '—' && <Chip size="sm" variant="soft" color="success">{rate}</Chip>}
     </div>
   )
 }

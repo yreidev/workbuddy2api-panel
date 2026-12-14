@@ -6,7 +6,7 @@
 // 既不掩盖临期预警，又把桌面首屏空间让给账号列表主体。数据与积分构成页共用一份缓存。
 import { useMemo, useState } from 'react'
 import { ChevronDown, ChevronUp } from '@gravity-ui/icons'
-import { Button } from '@heroui/react'
+import { Button, Card } from '@heroui/react'
 import { fmtTok } from '../../lib/format'
 import { useNow } from '../../lib/hooks'
 import { expiryTone, snapshotPackageAccounts, sortExpiryRows } from '../../lib/packages'
@@ -38,9 +38,9 @@ export function ExpiryReminder({ accounts }: { accounts: Account[] | null | unde
   const urgentTone = urgent?.r ? expiryTone(urgent.r.first.days) : 'success'
 
   return (
-    <section
+    <Card
       aria-label="积分到期提醒"
-      className="flex flex-col rounded-2xl bg-surface-secondary/55 px-4 py-2.5"
+      className="px-4 py-2.5"
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1 text-sm">
@@ -96,7 +96,7 @@ export function ExpiryReminder({ accounts }: { accounts: Account[] | null | unde
           )}
         </div>
       )}
-    </section>
+    </Card>
   )
 }
 

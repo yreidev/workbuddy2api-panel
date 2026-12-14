@@ -42,9 +42,6 @@ const clock = (e: RequestEvent) => dayClock(e.time) || '—'
 function Outcome({ e }: { e: RequestEvent }) {
   const level = outcomeLevel(e.outcome)
   const label = `${e.status || '—'} ${OUTCOME_LABEL[e.outcome] || e.outcome || '—'}`
-  if (level === 'ok') {
-    return <span className="whitespace-nowrap font-mono text-xs font-medium text-success tabular-nums">{label}</span>
-  }
   return (
     <Chip size="sm" variant="soft" color={LEVEL_COLOR[level]}>
       {label}

@@ -8,7 +8,7 @@
 import { useMemo, useState } from 'react'
 import { CircleCheck, Globe, ShieldExclamation } from '@gravity-ui/icons'
 import {
-  Button, Checkbox, Chip, Label, ListBox, SearchField, Select, Table, ToggleButton, ToggleButtonGroup, toast, useMediaQuery, type Selection,
+  Button, Checkbox, Chip, Label, ListBox, SearchField, Select, Surface, Table, ToggleButton, ToggleButtonGroup, toast, useMediaQuery, type Selection,
 } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { apiText, post } from '../../lib/api'
@@ -232,7 +232,7 @@ function PoolCard({ p, waitingNames, onEdit, onRebalance, onDelete }: {
   onDelete: () => void
 }) {
   return (
-    <div className="flex flex-col gap-2 rounded-xl bg-surface-secondary/55 p-3.5 transition-colors hover:bg-surface-secondary/85">
+    <Surface variant="secondary" className="flex flex-col gap-2 rounded-2xl p-3.5">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{p.name}</span>
         {defaultForLabels(p).map((l) => <Chip key={l} size="sm" variant="soft" color="accent">{l}</Chip>)}
@@ -251,7 +251,7 @@ function PoolCard({ p, waitingNames, onEdit, onRebalance, onDelete }: {
         <Button size="sm" variant="ghost" isDisabled={p.accounts === 0 || p.usable === 0} onPress={onRebalance}>重新均分</Button>
         <Button size="sm" variant="ghost" className="text-danger" onPress={onDelete}>删除</Button>
       </div>
-    </div>
+    </Surface>
   )
 }
 
@@ -498,9 +498,7 @@ function StatusCell({ p, now }: { p: ProxyItem; now: number }) {
   const down = timeMs(p.health.down_since)
   return (
     <div className="flex max-w-48 flex-col items-start gap-1">
-      {st.color === 'success'
-        ? <span className="text-xs font-medium text-success tabular-nums">{st.label}</span>
-        : <Chip size="sm" variant="soft" color={st.color}>{st.label}</Chip>}
+      <Chip size="sm" variant="soft" color={st.color}>{st.label}</Chip>
       {!p.expired && p.health.state === 'down' && down != null && <span className="text-xs text-muted">{fmtLocalDateTime(down)} 起</span>}
       {st.detail && <Hint tip={st.detail} className="line-clamp-2 wrap-anywhere text-xs leading-5 text-danger">{st.detail}</Hint>}
       {p.health.checked_at && timeMs(p.health.checked_at) != null && <span className="text-xs text-muted">{ago(p.health.checked_at, now)}测</span>}

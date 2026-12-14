@@ -4,7 +4,7 @@
 
 import type { ReactNode } from 'react'
 import { ChevronRight } from '@gravity-ui/icons'
-import { Button, Separator } from '@heroui/react'
+import { Button, Separator, Surface } from '@heroui/react'
 import { SelectionCheckbox } from './ExportBar'
 
 export function AccountCardLayout({ name, heading, status, ring, selected, onSelect, onOpen, children, actions }: {
@@ -19,9 +19,10 @@ export function AccountCardLayout({ name, heading, status, ring, selected, onSel
   actions: ReactNode
 }) {
   return (
-    <article
-      className={`flex flex-col gap-2.5 rounded-xl bg-surface-secondary/55 p-3.5 transition-colors duration-150 ${
-        selected ? 'ring-1 ring-accent bg-accent-soft/20' : ring || 'hover:bg-surface-secondary/85'
+    <Surface
+      variant="secondary"
+      className={`flex flex-col gap-3 rounded-2xl p-3.5 transition-shadow duration-200 ${
+        selected ? 'ring-1 ring-accent' : ring
       }`}
     >
       <div className="flex items-start justify-between gap-2">
@@ -43,6 +44,6 @@ export function AccountCardLayout({ name, heading, status, ring, selected, onSel
         <Separator />
         <div className="-mx-1">{actions}</div>
       </div>
-    </article>
+    </Surface>
   )
 }

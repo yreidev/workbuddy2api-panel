@@ -7,7 +7,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, CreditCard, Pulse, Xmark } from '@gravity-ui/icons'
 import {
-  Button, Checkbox, Chip, Dropdown, Label, ListBox, Select, Table, ToggleButton, ToggleButtonGroup, useMediaQuery, type Selection, type SortDescriptor,
+  Button, Card, Checkbox, Chip, Dropdown, Label, ListBox, Select, Table, ToggleButton, ToggleButtonGroup, useMediaQuery, type Selection, type SortDescriptor,
 } from '@heroui/react'
 import {
   accountHealth, accountName, CARD_SORT_OPTIONS, cardSortKey, filterAccounts, parseCardSort, poolCredits, sortAccounts, type AccountSortKey, type StatusFilter,
@@ -127,46 +127,52 @@ export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, o
 
   return (
     <>
-      {/* 统一风格单层状态与积分摘要条：无外框微明度面块，消除多块各自加框 */}
-      <section aria-label="WorkBuddy 状态与积分" className="flex flex-col gap-2.5 rounded-2xl bg-surface-secondary/55 px-4 py-2.5 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按状态筛选">
-          {tiles.map((t) => {
-            const active = status === t.id
-            return (
-              <button
-                key={t.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setStatus(t.id)}
-                className={`inline-flex cursor-pointer items-baseline gap-1.5 rounded-xl px-2.5 py-1.5 text-left transition-colors ${
-                  active
-                    ? 'bg-accent-soft text-accent-soft-foreground ring-1 ring-accent/35'
-                    : 'bg-surface-secondary/75 text-foreground hover:bg-default'
-                }`}
-              >
-                <span className="text-xs text-muted">{t.label}</span>
-                <span className={`text-sm font-semibold tabular-nums ${active ? 'text-accent-soft-foreground' : t.color ?? 'text-foreground'}`}>
-                  {t.value}
-                </span>
-              </button>
-            )
-          })}
-        </div>
+      {/* 紧凑状态与积分摘要条：沿用 HeroUI 浮起白卡 + 柔灰/淡蓝筛选瓦片 */}
+      <Card aria-label="WorkBuddy 状态与积分" className="px-4 py-2.5">
+        <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按状态筛选">
+            {tiles.map((t) => {
+              const active = status === t.id
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setStatus(t.id)}
+                  className={`inline-flex cursor-pointer items-baseline gap-1.5 rounded-xl px-2.5 py-1.5 text-left transition-colors ${
+                    active
+                      ? 'bg-accent-soft text-accent-soft-foreground'
+                      : 'bg-surface-secondary text-foreground hover:bg-default'
+                  }`}
+                >
+                  <span className={`text-xs ${active ? 'text-accent-soft-foreground/85' : 'text-muted'}`}>{t.label}</span>
+                  <span className={`text-sm font-semibold tabular-nums ${active ? 'text-accent-soft-foreground' : t.color ?? 'text-foreground'}`}>
+                    {t.value}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
 
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-separator/70 pt-2 text-xs text-muted lg:border-t-0 lg:border-l lg:pl-4 lg:pt-0">
-          <div className="flex items-center gap-1.5">
-            <CreditCard className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
-            <span>积分</span>
-            <span className="font-mono text-sm font-medium tabular-nums text-foreground">{creditSum}</span>
-            {pool.unlimited > 0 && <span className="text-muted">（+{pool.unlimited} 企业不限）</span>}
-          </div>
-          <div className="flex items-center gap-1.5">
-            <Pulse className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
-            <span>粘性会话</span>
-            <span className="font-mono text-sm font-medium tabular-nums text-foreground">{data.sticky_sessions}</span>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-separator/70 pt-2 text-xs text-muted lg:border-t-0 lg:border-l lg:pl-4 lg:pt-0">
+            <div className="flex items-center gap-1.5">
+              <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-default text-muted" aria-hidden="true">
+                <CreditCard className="size-3.5" />
+              </span>
+              <span>积分</span>
+              <span className="font-mono text-sm font-semibold tabular-nums text-foreground">{creditSum}</span>
+              {pool.unlimited > 0 && <span className="text-muted">（+{pool.unlimited} 企业不限）</span>}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-default text-muted" aria-hidden="true">
+                <Pulse className="size-3.5" />
+              </span>
+              <span>粘性会话</span>
+              <span className="font-mono text-sm font-semibold tabular-nums text-foreground">{data.sticky_sessions}</span>
+            </div>
           </div>
         </div>
-      </section>
+      </Card>
 
       <ProxyReminder warnings={px?.warnings} />
       <ExpiryReminder accounts={accounts} />

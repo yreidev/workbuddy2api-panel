@@ -186,7 +186,7 @@ function RoutesForm({ saved, channelBlocked, hidden }: { saved: ModelRoute[]; ch
             const targetPlaceholder = singleStar ? '从目录选，或填 traecode:cn:* / *' : '从目录选，或手填'
             const needsOverrideHint = !r.override_catalog && isMatchInDefaultCatalog(r.match, ids)
             return (
-              <li key={r.key} className="flex flex-col gap-2.5 rounded-xl bg-surface-secondary/55 p-3">
+              <li key={r.key} className="flex flex-col gap-2.5 rounded-2xl bg-surface-secondary p-3">
                 {/* 规则头栏：把「整条规则」的排序/删除与「覆盖目录模型」收敛在顶部，与下方候选目标操作彻底区分 */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator/70 pb-2">
                   <div className="flex flex-wrap items-center gap-3">

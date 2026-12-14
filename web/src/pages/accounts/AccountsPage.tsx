@@ -3,7 +3,7 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 import { useCallback } from 'react'
-import { Button, Label, SearchField } from '@heroui/react'
+import { Button, Card, Label, SearchField } from '@heroui/react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { accountHealth, NO_GROUP, type StatusFilter } from '../../lib/accounts'
 import { filterAccountPool, matchesPoolTarget } from '../../lib/accountPool'
@@ -112,8 +112,8 @@ function AccountPool({ data, platforms, groups, fetchedAt }: { data: Overview; p
   const byAccount = !!(query.trim() || group)
   const usage = platforms.usage.filter((u) => (!byAccount || providerIDs.has(u.account_id)) && matchesPoolTarget(u.target, filter))
   return <>
-    {/* 紧凑跨平台汇总 + 筛选合一顶栏：微明度面块承载，不与下方区块叠框 */}
-    <section aria-label="跨平台汇总与筛选" className="flex flex-col gap-3 rounded-2xl bg-surface-secondary/55 px-4 py-3">
+    {/* 紧凑跨平台汇总 + 筛选合一顶栏：沿用 HeroUI 原版浮起白卡质感，同时把首屏空间留给账号列表 */}
+    <Card aria-label="跨平台汇总与筛选" className="gap-3 px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
           <span className="font-medium text-foreground">全部平台 <span className="text-sm font-semibold">{total}</span></span>
@@ -133,7 +133,7 @@ function AccountPool({ data, platforms, groups, fetchedAt }: { data: Overview; p
       <div className="flex flex-wrap items-center gap-2.5">
         {filters}
       </div>
-    </section>
+    </Card>
 
     {!total ? <Empty title="账号池是空的">点击右上角「添加账号」，选择产品与地区后完成授权或导入。</Empty>
       : !visible && <Empty title="没有符合条件的账号" action={<Button size="sm" variant="secondary" onPress={clear}>清除筛选</Button>} />}

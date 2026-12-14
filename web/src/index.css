@@ -9,46 +9,20 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* 全站明暗语义变量调优（在 HeroUI v3 主题层之上收敛对比度、表单边界与通透画布，不引入新组件库）：
-   - 浅色画布明度 ≥ 98.5%，去掉非浮层卡片的静态投影，靠细描边与微明度区分层次；
-   - 次级文字、警告色、深色错误色均拉齐至 WCAG AA 可读基线；
-   - 表单输入框、下拉框、复选框与单选框在明暗模式下均有清晰可辨边界。 */
+/* 保留 HeroUI v3 原版浅冷灰画布、浮起白卡阴影与明快绿/橙/红/蓝配色，仅做精准可读性与控件边界补强：
+   - 保持 --background / --surface / --surface-shadow / --success / --warning / --danger 原始观感；
+   - 仅微调次级文字与深色报错红对比度，并为浅色复选框/单选框与明暗表单框补足边界；
+   - 浅色纯文本语义色（.text-warning / .text-success / .text-danger）独立提高白底可读性，不压暗进度条、圆点与柔和胶囊的亮色。 */
 :root,
 .light,
 [data-theme="light"] {
-  --background: oklch(0.99 0.001 286);
-  --surface: oklch(1 0 0);
-  --surface-secondary: oklch(0.968 0.002 286);
-  --surface-tertiary: oklch(0.948 0.003 286);
-  --surface-shadow: none;
-  --field-shadow: none;
-
-  --muted: oklch(0.455 0.014 285.94);
-  --border: oklch(0.89 0.005 286);
-  --separator: oklch(0.915 0.004 286);
+  --muted: oklch(0.49 0.014 286);
 
   --field-border-width: 1px;
   --border-width-field: 1px;
-  --field-background: oklch(1 0 0);
   --field-placeholder: var(--muted);
-  --field-border: oklch(0.80 0.007 286);
-  --field-border-hover: oklch(0.68 0.008 286);
-  --field-border-focus: var(--accent);
-
-  --warning: oklch(0.54 0.145 60);
-  --warning-foreground: var(--snow);
-  --warning-soft: oklch(0.955 0.042 80);
-  --warning-soft-foreground: oklch(0.43 0.125 56);
-
-  --success: oklch(0.485 0.14 151);
-  --success-soft: oklch(0.955 0.036 152);
-  --success-soft-foreground: oklch(0.38 0.12 151);
-
-  --danger: oklch(0.53 0.205 25.5);
-  --danger-soft: oklch(0.955 0.034 25);
-  --danger-soft-foreground: oklch(0.44 0.175 25);
-
-  --accent-soft-foreground: oklch(0.42 0.16 254);
+  --field-border: oklch(0.87 0.005 286);
+  --field-border-hover: oklch(0.75 0.007 286);
 
   /* 图表分类色：dataviz 8 槽固定色板（第 9 个起归入「其他」） */
   --viz-1: #2a78d6;
@@ -64,39 +38,14 @@
 
 .dark,
 [data-theme="dark"] {
-  --background: oklch(0.13 0.005 286);
-  --surface: oklch(0.185 0.006 286);
-  --surface-secondary: oklch(0.228 0.006 286);
-  --surface-tertiary: oklch(0.265 0.006 286);
-  --surface-shadow: none;
-  --field-shadow: none;
-
-  --muted: oklch(0.755 0.014 286);
-  --border: oklch(0.30 0.007 286);
-  --separator: oklch(0.255 0.006 286);
+  --muted: oklch(0.74 0.014 286);
+  --danger: oklch(0.68 0.195 25);
 
   --field-border-width: 1px;
   --border-width-field: 1px;
-  --field-background: oklch(0.155 0.006 286);
   --field-placeholder: var(--muted);
-  --field-border: oklch(0.37 0.009 286);
-  --field-border-hover: oklch(0.49 0.01 286);
-  --field-border-focus: var(--accent);
-
-  --warning: oklch(0.81 0.14 76);
-  --warning-foreground: var(--eclipse);
-  --warning-soft: oklch(0.27 0.055 74);
-  --warning-soft-foreground: oklch(0.89 0.105 78);
-
-  --success: oklch(0.75 0.16 152);
-  --success-soft: oklch(0.25 0.055 152);
-  --success-soft-foreground: oklch(0.86 0.11 152);
-
-  --danger: oklch(0.71 0.185 25);
-  --danger-soft: oklch(0.26 0.065 25);
-  --danger-soft-foreground: oklch(0.85 0.12 24);
-
-  --accent-soft-foreground: oklch(0.82 0.12 252);
+  --field-border: oklch(0.35 0.008 286);
+  --field-border-hover: oklch(0.46 0.01 286);
 
   --viz-1: #3987e5;
   --viz-2: #d95926;
@@ -108,20 +57,21 @@
   --viz-8: #e66767;
 }
 
+/* 浅色模式下纯文本语义色保持鲜亮且清晰可读，不压暗进度条、柔和胶囊与圆点的原版 --warning / --success / --danger */
+:root:not(.dark):not([data-theme="dark"]) .text-warning {
+  color: oklch(0.57 0.165 56);
+}
+:root:not(.dark):not([data-theme="dark"]) .text-success {
+  color: oklch(0.52 0.16 150);
+}
+:root:not(.dark):not([data-theme="dark"]) .text-danger {
+  color: oklch(0.56 0.22 25.5);
+}
+
 @layer components {
   /* 标签（Chip）是短词，表格列被挤窄时也不要把「限流冷却 · 7分04秒」折成几行 */
   .chip {
     white-space: nowrap;
-  }
-
-  /* 卡片收束为克制的 16px 圆角 + 极淡描边，去静态投影，避免卡片墙厚重感 */
-  .card {
-    border-radius: 1rem;
-    border: 1px solid var(--separator);
-    box-shadow: none;
-  }
-  .card--transparent {
-    border: none;
   }
 
   /* 中文多行说明文字放宽至舒适行高，避免 1.33 过紧 */
@@ -161,34 +111,6 @@
   .checkbox[data-hovered="true"] .checkbox__control,
   .radio[data-hovered="true"] .radio__control {
     border-color: color-mix(in oklab, var(--foreground) 52%, transparent);
-  }
-
-  /* 统一全站附着式分段切换器（ToggleButtonGroup）与 Tabs 的视觉语言：中性轨道 + 抬升白/深色滑块 */
-  .toggle-button-group:not(.toggle-button-group--detached) {
-    border-radius: 9999px;
-    background-color: var(--default);
-    padding: 0.1875rem;
-    gap: 0.125rem;
-  }
-  .toggle-button-group:not(.toggle-button-group--detached) .toggle-button {
-    --toggle-button-bg: transparent;
-    --toggle-button-bg-hover: color-mix(in oklab, var(--foreground) 6%, transparent);
-    --toggle-button-bg-pressed: color-mix(in oklab, var(--foreground) 8%, transparent);
-    --toggle-button-fg: var(--muted);
-    --toggle-button-bg-selected: var(--segment);
-    --toggle-button-bg-selected-hover: var(--segment);
-    --toggle-button-bg-selected-pressed: var(--segment);
-    --toggle-button-fg-selected: var(--segment-foreground);
-    border-radius: 9999px;
-    height: 1.75rem;
-    padding-inline: 0.6875rem;
-    font-size: 0.8125rem;
-  }
-  .toggle-button-group:not(.toggle-button-group--detached) .toggle-button[data-selected="true"] {
-    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.08), 0 0 0 1px color-mix(in oklab, var(--border) 60%, transparent);
-  }
-  .toggle-button-group:not(.toggle-button-group--detached) .toggle-button-group__separator {
-    display: none;
   }
 
   /* 移动端横向可滚动 Tabs：圆钮实底占位 + 滚动内容边缘渐隐，确保文字抵达按钮前平滑淡出、不半字压边 */

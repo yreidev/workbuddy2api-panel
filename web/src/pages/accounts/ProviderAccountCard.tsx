@@ -4,7 +4,7 @@
 
 import { useMemo, useState } from 'react'
 import { Ellipsis } from '@gravity-ui/icons'
-import { Button, Chip, Disclosure, Drawer, Dropdown, Label, ProgressBar, Switch, toast, useMediaQuery } from '@heroui/react'
+import { Button, Chip, Disclosure, Drawer, Dropdown, Label, ProgressBar, Surface, Switch, toast, useMediaQuery } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { BusyButton } from '../../components/Feedback'
 import { ProviderQuotaDetails } from '../../components/ProviderQuota'
@@ -76,7 +76,7 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
   const targets = a.targets.map(targetName).join(' / ')
   const status = a.disabled ? '已停止派发' : a.paused ? '暂停选号' : a.error ? '需要处理' : cooling ? '冷却中' : '可用'
   const color = a.disabled ? 'danger' : a.paused ? 'default' : a.error ? 'danger' : cooling ? 'warning' : 'success'
-  const ring = color === 'danger' ? 'ring-1 ring-danger/45' : color === 'warning' || proxy?.blocked ? 'ring-1 ring-warning/45' : a.paused ? 'ring-1 ring-border' : ''
+  const ring = color === 'danger' ? 'ring-1 ring-danger/60' : color === 'warning' || proxy?.blocked ? 'ring-1 ring-warning/60' : a.paused ? 'ring-1 ring-border' : ''
   const requests = usage?.requests ?? 0
   const failed = usage?.failed ?? 0
   const tokens = usage?.tokensKnown ? formatTokenCount(usage.tokens) + ' tok' : 'Token 未知'
@@ -88,9 +88,7 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
         <div className="truncate text-sm font-medium leading-5">{a.name}</div>
         <div className="mt-0.5 truncate text-xs leading-4.5 text-muted">{targets}</div>
       </div>}
-      status={color === 'success'
-        ? <span className="shrink-0 px-1.5 text-xs font-medium text-success">{status}</span>
-        : <Chip size="sm" variant="soft" color={color}>{status}</Chip>}
+      status={<Chip size="sm" variant="soft" color={color}>{status}</Chip>}
       actions={<div className="flex items-center justify-between gap-1">
         <div className="flex flex-wrap items-center gap-0.5">
           {canCheckin && <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" isPending={checkingIn} onPress={() => void runCheckin()}>{doneToday ? '已签' : '签到'}</Button>}
@@ -111,10 +109,10 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
           </Dropdown.Popover>
         </Dropdown>
       </div>}>
-      {(a.error || proxy?.blocked) && <div className={`flex flex-col gap-1 rounded-xl px-2.5 py-2 ${a.error ? 'bg-danger-soft/55' : 'bg-warning-soft/55'}`}>
+      {(a.error || proxy?.blocked) && <Surface className="flex flex-col gap-1 rounded-xl px-3 py-2">
         {a.error && <span className="line-clamp-2 break-all text-xs leading-5 text-danger">{a.error}</span>}
         {proxy?.blocked && <span className="line-clamp-2 break-all text-xs leading-5 text-warning">{proxy.blocked}</span>}
-      </div>}
+      </Surface>}
       <div className="grid grid-cols-2 gap-3 text-sm">
         <div className="flex min-w-0 flex-col gap-1">
           <span className="break-words font-mono text-sm tabular-nums" aria-label="官方剩余额度与总额">
@@ -133,11 +131,14 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
           <span>模型 {visibleModels.length}{blockedModelCount > 0 ? `/${a.models.length}` : ''} 个</span>
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg bg-surface-secondary/70 px-2 py-1 text-xs leading-4.5 tabular-nums text-foreground/85">
-        <span>{requests} 次</span>
-        <span className="text-border" aria-hidden="true">·</span>
-        <span>{!!usage?.tokensKnown && usage.tokensKnown < requests && '已知 '}{tokens}</span>
-      </div>
+      {requests > 0 ? (
+        <div className="flex flex-wrap gap-1">
+          <Chip size="sm" variant="soft" color="accent">{requests} 次</Chip>
+          <Chip size="sm" variant="soft" color="accent">{!!usage?.tokensKnown && usage.tokensKnown < requests && '已知 '}{tokens}</Chip>
+        </div>
+      ) : (
+        <span className="text-xs text-muted">暂无调用记录</span>
+      )}
       {groupNames && <p className="text-xs text-muted">分组：{groupNames}</p>}
       {a.proxy_id && <p className="break-all text-xs text-muted">代理：{proxy?.proxy_name || a.proxy_id}</p>}
       <LivenessLine a={a} now={now} />
