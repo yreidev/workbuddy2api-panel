@@ -230,6 +230,12 @@ func (p *profileHTTP2) RoundTrip(r *http.Request) (*http.Response, error) {
 	if p.profile == ProfileQoder {
 		qoderHeaderOrder(r)
 	}
+	if p.profile == ProfileRaccoonAgent {
+		raccoonAgentHeaderOrder(r)
+	}
+	if p.profile == ProfileRaccoonDesktop {
+		raccoonDesktopHeaderOrder(r)
+	}
 	if p.profile == ProfileTraeCode || p.profile == ProfileTraeWork || p.profile == ProfileTraeAuth {
 		r.Header[req.PseudoHeaderOderKey] = []string{":method", ":authority", ":scheme", ":path"}
 		if p.profile == ProfileTraeCode {
@@ -349,4 +355,166 @@ func qoderHeaderOrder(r *http.Request) {
 		}
 	}
 	r.Header[req.HeaderOderKey] = order
+}
+
+// raccoonAgentHeaderOrder 对齐官方商汤小浣熊 1.3.2 内置 box-agent-acp v1.0.8
+// （Python 3.12.16 / httpx 0.29.0 / openai 2.8.0）实拍的 HTTP/1.1 头序与原始大小写。
+func raccoonAgentHeaderOrder(r *http.Request) {
+	spellings := map[string]string{
+		"accept-encoding":             "Accept-Encoding",
+		"connection":                  "Connection",
+		"accept":                      "Accept",
+		"content-type":                "Content-Type",
+		"user-agent":                  "User-Agent",
+		"x-stainless-lang":            "X-Stainless-Lang",
+		"x-stainless-package-version": "X-Stainless-Package-Version",
+		"x-stainless-os":              "X-Stainless-OS",
+		"x-stainless-arch":            "X-Stainless-Arch",
+		"x-stainless-runtime":         "X-Stainless-Runtime",
+		"x-stainless-runtime-version": "X-Stainless-Runtime-Version",
+		"authorization":               "Authorization",
+		"x-stainless-async":           "X-Stainless-Async",
+		"x-raccoon-session-id":        "X-RACCOON-Session-ID",
+		"x-raccoon-turn-id":           "X-RACCOON-Turn-ID",
+		"x-raccoon-title":             "X-RACCOON-Title",
+		"x-org-code":                  "X-Org-Code",
+		"x-client-name":               "x-client-name",
+		"x-client-platform":           "x-client-platform",
+		"x-client-version":            "x-client-version",
+		"x-client-os-version":         "x-client-os-version",
+		"x-client-channel":            "x-client-channel",
+		"x-client-device-id":          "x-client-device-id",
+		"x-stainless-raw-response":    "X-Stainless-Raw-Response",
+		"x-stainless-retry-count":     "x-stainless-retry-count",
+		"x-stainless-read-timeout":    "x-stainless-read-timeout",
+	}
+	headers := make(http.Header, len(r.Header)+4)
+	for k, v := range r.Header {
+		key := strings.ToLower(k)
+		if key == req.HeaderOderKey {
+			continue
+		}
+		if spelling := spellings[key]; spelling != "" {
+			k = spelling
+		}
+		headers[k] = v
+	}
+	if len(headers["Accept-Encoding"]) == 0 {
+		headers["Accept-Encoding"] = []string{"gzip, deflate"}
+	}
+	if len(headers["Connection"]) == 0 {
+		headers["Connection"] = []string{"keep-alive"}
+	}
+	r.Header = headers
+	r.Header[req.HeaderOderKey] = []string{
+		"host",
+		"accept-encoding",
+		"connection",
+		"accept",
+		"content-type",
+		"user-agent",
+		"x-stainless-lang",
+		"x-stainless-package-version",
+		"x-stainless-os",
+		"x-stainless-arch",
+		"x-stainless-runtime",
+		"x-stainless-runtime-version",
+		"authorization",
+		"x-stainless-async",
+		"x-raccoon-session-id",
+		"x-raccoon-turn-id",
+		"x-raccoon-title",
+		"x-org-code",
+		"x-client-name",
+		"x-client-platform",
+		"x-client-version",
+		"x-client-os-version",
+		"x-client-channel",
+		"x-client-device-id",
+		"x-stainless-raw-response",
+		"x-stainless-retry-count",
+		"x-stainless-read-timeout",
+		"content-length",
+	}
+}
+
+// raccoonDesktopHeaderOrder 对齐官方商汤小浣熊 1.3.2 Electron 41.0.1 主进程
+// （Node 24.14.0 undici global.fetch）实拍的 HTTP/1.1 头序与原始大小写。
+func raccoonDesktopHeaderOrder(r *http.Request) {
+	spellings := map[string]string{
+		"connection":         "connection",
+		"content-type":       "Content-Type",
+		"authorization":      "Authorization",
+		"x-org-code":         "X-Org-Code",
+		"x-client-name":      "X-Client-Name",
+		"x-client-platform":  "X-Client-Platform",
+		"x-client-device-id": "X-Client-Device-ID",
+		"x-client-version":   "X-Client-Version",
+		"x-client-page":      "X-Client-Page",
+		"x-raccoon-language": "X-Raccoon-Language",
+		"x-request-id":       "X-Request-Id",
+		"x-requested-with":   "X-Requested-With",
+		"origin":             "Origin",
+		"referer":            "Referer",
+		"accept":             "accept",
+		"accept-language":    "accept-language",
+		"sec-fetch-site":     "sec-fetch-site",
+		"sec-fetch-mode":     "sec-fetch-mode",
+		"sec-fetch-dest":     "sec-fetch-dest",
+		"user-agent":         "User-Agent",
+		"accept-encoding":    "Accept-Encoding",
+	}
+	rawHeaders := make(map[string][]string, len(r.Header)+8)
+	seen := make(map[string]bool, len(r.Header)+8)
+	for k, v := range r.Header {
+		key := strings.ToLower(k)
+		if key == req.HeaderOderKey {
+			continue
+		}
+		if spelling := spellings[key]; spelling != "" {
+			k = spelling
+		}
+		rawHeaders[k] = v
+		seen[key] = true
+	}
+	defaults := [][3]string{
+		{"connection", "connection", "keep-alive"},
+		{"accept", "accept", "*/*"},
+		{"accept-language", "accept-language", "*"},
+		{"sec-fetch-mode", "sec-fetch-mode", "cors"},
+		{"user-agent", "User-Agent", "node"},
+		{"accept-encoding", "Accept-Encoding", "br, gzip, deflate"},
+	}
+	for _, d := range defaults {
+		if !seen[d[0]] {
+			rawHeaders[d[1]] = []string{d[2]}
+		}
+	}
+	headers := http.Header(rawHeaders)
+	r.Header = headers
+	r.Header[req.HeaderOderKey] = []string{
+		"host",
+		"connection",
+		"content-type",
+		"authorization",
+		"x-org-code",
+		"x-client-name",
+		"x-client-platform",
+		"x-client-device-id",
+		"x-client-version",
+		"x-client-page",
+		"x-raccoon-language",
+		"x-request-id",
+		"x-requested-with",
+		"origin",
+		"referer",
+		"accept",
+		"accept-language",
+		"sec-fetch-site",
+		"sec-fetch-mode",
+		"sec-fetch-dest",
+		"user-agent",
+		"accept-encoding",
+		"content-length",
+	}
 }

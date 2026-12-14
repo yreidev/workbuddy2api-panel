@@ -1,6 +1,6 @@
 # 多平台上游接入（实验）
 
-首期在 WorkBuddy 之外增加 TraeWork 国内、Trae Code 国内和 Qoder 国内／国际。TraeWork 国内与 Qoder 国内曾完成指定模型的真实三协议文本／SSE、权限隔离、设备令牌刷新与重启恢复验收；Qoder 国内另通过 Claude Code／Codex 工具闭环，两平台均观察到官方 credits 扣减。最新回归中 Trae Code 国内指定模型的流式正文与结束通过，Qoder 国内因资源排队未恢复生成，国际版在网关和官方客户端中均无可用模型。完整验收、其他目录模型与逐请求费用仍待确认，面板保持实验接入和 `validated:false`。当前待办见[真实账号验收待办](#真实账号验收待办)，协议依据见[官方客户端对照](official-client.md#新增平台的协议依据与验收边界)。
+首期在 WorkBuddy 之外增加 TraeWork 国内、Trae Code 国内、Qoder 国内／国际以及商汤小浣熊国内（`raccoon:cn`）。TraeWork 国内与 Qoder 国内曾完成指定模型的真实三协议文本／SSE、权限隔离、设备令牌刷新与重启恢复验收；Qoder 国内另通过 Claude Code／Codex 工具闭环，两平台均观察到官方 credits 扣减。最新回归中 Trae Code 国内指定模型的流式正文与结束通过，Qoder 国内因资源排队未恢复生成，国际版在网关和官方客户端中均无可用模型；商汤小浣熊国内已完成官方客户端双运行时指纹采集、13 项实测端点核对与离线三协议回归。完整验收、其他目录模型与逐请求费用仍待确认，面板保持实验接入和 `validated:false`。当前待办见[真实账号验收待办](#真实账号验收待办)，协议依据见[官方客户端对照](official-client.md#新增平台的协议依据与验收边界)。
 
 ## 产品、地区和模型名
 
@@ -12,6 +12,7 @@
 | `traecode:cn` | `traecode:cn:模型名` | 文本、客户端工具调用和结果回传、多轮、三协议入口、SSE |
 | `qoder:cn` | `qoder:cn:模型名` | 同上，使用国内 Qoder 线路 |
 | `qoder:global` | `qoder:global:模型名` | 同上，使用国际 Qoder 线路 |
+| `raccoon:cn` | `raccoon:cn:模型名` | 文本、思考（`raccoon_thinking_level`）、客户端工具调用和结果回传、多轮、三协议入口、SSE |
 
 模型名从账号目录实时读取并缓存 30 分钟；面板「刷新模型」强制更新。没有静态模型列表兜底。目录中的模型能否实际调用、其工具能力及消耗哪类额度，仍需真实账号验收；协议测试通过不代表每个模型均已验收。
 
@@ -28,6 +29,12 @@ TraeWork 走 `solo_work_remote` Work 会话接口，Trae Code 走 `chat_v3` 对�
 - **网页授权**：Trae 使用 PKCE；官方授权页要求回调地址使用 `http://127.0.0.1:1024/authorize`，不接受 `localhost`。网关接收回调中的 `authCodeInfo.AuthCode`，向 `api.trae.com.cn` 兑换令牌。直接在本机运行时可自动接收回调；容器或远程部署时，若回调页面无法打开，复制地址栏中的完整回调地址粘贴回面板。回调尚未到达时，点击检查会提示等待；成功保存后释放本地回调端口。Qoder 使用设备授权，完成官方网页授权后点「检查并保存授权」；轮询返回 404 表示仍在等待，不作为授权失败。国内版直接保存设备令牌，不兑换 job token；国际版继续使用 job token。授权会话保留 15 分钟，服务器不返回 PKCE verifier、设备私钥或 token。兑换成功但保存失败时，可在会话过期前重试保存，不重复兑换 Trae 授权码。Qoder 在获取设备令牌、国际版兑换 job token、查询用户信息及保存账号之间发生错误时，保留已完成阶段的结果，再点「检查并保存授权」即可继续；用户信息未返回稳定账号身份时拒绝保存，不能用轮询结果中的身份跳过核验。
 - **Trae 凭证导入**：填写本仓库的完整凭证 JSON，字段为 `access_token`、`refresh_token`、`expires_at`（Unix 秒）、`uid`、`machine_id`、`device_id`、`client_id`、`device_key`。设备绑定凭证须保留原设备 ID 和 PKCS8 P-256 PEM 私钥。网页登录会生成并保存设备密钥；不把已有账号的设备私钥替换成新私钥。
 - **Qoder PAT 导入**：直接粘贴 PAT；也可填写含 `pat` 的凭证 JSON。服务端兑换短期令牌并从账号状态获取签名用的 `userType`，不猜测订阅档位。完整 Qoder 凭证可含 `access_token`、`refresh_token`、`token_kind`、`expires_at`、`uid`、`user_type`、`machine_id`、`machine_token`、`machine_code`、`machine_type`、`machine_os`、`machine_hostname`；迁移字段应来自原官方客户端，hostname 使用其已规范化值；从未使用官方客户端的账号由服务端实际运行环境首次初始化，不替换已有 MachineID／DeviceID。上述设备字段刷新、重启和导出后保留，不出现在普通账号列表。网页登录产生的 `token_kind` 国内为 `device`、国际为 `job`。设备令牌的 `expires_in` 按秒读取，job token 按毫秒读取；设备刷新使用原有机器身份，并读取 `device_token` 及新的刷新令牌。
+- **商汤小浣熊（`raccoon:cn`）授权与导入**：
+  - **浏览器 Loopback 授权**：点击发起授权后监听本机随机空闲端口（`http://127.0.0.1:<端口>/auth/callback`，不与 Trae `:1024` 冲突），官方页登录回调携带一次性 `authorization_code` 兑换双令牌；远程／容器部署时可直接复制浏览器地址栏回调 URL 粘贴回面板完成保存。
+  - **微信扫码登录**：切换为微信扫码后本地生成官方 `/login/mp?code=...` 二维码，面板每 2.5 秒轮询登录状态（真实微信扫码流尚未在线实测，未确认）。
+  - **凭证 JSON 导入**：兼容本仓库标准字段及官方桌面端 `auth.json`／`desktop-device-identity.json` 常见字段（如 `office_identity`、`clientDeviceId`、`deviceName`、`os`、`osVersion`），重新导入或重新授权时保留该账号原有稳定 `device_id`／`trusted_device_id`。
+  - **可信设备绑定与积分奖励**：登录成功后自动完成官方桌面端可信设备绑定（`devices_current_bind`）、首次心跳（`devices_current_heartbeat`），并自动调用一次幂等桌面端登录奖励（`desktop_login`，首次 `+3000` 积分，失败不阻断账号保存）；移动端登录奖励（`mobile_login`，首次 `+3000` 积分）仅在账号卡片与详情抽屉中提供手动按钮「领移动分」（接口 `POST /panel/api/providers/accounts/{id}/raccoon/mobile-reward`），使用官方 Android `1.1.4` WebView 特征和独立 install UUID，不修改桌面端可信设备绑定；受验证码保护的每日签到与短信登录不自动执行。
+  - **目录与保活**：模型目录保留官方 `model_catalog` 中全部 `chat` 模型（含 3 个 `visible: false` 的默认／内部模型）；`22:00` 保活定时任务会对小浣熊账号按需刷新临近过期令牌并发送一次低频可信设备心跳。
 
 稳定账号 ID 由平台族、地区和上游 UID 派生。相同 UID 在 Qoder 国内与国际是两个账号；Trae 国内的 Work／Code 是同一账号下的两个明确通道，需要分别添加。重新导入会更新凭证并加入选中的通道，保留已有分组、优先级和人工停用设置。不要只靠显示名称判断账号身份。
 
@@ -53,7 +60,7 @@ Qoder 上游返回 `10605` 时，未输出业务帧的请求会在原账号、�
 - Qoder 返回空模型列表或全部停用时，普通目录查询复用已确认的结果 30 分钟，手动刷新可提前更新。对话遇到该结果时，网关在尝试上限内继续选择同产品、同地区且已授权的其他账号。目录不可用的尝试计为失败，积分保持未知，账号不进入推理冷却。指定账号的测活仍只尝试该账号。
 - 同一账号和上游的普通目录查询共享一次在途刷新，等待者取消会释放自己的等待。面板强制刷新独立发起。并发刷新目录时，较晚发起且已确认的结果优先，包括空列表及全部停用。迟到的旧响应沿用此结果，临时查询失败仍保留最后一次有效目录。
 - WorkBuddy 白名单沿用裸模型名，例如 `glm-*`。新平台白名单使用完整名称，例如 `qoder:global:claude-*`；旧裸通配 `*` 不会匹配新平台模型。白名单为空表示允许授权上游中的全部模型。
-- `/v1/models` 只列本密钥可访问且存在至少一个可派发账号的模型和新平台账号目录；`models.hidden` 支持完整新平台名称，裸隐藏项仍只作用于 WorkBuddy 两地区；`models.blocked` 支持全部六个已注册渠道前缀与 `*` 通配，分组的 `blocked_models` 支持全渠道裸通配或渠道前缀通配。不含 `*` 通配的精确 `model_routes` 规则只要候选链中存在对当前调用者可见的目标，也会透出到 `/v1/models`（带 `routed_to`，多可见候选另带 `routed_targets`）。
+- `/v1/models` 只列本密钥可访问且存在至少一个可派发账号的模型和新平台账号目录；`models.hidden` 支持完整新平台名称，裸隐藏项仍只作用于 WorkBuddy 两地区；`models.blocked` 支持全部七个已注册渠道前缀与 `*` 通配，分组的 `blocked_models` 支持全渠道裸通配或渠道前缀通配。不含 `*` 通配的精确 `model_routes` 规则只要候选链中存在对当前调用者可见的目标，也会透出到 `/v1/models`（带 `routed_to`，多可见候选另带 `routed_targets`）。
 - 开启 WorkBuddy 跨域时，客户端密钥仍能看到可用的裸模型名；其 `realms` 和模型属性只来自该密钥可选的地区。默认上游固定为某个 WorkBuddy 地区时，裸名只来自该地区；默认上游为新平台时，WorkBuddy 仅列带地区前缀的名称，避免裸名选到另一产品。目录查询等待上游期间修改平台、分组、模型白名单或隐藏项，返回前按新权限和配置过滤；期间删除、停用或到期的密钥返回 401。
 - 网关内置联网搜索使用 WorkBuddy。新平台模型的搜索请求会明确拒绝；可使用客户端实现的搜索工具，不会为了搜索静默消耗 WorkBuddy 账号。
 
@@ -106,6 +113,7 @@ Qoder 国际版读取模型目录时，连接失败或 HTTP 502／503／504 会�
 
 - Trae 国内使用账号级汇总，Work／Code 多通道共用一次查询和快照，专用产品额度池归属未确认。credits／USD 按计费标志区分；标志同时为真、同时为假或缺失时，单位显示未确认。包内 `credits_limit`／`credits_amount` 仍使用 credits，不与汇总相加、不倒推包剩余；`-1` 包限额按官方不限量语义显示。空用量显示未知，隐藏包另行标注，包状态枚举尚未确认，不据此推断可用性。
 - Qoder 国内／国际保留 `userQuota.total/used/remaining/unit` 原值，不用「总额 - 已用」替换官方 remaining；支持 `displayMode=qoder` 的 `qoderUsage`，其他响应明确报未支持。国际版额度已核对官方 CLI 并从服务容器查询成功，复用账号池与积分构成页的展示、缓存和持久快照。
+- 商汤小浣熊国内（`raccoon:cn`）查询 `GET /api/web/points/v1/balance`，保留官方 `available_points` 为可用余额、单位 `points`，并在积分明细中分项展示 `daily_points`、`monthly_points`、`reward_points`、`topup_points` 与 `enterprise_topup_points`。
 - 缺失数值显示未知，明确的零显示零。各账号、平台、单位分别展示，不折算 WorkBuddy 积分，不跨单位合计。到期／重置时间只在官方返回时显示。
 - 成功快照随账号写入 `providers.json`，重启保留；查询失败显示错误和尝试时间，并保留上次成功数值及其更新时间。查询错误独立于推理错误与冷却，不据此自动停用账号；但若查询所需的令牌刷新失败，仍沿用原有的刷新保护和停止派发规则。
 - 查询复用账号代理、最新凭证及刷新锁；在途时禁止换代理、删号、重导入和导出。余额不是实时扣费账本，需手动刷新查看后续变化。
@@ -114,7 +122,7 @@ Qoder 国际版读取模型目录时，连接失败或 HTTP 502／503／504 会�
 
 | 入口 | 多平台行为 |
 |---|---|
-| 添加账号、账号池 | 六个目标统一入口；产品、地区、分组、名称筛选；多通道账号只计一次 |
+| 添加账号、账号池 | 七个目标统一入口；产品、地区、分组、名称筛选；多通道账号只计一次 |
 | 账号设置与批量操作 | 暂停／恢复、停用／解冻、分组、优先级、不接的完整模型名（支持 `*`）、显式代理、Trae 国内版签到设备 ID（`did`）、移除；刷新保护不可用解冻绕过，在途账号不可改动 |
 | 凭证导出与导入 | 管理员显式导出选中账号的全部产品通道，响应 `Cache-Control: no-store`；重新导入 JSON 数组逐项报告结果，已有账号保留设置，新账号恢复文件中的设置；导出文件含真实凭证，需妥善保管 |
 | 模型与档位 | `/panel/api/models` 合并全部启用平台目录并按完整模型名去重；重新获取强制刷新；一个目标失败时保留其他结果并展示错误，全部失败报 502、没有启用账号报 503 |
@@ -128,9 +136,9 @@ Qoder 国际版读取模型目录时，连接失败或 HTTP 502／503／504 会�
 | 每日签到 | Trae 国内版（`traework:cn`／`traecode:cn`，同账号双通道只签一次）按官方桌面端主进程协议接入定时自动签到与「全部签到」（跟随 `schedule.checkin_enabled`、`checkin_hours` 与 `include_disabled_in_tasks`），面板标题栏「Trae 一键签到」对当前未停止派发的 Trae 国内版账号执行签到，已停止派发的号仍可单号或勾选「批量操作 → 签到」手动执行；由于上游校验字节设备服务注册的 15／16 位十进制数字 `did` 且每台设备每日限签 1 个账号（未注册 ID 易触发 `code=9074`、同设备第 2 个号触发 `did_checked_in`／`code=9095`），可在浏览器登录或账号设置中粘贴本地官方 Trae CN／TRAE SOLO CN 客户端 `User/globalStorage/storage.json`（或 `iCubeAuthInfo://icube-dc:<did>`）绑定真实 `did`，修改此项不会影响已保存凭证的刷新密钥；领取成功后自动刷新该号官方额度并解除临时冷却，签到状态保存在 `providers.json` 的 `last_checkin` 并写入任务日志。Qoder 因官方自 2026-11-19 取消免费号每日领分且 Sash 领取接口不在 CLI 协议内、受设备信任分桶风控限制，暂不接入 |
 | 积分获取、成长任务 | 「积分获取」流水与成长任务仍为 WorkBuddy 专属；Trae 签到记录在账号卡片独立展示，不折算或混入 WorkBuddy 积分流水 |
 
-新增管理员接口：`POST /panel/api/providers/accounts/{id}/checkin` 对单个 Trae 国内版账号执行签到并返回最新 `checkin` 状态（不支持的平台回 422）；`POST /panel/api/providers/batch`，请求为 `{"ids":["账号 ID"],"action":"pause"}`，逐号返回 `results`、成功数 `ok` 和 `failed`。支持 `checkin`、`pause`、`resume`、`disable`、`revive`、`priority`、`join_group`、`leave_group`、`block_models`、`unblock_models`、`proxy`、`remove`、`liveness`；分别使用 `priority`、`group`、`models` 或 `proxy_id` 参数。`POST /panel/api/providers/export` 接受 `ids`，返回可逐项导入的 `accounts` 数组。上述接口均只允许管理员访问。
+新增管理员接口：`POST /panel/api/providers/accounts/{id}/checkin` 对单个 Trae 国内版账号执行签到并返回最新 `checkin` 状态（不支持的平台回 422）；`POST /panel/api/providers/accounts/{id}/raccoon/mobile-reward` 对单个商汤小浣熊账号手动领取一次性移动端登录奖励并返回 `reward` 状态（非小浣熊账号回 422）；`POST /panel/api/providers/batch`，请求为 `{"ids":["账号 ID"],"action":"pause"}`，逐号返回 `results`、成功数 `ok` 和 `failed`。支持 `checkin`、`pause`、`resume`、`disable`、`revive`、`priority`、`join_group`、`leave_group`、`block_models`、`unblock_models`、`proxy`、`remove`、`liveness`；分别使用 `priority`、`group`、`models` 或 `proxy_id` 参数。`POST /panel/api/providers/export` 接受 `ids`，返回可逐项导入的 `accounts` 数组。上述接口均只允许管理员访问。
 
-`GET /panel/api/usage` 新增可选 `target` 参数，取六个目标之一，原 `cn`／`global` 历史桶映射到 WorkBuddy；未知目标回 400。旧文件保持可读，新增未知 token 计数为可选字段。
+`GET /panel/api/usage` 新增可选 `target` 参数，取七个目标之一，原 `cn`／`global` 历史桶映射到 WorkBuddy；未知目标回 400。旧文件保持可读，新增未知 token 计数为可选字段。
 
 ## 文件、升级与恢复
 

@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   accountHealth, accountName, activeRateLimits, batchParam, batchSummary, blockedLabel, cardSortKey, creditPercent, creditsText, cstDay, filterAccounts, groupLine, isFrozen,
-  livenessModels, livenessSummary, namesOf, NO_GROUP, normalizeTraeDeviceIdInput, notesOf, parseCardSort, poolCredits, providerCheckinDoneToday, providerCheckinSummary, rateLimitInfo, relabel, sortAccounts, supportsProviderCheckin,
+  livenessModels, livenessSummary, namesOf, NO_GROUP, normalizeRaccoonCredentialInput, normalizeTraeDeviceIdInput, notesOf, parseCardSort, poolCredits, providerCheckinDoneToday, providerCheckinSummary, raccoonMobileRewardDone, rateLimitInfo, relabel, sortAccounts, supportsProviderCheckin, supportsRaccoonMobileReward,
 } from './accounts'
 import type { Account, Model } from './types'
 
@@ -347,5 +347,55 @@ describe('providerCheckin', () => {
     // 多个不同 did 原样保留交由后端返回冲突报错
     const multi = '{"iCubeAuthInfo://icube-dc:7483920192837465":"1","iCubeAuthInfo://icube-dc:8483920192837466":"2"}'
     expect(normalizeTraeDeviceIdInput(multi)).toBe(multi)
+  })
+})
+
+describe('商汤小浣熊辅助函数', () => {
+  it('识别支持手动移动端领分的账号与已领取状态', () => {
+    expect(supportsRaccoonMobileReward(['raccoon:cn'])).toBe(true)
+    expect(supportsRaccoonMobileReward(['qoder:cn'])).toBe(false)
+    expect(supportsRaccoonMobileReward([])).toBe(false)
+
+    expect(raccoonMobileRewardDone(undefined)).toBe(false)
+    expect(raccoonMobileRewardDone({ status: 'failed' })).toBe(false)
+    expect(raccoonMobileRewardDone({ status: 'granted' })).toBe(true)
+    expect(raccoonMobileRewardDone({ status: 'already_granted' })).toBe(true)
+  })
+
+  it('规范化官方 auth.json / desktop-device-identity.json 为网关导入格式', () => {
+    const out = normalizeRaccoonCredentialInput({
+      access_token: 'acc-1',
+      refresh_token: 'ref-1',
+      office_identity: 'org-1',
+      clientDeviceId: 'dev-uuid-1',
+      deviceName: 'box-host',
+      os: 'linux',
+      osVersion: '6.12.0',
+    })
+    expect(out.access_token).toBe('acc-1')
+    expect(out.refresh_token).toBe('ref-1')
+    expect(out.org_code).toBe('org-1')
+    expect(out.device_id).toBe('dev-uuid-1')
+    expect(out.machine_hostname).toBe('box-host')
+    expect(out.machine_os).toBe('linux')
+    expect(out.os_version).toBe('6.12.0')
+
+    // office_identity=personal 不映射为 org_code；已有字段不被覆盖；毫秒与字符串 expiresAt 归一化为 Unix 秒
+    const personal = normalizeRaccoonCredentialInput({
+      access_token: 'acc-2',
+      office_identity: 'personal',
+      device_id: 'keep-id',
+      clientDeviceId: 'other-id',
+      expiresAt: 1797251315000,
+    })
+    expect(personal.org_code).toBeUndefined()
+    expect(personal.device_id).toBe('keep-id')
+    expect(personal.expires_at).toBe(1797251315)
+
+    const strExp = normalizeRaccoonCredentialInput({
+      access_token: 'acc-3',
+      expires_at: '1797251315',
+    })
+    expect(strExp.expires_at).toBe(1797251315)
   })
 })

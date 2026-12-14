@@ -77,7 +77,7 @@ export function ProviderAccounts({ accounts, usage }: { accounts: ProviderAccoun
     } catch (e) { toastError(e) } finally { setExporting(false) }
   }
   return <>
-    {accounts.length > 0 && <Panel title="Trae / Qoder 账号" actions={<>
+    {accounts.length > 0 && <Panel title="Trae / Qoder / 商汤小浣熊 账号" actions={<>
       {checkinIds.length > 0 && <BusyButton size="sm" variant="secondary" busy={checkingInAll} onPress={() => void checkinAll()}>Trae 一键签到</BusyButton>}
       <Button size="sm" variant="ghost" onPress={() => setSelection(selected.length === accounts.length ? [] : accounts.map((a) => a.account_id))}>{selected.length === accounts.length ? '取消全选' : '全选'}</Button>
       {selected.length > 0 && <><span className="text-sm text-muted">已选 {selected.length} 个</span><BatchMenu provider selected={selected} nameOf={nameOf} onRemoved={() => setSelection([])} />
@@ -113,10 +113,10 @@ export function ProviderUsagePanel({ usage }: { usage: ProviderUsage[] }) {
     if (id === 'liveness') return '测活'
     return keyMap.get(id) || id
   }
-  return <Panel title="Trae / Qoder 历史累计" desc="全部历史累计，包含接入时序账本之前的记录，不受时间范围筛选影响。按当前上游、密钥或账号筛选；未知的 token 和费用不补零，也不折算 WorkBuddy 积分。" contentClassName="overflow-x-auto">
+  return <Panel title="Trae / Qoder / 商汤小浣熊 历史累计" desc="全部历史累计，包含接入时序账本之前的记录，不受时间范围筛选影响。按当前上游、密钥或账号筛选；未知的 token 和费用不补零，也不折算 WorkBuddy 积分。" contentClassName="overflow-x-auto">
     <Table variant="secondary">
       <Table.ScrollContainer>
-        <Table.Content aria-label="Trae / Qoder 历史累计" className="min-w-[760px]">
+        <Table.Content aria-label="Trae / Qoder / 商汤小浣熊 历史累计" className="min-w-[760px]">
           <Table.Header>
             <Table.Column isRowHeader>上游 / 模型</Table.Column>
             <Table.Column>账号</Table.Column>

@@ -344,6 +344,59 @@ export function supportsProviderCheckin(targets: readonly string[]): boolean {
   return targets.includes('traework:cn') || targets.includes('traecode:cn')
 }
 
+/** 平台账号是否支持手动领取商汤小浣熊移动端登录 3000 积分奖励 */
+export function supportsRaccoonMobileReward(targets: readonly string[]): boolean {
+  return targets.includes('raccoon:cn')
+}
+
+/** 商汤小浣熊移动端登录奖励是否已领取完成（或已确认领过） */
+export function raccoonMobileRewardDone(r?: { status?: string }): boolean {
+  return r?.status === 'granted' || r?.status === 'already_granted'
+}
+
+/** 将官方桌面端 auth.json / desktop-device-identity.json 常见字段映射为面板标准凭证对象。 */
+export function normalizeRaccoonCredentialInput(raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...raw }
+  if (!out.org_code && typeof raw.office_identity === 'string' && raw.office_identity && raw.office_identity !== 'personal') {
+    out.org_code = raw.office_identity
+  }
+  if (!out.device_id) {
+    if (typeof raw.clientDeviceId === 'string' && raw.clientDeviceId) out.device_id = raw.clientDeviceId
+    else if (typeof raw.client_device_id === 'string' && raw.client_device_id) out.device_id = raw.client_device_id
+  }
+  if (!out.os_version) {
+    if (typeof raw.osVersion === 'string' && raw.osVersion) out.os_version = raw.osVersion
+    else if (typeof raw.os_version === 'string' && raw.os_version) out.os_version = raw.os_version
+  }
+  if (!out.machine_os && typeof raw.os === 'string' && raw.os) {
+    out.machine_os = raw.os
+  }
+  if (!out.machine_hostname && typeof raw.deviceName === 'string' && raw.deviceName) {
+    out.machine_hostname = raw.deviceName
+  }
+  const rawExp = out.expires_at ?? raw.expiresAt
+  if (rawExp !== undefined && rawExp !== null && rawExp !== '') {
+    let sec: number | null = null
+    if (typeof rawExp === 'number' && Number.isFinite(rawExp)) {
+      sec = rawExp
+    } else if (typeof rawExp === 'string') {
+      const trimmed = rawExp.trim()
+      if (/^\d+$/.test(trimmed)) {
+        sec = Number(trimmed)
+      } else {
+        const parsed = Date.parse(trimmed)
+        if (Number.isFinite(parsed)) sec = parsed
+      }
+    }
+    if (sec != null && sec > 0) {
+      out.expires_at = sec > 1e12 ? Math.floor(sec / 1000) : Math.floor(sec)
+    } else if (typeof out.expires_at === 'string') {
+      delete out.expires_at
+    }
+  }
+  return out
+}
+
 const TRAE_STORAGE_DID_PREFIX = 'iCubeAuthInfo://icube-dc:'
 
 /**

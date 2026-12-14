@@ -25,9 +25,11 @@ const (
 	ProfileTraeCode
 	ProfileTraeWork
 	ProfileTraeAuth
+	ProfileRaccoonAgent
+	ProfileRaccoonDesktop
 )
 
-// 以下是 2026-11-16 官方运行时样本，来源和边界见 docs/official-client.md。
+// 以下是官方运行时样本，来源和边界见 docs/official-client.md。
 //
 //go:embed clienthello/qoder-bun142.bin
 var qoderClientHello []byte
@@ -40,6 +42,12 @@ var traeWorkClientHello []byte
 
 //go:embed clienthello/trae-auth-electron39.bin
 var traeAuthClientHello []byte
+
+//go:embed clienthello/raccoon-boxagent-openssl111k.bin
+var raccoonAgentClientHello []byte
+
+//go:embed clienthello/raccoon-electron41-node24.bin
+var raccoonDesktopClientHello []byte
 
 type clientProfileKey struct{}
 
@@ -91,6 +99,10 @@ func clientHelloSpec(profile ClientProfile) (*utls.ClientHelloSpec, error) {
 		raw = traeWorkClientHello
 	case ProfileTraeAuth:
 		raw = traeAuthClientHello
+	case ProfileRaccoonAgent:
+		raw = raccoonAgentClientHello
+	case ProfileRaccoonDesktop:
+		raw = raccoonDesktopClientHello
 	default:
 		return nil, fmt.Errorf("未知客户端传输配置：%d", profile)
 	}

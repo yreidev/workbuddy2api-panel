@@ -97,7 +97,7 @@ export interface ProviderAutoBlockedModel {
   at: string
 }
 
-/** Trae、Qoder 账号的面板视图，不包含凭证。 */
+/** Trae、Qoder、商汤小浣熊账号的面板视图，不包含凭证。 */
 export interface ProviderAccount {
   manual_disabled?: boolean
   paused?: boolean
@@ -119,6 +119,16 @@ export interface ProviderAccount {
   last_liveness?: LivenessResult
   last_checkin?: ProviderCheckinStatus
   quota?: ProviderQuotaStatus
+  mobile_reward?: RaccoonRewardStatus
+}
+
+export interface RaccoonRewardStatus {
+  status: 'granted' | 'already_granted' | 'failed'
+  points?: number
+  source?: string
+  expire_at?: string
+  checked_at: string
+  message?: string
 }
 
 export interface ProviderCheckinStatus {

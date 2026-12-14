@@ -57,6 +57,8 @@ func TestClientProfileHello(t *testing.T) {
 		{"trae-code", ProfileTraeCode, traeCodeClientHello, false},
 		{"trae-work", ProfileTraeWork, traeWorkClientHello, true},
 		{"trae-auth", ProfileTraeAuth, traeAuthClientHello, true},
+		{"raccoon-agent", ProfileRaccoonAgent, raccoonAgentClientHello, false},
+		{"raccoon-desktop", ProfileRaccoonDesktop, raccoonDesktopClientHello, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := captureClientHello(t, dialTLSProfile(newDialer().DialContext, nil, tc.profile))

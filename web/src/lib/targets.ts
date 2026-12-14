@@ -9,6 +9,7 @@ export const TARGETS = [
   { id: 'traecode:cn', name: 'Trae Code 国内' },
   { id: 'qoder:cn', name: 'Qoder 国内' },
   { id: 'qoder:global', name: 'Qoder 国际' },
+  { id: 'raccoon:cn', name: '商汤小浣熊 国内' },
 ]
 export const WORKBUDDY_TARGETS = ['workbuddy:cn', 'workbuddy:global']
 

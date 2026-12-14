@@ -24,18 +24,19 @@ import (
 
 func (p *Panel) registerProviderRoutes() {
 	for pattern, handler := range map[string]http.HandlerFunc{
-		"GET /panel/api/providers":                         p.providersList,
-		"POST /panel/api/providers/batch":                  p.providerBatch,
-		"POST /panel/api/providers/export":                 p.providerExport,
-		"POST /panel/api/providers/import":                 p.providerImport,
-		"POST /panel/api/providers/login":                  p.providerLogin,
-		"POST /panel/api/providers/login/complete":         p.providerLoginComplete,
-		"POST /panel/api/providers/accounts/{id}":          p.providerUpdate,
-		"POST /panel/api/providers/accounts/{id}/delete":   p.providerDelete,
-		"POST /panel/api/providers/accounts/{id}/models":   p.providerModels,
-		"POST /panel/api/providers/accounts/{id}/liveness": p.providerLiveness,
-		"POST /panel/api/providers/accounts/{id}/quota":    p.providerQuota,
-		"POST /panel/api/providers/accounts/{id}/checkin":  p.providerCheckin,
+		"GET /panel/api/providers":                                      p.providersList,
+		"POST /panel/api/providers/batch":                               p.providerBatch,
+		"POST /panel/api/providers/export":                              p.providerExport,
+		"POST /panel/api/providers/import":                              p.providerImport,
+		"POST /panel/api/providers/login":                               p.providerLogin,
+		"POST /panel/api/providers/login/complete":                      p.providerLoginComplete,
+		"POST /panel/api/providers/accounts/{id}":                       p.providerUpdate,
+		"POST /panel/api/providers/accounts/{id}/delete":                p.providerDelete,
+		"POST /panel/api/providers/accounts/{id}/models":                p.providerModels,
+		"POST /panel/api/providers/accounts/{id}/liveness":              p.providerLiveness,
+		"POST /panel/api/providers/accounts/{id}/quota":                 p.providerQuota,
+		"POST /panel/api/providers/accounts/{id}/checkin":               p.providerCheckin,
+		"POST /panel/api/providers/accounts/{id}/raccoon/mobile-reward": p.providerRaccoonMobileReward,
 	} {
 		p.mux.HandleFunc(pattern, p.withAuth(func(w http.ResponseWriter, r *http.Request) {
 			if p.cfg.Providers == nil {
@@ -225,6 +226,32 @@ func (p *Panel) providerCheckin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "checkin": out})
 }
 
+func (p *Panel) providerRaccoonMobileReward(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Second)
+	defer cancel()
+	out, err := p.cfg.Providers.ClaimRaccoonMobileReward(ctx, id)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		writeErr(w, 404, "平台账号不存在")
+		return
+	case errors.Is(err, providers.ErrMobileRewardUnsupported):
+		writeErr(w, 422, err.Error())
+		return
+	case err != nil && out.Status == "":
+		writeErr(w, 409, logfmt.MaskIPs(err.Error()))
+		return
+	case err != nil:
+		msg := logfmt.MaskIPs(err.Error())
+		log.Printf("panel: raccoon mobile reward id=%s 失败: %s", id, msg)
+		writeErr(w, 502, msg)
+		return
+	}
+	log.Printf("panel: raccoon mobile reward id=%s status=%s points=%d", id, out.Status, out.Points)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]any{"ok": true, "reward": out})
+}
+
 // SetProviderLiveness 在开始监听前接入 handler 的单号测活链路。
 func (p *Panel) SetProviderLiveness(test func(context.Context, string, string) (providers.LivenessResponse, error)) {
 	p.cfg.ProviderLiveness = test
@@ -350,17 +377,19 @@ func (p *Panel) providerLogin(w http.ResponseWriter, r *http.Request) {
 		Target   string `json:"target"`
 		ProxyID  string `json:"proxy_id"`
 		DeviceID string `json:"device_id"`
+		Mode     string `json:"mode"`
 	}
 	// 允许用户直接把官方客户端 storage.json 粘贴到 device_id 字段提取 did。
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&in); err != nil {
 		writeErr(w, 400, "缺少 target")
 		return
 	}
-	login, err := p.cfg.Providers.StartLoginWithDevice(in.Target, in.ProxyID, in.DeviceID)
+	login, err := p.cfg.Providers.StartLoginWithMode(in.Target, in.ProxyID, in.DeviceID, in.Mode)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, login)
 }
 func (p *Panel) providerLoginComplete(w http.ResponseWriter, r *http.Request) {
@@ -379,5 +408,6 @@ func (p *Panel) providerLoginComplete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, login)
 }

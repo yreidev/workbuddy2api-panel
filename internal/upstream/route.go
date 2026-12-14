@@ -321,7 +321,7 @@ func (t *routeTable) transportForProfile(proxyURL, ip string, profile ClientProf
 	var rt http.RoundTripper = tr
 	if profile != ProfileWorkBuddy {
 		tr.DialTLSContext = dialTLSProfile(tr.DialContext, tr.TLSClientConfig, profile)
-		if profile == ProfileQoder || profile == ProfileTraeCode || profile == ProfileTraeWork || profile == ProfileTraeAuth {
+		if profile == ProfileQoder || profile == ProfileTraeCode || profile == ProfileTraeWork || profile == ProfileTraeAuth || profile == ProfileRaccoonAgent || profile == ProfileRaccoonDesktop {
 			profileTransport := newProfileHTTP2(tr, profile)
 			if profileTransport.sessions != nil && t.sessionPressure != sessionPressureNormal {
 				profileTransport.sessions.applyPressure(profile, t.sessionPressure)

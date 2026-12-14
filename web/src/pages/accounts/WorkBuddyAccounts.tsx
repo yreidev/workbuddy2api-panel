@@ -128,7 +128,7 @@ export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, o
   ].filter(Boolean)
 
   const loadNotice = data.in_flight_full ? `${data.in_flight_full} 个账号满载（在途、RPM 或 TPM 达上限）` : ''
-  const description = loadNotice || (!workBuddyOnly ? '全部签到同时覆盖 Trae 国内版；其余批量任务作用于全部 WorkBuddy 账号。' : undefined)
+  const description = loadNotice || (!workBuddyOnly ? '全部签到同时覆盖 Trae 国内版，全部保活同时覆盖商汤小浣熊；其余批量任务作用于全部 WorkBuddy 账号。' : undefined)
 
   return (
     <>

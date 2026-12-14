@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,15 +30,21 @@ import (
 // traeCallbackAddr 本地 Trae OAuth 回调监听地址；测试可替换为 127.0.0.1:0。
 var traeCallbackAddr = "127.0.0.1:1024"
 
+// raccoonCallbackListenAddr 本地商汤小浣熊 Loopback 回调监听地址，默认自动选空闲端口。
+var raccoonCallbackListenAddr = "127.0.0.1:0"
+
 type Login struct {
 	ProxyID         string
 	mu              sync.Mutex
-	Target          string    `json:"target"`
-	State           string    `json:"state"`
-	URL             string    `json:"url"`
-	ExpiresAt       time.Time `json:"expires_at"`
-	AccountID       string    `json:"account_id,omitempty"`
+	Target          string               `json:"target"`
+	Mode            string               `json:"mode,omitempty"`
+	State           string               `json:"state"`
+	URL             string               `json:"url"`
+	ExpiresAt       time.Time            `json:"expires_at"`
+	AccountID       string               `json:"account_id,omitempty"`
+	DesktopReward   *RaccoonRewardStatus `json:"desktop_reward,omitempty"`
 	verifier        string
+	qrCode          string
 	credential      Credential
 	lastPoll        time.Time
 	localCallback   bool
@@ -47,26 +54,49 @@ type Login struct {
 }
 
 type LoginView struct {
-	Target        string    `json:"target"`
-	State         string    `json:"state"`
-	URL           string    `json:"url"`
-	ExpiresAt     time.Time `json:"expires_at"`
-	AccountID     string    `json:"account_id,omitempty"`
-	Pending       bool      `json:"pending"`
-	LocalCallback bool      `json:"local_callback"`
+	Target        string               `json:"target"`
+	Mode          string               `json:"mode,omitempty"`
+	State         string               `json:"state"`
+	URL           string               `json:"url"`
+	ExpiresAt     time.Time            `json:"expires_at"`
+	AccountID     string               `json:"account_id,omitempty"`
+	Pending       bool                 `json:"pending"`
+	LocalCallback bool                 `json:"local_callback"`
+	DesktopReward *RaccoonRewardStatus `json:"desktop_reward,omitempty"`
 }
 
 func loginView(l *Login) LoginView {
-	return LoginView{Target: l.Target, State: l.State, URL: l.URL, ExpiresAt: l.ExpiresAt, AccountID: l.AccountID, Pending: l.AccountID == "", LocalCallback: l.localCallback}
+	var reward *RaccoonRewardStatus
+	if l.DesktopReward != nil {
+		copied := *l.DesktopReward
+		reward = &copied
+	}
+	return LoginView{Target: l.Target, Mode: l.Mode, State: l.State, URL: l.URL, ExpiresAt: l.ExpiresAt, AccountID: l.AccountID, Pending: l.AccountID == "", LocalCallback: l.localCallback, DesktopReward: reward}
 }
 
 func (m *Manager) StartLogin(target, proxyID string) (LoginView, error) {
-	return m.StartLoginWithDevice(target, proxyID, "")
+	return m.StartLoginWithMode(target, proxyID, "", "")
 }
 
 func (m *Manager) StartLoginWithDevice(target, proxyID, rawDeviceID string) (LoginView, error) {
+	return m.StartLoginWithMode(target, proxyID, rawDeviceID, "")
+}
+
+// StartLoginWithMode 启动平台浏览器授权或扫码登录；mode 仅对 raccoon:cn 生效（loopback / qr，默认 loopback）。
+func (m *Manager) StartLoginWithMode(target, proxyID, rawDeviceID, mode string) (LoginView, error) {
 	if !targets.Valid(target) || targets.WorkBuddy(target) {
 		return LoginView{}, errors.New("未知登录平台")
+	}
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if strings.HasPrefix(target, "raccoon:") {
+		if mode == "" {
+			mode = "loopback"
+		}
+		if mode != "loopback" && mode != "qr" {
+			return LoginView{}, errors.New("小浣熊仅支持 loopback 网页授权或 qr 扫码登录")
+		}
+	} else if mode != "" {
+		return LoginView{}, errors.New("当前平台不支持自定义登录模式")
 	}
 	var explicitDID string
 	if strings.TrimSpace(rawDeviceID) != "" {
@@ -101,20 +131,19 @@ func (m *Manager) StartLoginWithDevice(target, proxyID, rawDeviceID string) (Log
 			deviceID = did
 		}
 	}
-	l := &Login{ProxyID: proxyID, Target: target, State: uuid.NewString(), ExpiresAt: time.Now().Add(15 * time.Minute), verifier: verifier, checkinDeviceID: explicitDID, credential: Credential{MachineID: uuid.NewString(), DeviceID: deviceID, ClientID: "ono9krqynydwx5"}}
-	if strings.HasPrefix(target, "qoder:") {
-		site, _, client := qoderSite(target)
-		q := url.Values{"challenge": {challenge}, "challenge_method": {"S256"}, "nonce": {l.State}, "machine_id": {l.credential.MachineID}, "client_id": {client}}
-		l.URL = site + "/device/selectAccounts?" + q.Encode()
-	} else {
-		key, err := newTraeKey()
-		if err != nil {
+	state := uuid.NewString()
+	if strings.HasPrefix(target, "raccoon:") {
+		var sb [32]byte
+		if _, err := rand.Read(sb[:]); err != nil {
 			return LoginView{}, err
 		}
-		l.credential.DeviceKey = key
-		q := url.Values{"login_version": {"1"}, "auth_from": {"trae"}, "login_channel": {"native_ide"}, "plugin_version": {traePluginVersion}, "auth_type": {"local"}, "client_id": {l.credential.ClientID}, "redirect": {"0"}, "login_trace_id": {l.State}, "auth_callback_url": {"http://127.0.0.1:1024/authorize"}, "machine_id": {l.credential.MachineID}, "device_id": {l.credential.DeviceID}, "x_device_id": {l.credential.DeviceID}, "x_machine_id": {l.credential.MachineID}, "x_device_brand": {""}, "x_device_type": {"PC"}, "x_os_version": {"Linux"}, "x_app_version": {traeVersion}, "x_app_type": {"stable"}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}}
-		l.URL = "https://www.trae.cn/authorization?" + q.Encode()
+		state = hex.EncodeToString(sb[:])
 	}
+	cred := Credential{MachineID: uuid.NewString(), DeviceID: deviceID, ClientID: "ono9krqynydwx5"}
+	if strings.HasPrefix(target, "raccoon:") {
+		cred = ensureRaccoonDeviceProfile(cred)
+	}
+	l := &Login{ProxyID: proxyID, Target: target, Mode: mode, State: state, ExpiresAt: time.Now().Add(15 * time.Minute), verifier: verifier, checkinDeviceID: explicitDID, credential: cred}
 	var expired []*Login
 	m.mu.Lock()
 	now := time.Now()
@@ -124,10 +153,49 @@ func (m *Manager) StartLoginWithDevice(target, proxyID, rawDeviceID string) (Log
 			expired = append(expired, v)
 		}
 	}
-	m.logins[l.State] = l
-	if !strings.HasPrefix(target, "qoder:") {
+	if strings.HasPrefix(target, "qoder:") {
+		site, _, client := qoderSite(target)
+		q := url.Values{"challenge": {challenge}, "challenge_method": {"S256"}, "nonce": {l.State}, "machine_id": {l.credential.MachineID}, "client_id": {client}}
+		l.URL = site + "/device/selectAccounts?" + q.Encode()
+	} else if strings.HasPrefix(target, "raccoon:") {
+		r := m.adapters["raccoon"].(*Raccoon)
+		if mode == "qr" {
+			var qb [16]byte
+			if _, err := rand.Read(qb[:]); err != nil {
+				m.mu.Unlock()
+				return LoginView{}, err
+			}
+			l.qrCode = fmt.Sprintf("%d%s", time.Now().UnixMilli(), hex.EncodeToString(qb[:]))
+			q := url.Values{"code": {l.qrCode}, "appname": {"小浣熊官网"}}
+			l.URL = r.base() + "/login/mp?" + q.Encode()
+		} else {
+			addr, ok := m.ensureRaccoonCallbackLocked()
+			l.localCallback = ok
+			if addr == "" {
+				addr = "127.0.0.1:18999"
+			}
+			redirectURL := "http://" + addr + "/auth/callback"
+			q := url.Values{
+				"login_source":     {"desktop"},
+				"appname":          {"商汤小浣熊"},
+				"desktop_callback": {"loopback"},
+				"redirect":         {redirectURL},
+				"state":            {l.State},
+			}
+			l.URL = r.base() + "/authorize?" + q.Encode()
+		}
+	} else {
+		key, err := newTraeKey()
+		if err != nil {
+			m.mu.Unlock()
+			return LoginView{}, err
+		}
+		l.credential.DeviceKey = key
+		q := url.Values{"login_version": {"1"}, "auth_from": {"trae"}, "login_channel": {"native_ide"}, "plugin_version": {traePluginVersion}, "auth_type": {"local"}, "client_id": {l.credential.ClientID}, "redirect": {"0"}, "login_trace_id": {l.State}, "auth_callback_url": {"http://127.0.0.1:1024/authorize"}, "machine_id": {l.credential.MachineID}, "device_id": {l.credential.DeviceID}, "x_device_id": {l.credential.DeviceID}, "x_machine_id": {l.credential.MachineID}, "x_device_brand": {""}, "x_device_type": {"PC"}, "x_os_version": {"Linux"}, "x_app_version": {traeVersion}, "x_app_type": {"stable"}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}}
+		l.URL = "https://www.trae.cn/authorization?" + q.Encode()
 		l.localCallback = m.ensureTraeCallbackLocked()
 	}
+	m.logins[l.State] = l
 	view := loginView(l)
 	m.mu.Unlock()
 	for _, v := range expired {
@@ -143,6 +211,7 @@ func zeroLogin(l *Login) {
 	l.mu.Lock()
 	l.credential = Credential{}
 	l.verifier = ""
+	l.qrCode = ""
 	l.deviceToken = ""
 	l.mu.Unlock()
 }
@@ -195,6 +264,98 @@ func (m *Manager) ensureTraeCallbackLocked() bool {
 	return true
 }
 
+// ensureRaccoonCallbackLocked 为商汤小浣熊 Loopback 授权启动或复用独立本地回调服务（127.0.0.1:0/auth/callback）。
+func (m *Manager) ensureRaccoonCallbackLocked() (string, bool) {
+	if m.raccoonCallbackServer != nil {
+		return m.raccoonCallbackAddr, true
+	}
+	listener, err := net.Listen("tcp4", raccoonCallbackListenAddr)
+	if err != nil {
+		log.Printf("[providers] 小浣熊本地授权回调端口不可用，将改用面板粘贴回调: %v", err)
+		return "", false
+	}
+	addr := listener.Addr().String()
+	mux := http.NewServeMux()
+	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	stop := make(chan struct{})
+	m.raccoonCallbackServer = server
+	m.raccoonCallbackAddr = addr
+	m.raccoonCallbackStop = stop
+	mux.HandleFunc("GET /auth/callback", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		state := r.URL.Query().Get("state")
+		_, err := m.CompleteLogin(ctx, state, "http://"+addr+r.URL.RequestURI())
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		if err != nil {
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte("小浣熊授权未完成，请回到管理面板检查结果。"))
+			return
+		}
+		_, _ = w.Write([]byte("小浣熊授权已保存，请返回管理面板。"))
+	})
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("[providers] 小浣熊本地授权回调服务: %v", err)
+		}
+	}()
+	go m.watchRaccoonCallback(server, stop)
+	return addr, true
+}
+
+func (m *Manager) watchRaccoonCallback(server *http.Server, stop <-chan struct{}) {
+	for {
+		var latest time.Time
+		var expired []*Login
+		m.mu.Lock()
+		if m.raccoonCallbackServer != server {
+			m.mu.Unlock()
+			return
+		}
+		now := time.Now()
+		for id, v := range m.logins {
+			if now.After(v.ExpiresAt) {
+				delete(m.logins, id)
+				expired = append(expired, v)
+				continue
+			}
+			if strings.HasPrefix(v.Target, "raccoon:") && v.Mode != "qr" && !v.done.Load() && v.ExpiresAt.After(latest) {
+				latest = v.ExpiresAt
+			}
+		}
+		if latest.IsZero() {
+			m.raccoonCallbackServer = nil
+			m.raccoonCallbackAddr = ""
+			m.raccoonCallbackStop = nil
+			m.mu.Unlock()
+			for _, v := range expired {
+				zeroLogin(v)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := server.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("[providers] 关闭小浣熊本地授权回调: %v", err)
+			}
+			return
+		}
+		m.mu.Unlock()
+		for _, v := range expired {
+			zeroLogin(v)
+		}
+		wait := time.Until(latest)
+		if wait < 0 {
+			wait = 0
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-stop:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
 func (m *Manager) watchTraeCallback(server *http.Server, stop <-chan struct{}) {
 	for {
 		var latest time.Time
@@ -211,7 +372,7 @@ func (m *Manager) watchTraeCallback(server *http.Server, stop <-chan struct{}) {
 				expired = append(expired, v)
 				continue
 			}
-			if !strings.HasPrefix(v.Target, "qoder:") && !v.done.Load() && v.ExpiresAt.After(latest) {
+			if strings.HasPrefix(v.Target, "trae") && !v.done.Load() && v.ExpiresAt.After(latest) {
 				latest = v.ExpiresAt
 			}
 		}
@@ -247,23 +408,45 @@ func (m *Manager) watchTraeCallback(server *http.Server, stop <-chan struct{}) {
 	}
 }
 
-func (m *Manager) detachIdleCallbackLocked() *http.Server {
-	if m.callbackServer == nil {
-		return nil
-	}
+func (m *Manager) detachIdleCallbackLocked() []*http.Server {
+	var idle []*http.Server
 	now := time.Now()
-	for _, v := range m.logins {
-		if !strings.HasPrefix(v.Target, "qoder:") && !v.done.Load() && !now.After(v.ExpiresAt) {
-			return nil
+	if m.callbackServer != nil {
+		active := false
+		for _, v := range m.logins {
+			if strings.HasPrefix(v.Target, "trae") && !v.done.Load() && !now.After(v.ExpiresAt) {
+				active = true
+				break
+			}
+		}
+		if !active {
+			idle = append(idle, m.callbackServer)
+			m.callbackServer = nil
+			if m.callbackStop != nil {
+				close(m.callbackStop)
+				m.callbackStop = nil
+			}
 		}
 	}
-	server := m.callbackServer
-	m.callbackServer = nil
-	if m.callbackStop != nil {
-		close(m.callbackStop)
-		m.callbackStop = nil
+	if m.raccoonCallbackServer != nil {
+		active := false
+		for _, v := range m.logins {
+			if strings.HasPrefix(v.Target, "raccoon:") && v.Mode != "qr" && !v.done.Load() && !now.After(v.ExpiresAt) {
+				active = true
+				break
+			}
+		}
+		if !active {
+			idle = append(idle, m.raccoonCallbackServer)
+			m.raccoonCallbackServer = nil
+			m.raccoonCallbackAddr = ""
+			if m.raccoonCallbackStop != nil {
+				close(m.raccoonCallbackStop)
+				m.raccoonCallbackStop = nil
+			}
+		}
 	}
-	return server
+	return idle
 }
 
 func (m *Manager) finishLoginState(state string, remove bool) {
@@ -271,16 +454,16 @@ func (m *Manager) finishLoginState(state string, remove bool) {
 	if remove {
 		delete(m.logins, state)
 	}
-	server := m.detachIdleCallbackLocked()
+	servers := m.detachIdleCallbackLocked()
 	m.mu.Unlock()
-	if server != nil {
-		go func() {
+	for _, server := range servers {
+		go func(srv *http.Server) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if err := server.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := srv.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Printf("[providers] 停止本地授权回调: %v", err)
 			}
-		}()
+		}(server)
 	}
 }
 
@@ -295,25 +478,38 @@ func (m *Manager) Close() error {
 		pending = append(pending, v)
 		delete(m.logins, id)
 	}
-	server := m.callbackServer
-	m.callbackServer = nil
+	var servers []*http.Server
+	if m.callbackServer != nil {
+		servers = append(servers, m.callbackServer)
+		m.callbackServer = nil
+	}
 	if m.callbackStop != nil {
 		close(m.callbackStop)
 		m.callbackStop = nil
+	}
+	if m.raccoonCallbackServer != nil {
+		servers = append(servers, m.raccoonCallbackServer)
+		m.raccoonCallbackServer = nil
+		m.raccoonCallbackAddr = ""
+	}
+	if m.raccoonCallbackStop != nil {
+		close(m.raccoonCallbackStop)
+		m.raccoonCallbackStop = nil
 	}
 	m.mu.Unlock()
 	for _, v := range pending {
 		zeroLogin(v)
 	}
-	if server == nil {
-		return nil
+	var firstErr error
+	for _, server := range servers {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := server.Shutdown(ctx)
+		cancel()
+		if err != nil && !errors.Is(err, http.ErrServerClosed) && firstErr == nil {
+			firstErr = err
+		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := server.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	return firstErr
 }
 
 func (m *Manager) CompleteLogin(ctx context.Context, state, callback string) (LoginView, error) {
@@ -338,12 +534,14 @@ func (m *Manager) CompleteLogin(ctx context.Context, state, callback string) (Lo
 		l.credential = Credential{}
 		l.verifier = ""
 		l.deviceToken = ""
+		l.qrCode = ""
 		releaseCallback = true
 	}()
 	if time.Now().After(l.ExpiresAt) {
 		l.credential = Credential{}
 		l.verifier = ""
 		l.deviceToken = ""
+		l.qrCode = ""
 		releaseCallback, removeState = true, true
 		return LoginView{}, errors.New("授权已过期，请重新开始")
 	}
@@ -424,6 +622,90 @@ func (m *Manager) CompleteLogin(ctx context.Context, state, callback string) (Lo
 				return LoginView{}, fmt.Errorf("%s 核验授权用户信息: %w", l.Target, err)
 			}
 		}
+	} else if strings.HasPrefix(l.Target, "raccoon:") {
+		r := m.adapters["raccoon"].(*Raccoon)
+		if c.AccessToken == "" {
+			if l.Mode == "qr" {
+				if time.Since(l.lastPoll) < 2*time.Second {
+					return loginView(l), nil
+				}
+				l.lastPoll = time.Now()
+				status, next, err := r.pollQRCode(ctx, l.qrCode, c)
+				if err != nil {
+					return LoginView{}, err
+				}
+				switch status {
+				case "success":
+					c = next
+					l.credential = c
+				case "canceled":
+					l.credential = Credential{}
+					l.verifier = ""
+					l.deviceToken = ""
+					l.qrCode = ""
+					releaseCallback, removeState = true, true
+					return LoginView{}, errors.New("扫码登录已取消，请重新发起")
+				default:
+					return loginView(l), nil
+				}
+			} else {
+				if callback == "" && l.localCallback {
+					return loginView(l), nil
+				}
+				u, err := url.Parse(strings.TrimSpace(callback))
+				if err != nil {
+					return LoginView{}, errors.New("小浣熊授权回调地址格式不对")
+				}
+				values := u.Query()
+				if values.Get("state") != l.State {
+					return LoginView{}, errors.New("授权回调不属于本次登录")
+				}
+				code := strings.TrimSpace(values.Get("code"))
+				if code == "" {
+					return LoginView{}, errors.New("授权回调缺少授权码")
+				}
+				c, err = r.exchangeAuthCode(ctx, code, c)
+				if err != nil {
+					return LoginView{}, err
+				}
+				l.credential = c
+			}
+		}
+		if c.UID == "" {
+			c, err = r.user(ctx, c)
+			if err != nil {
+				return LoginView{}, err
+			}
+			// 已有同一账号重新授权时，沿用其原有持久化设备画像，不更换 DeviceID。
+			existingID := stableAccountID(l.Target, c.UID)
+			m.mu.Lock()
+			for _, a := range m.data.Accounts {
+				if a.ID == existingID {
+					c.DeviceID = a.Credential.DeviceID
+					c.MachineOS = a.Credential.MachineOS
+					c.MachineType = a.Credential.MachineType
+					c.OSVersion = a.Credential.OSVersion
+					c.MachineHostname = a.Credential.MachineHostname
+					c = ensureRaccoonDeviceProfile(c)
+					break
+				}
+			}
+			m.mu.Unlock()
+			l.credential = c
+		}
+		// 登录后按官方桌面端流程绑定可信设备并做首次心跳；失败只记日志，不阻塞账号落盘。
+		// 若此前已完成绑定但 Import 失败重试，则不重复调用绑定接口。
+		if c.TrustedDeviceID == "" {
+			if devID, bindErr := r.bindCurrentDevice(ctx, c); bindErr != nil {
+				log.Printf("[providers] 小浣熊登录后绑定可信设备失败: %v", bindErr)
+			} else {
+				c.TrustedDeviceID = devID
+				l.credential = c
+				if hbErr := r.deviceHeartbeat(ctx, c); hbErr != nil {
+					log.Printf("[providers] 小浣熊登录后首次设备心跳失败: %v", hbErr)
+				}
+			}
+		}
 	} else if c.AccessToken == "" {
 		if callback == "" && l.localCallback {
 			return loginView(l), nil
@@ -479,6 +761,21 @@ func (m *Manager) CompleteLogin(ctx context.Context, state, callback string) (Lo
 	id, err := m.Import(ctx, AccountInput{Target: l.Target, ProxyID: l.ProxyID, CheckinDeviceID: l.checkinDeviceID, Credential: c})
 	if err != nil {
 		return LoginView{}, fmt.Errorf("%s 保存授权账号: %w", l.Target, err)
+	}
+	if strings.HasPrefix(l.Target, "raccoon:") {
+		r := m.adapters["raccoon"].(*Raccoon)
+		reward, grantErr := r.grantDesktopLoginPoints(ctx, c)
+		if grantErr != nil {
+			log.Printf("[providers] 小浣熊登录后自动领取桌面奖励失败 id=%s: %v", id, grantErr)
+		} else {
+			copied := reward
+			l.DesktopReward = &copied
+			if reward.Status == "granted" {
+				if _, qerr := m.Quota(ctx, id, true); qerr != nil {
+					log.Printf("[providers] 小浣熊领桌面奖励后刷新积分失败 id=%s: %v", id, qerr)
+				}
+			}
+		}
 	}
 	l.AccountID = id
 	l.done.Store(true)

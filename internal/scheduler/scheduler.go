@@ -107,13 +107,14 @@ type Scheduler struct {
 
 	// 测活（liveness.go）：livenessFn 由 main 在 server 建好后接上；livenessInterval 定时测活间隔
 	// （纳秒，0=暂停），rearmLiveness 是它的重算通知；livenessRunning 保证全部测活和定时测活同时只跑一批。
-	livenessMu       sync.Mutex
-	livenessFn       LivenessFunc
-	providerLiveness func(context.Context, func(context.Context) bool)
-	providerCheckin  func(context.Context, bool)
-	livenessInterval atomic.Int64
-	rearmLiveness    chan struct{}
-	livenessRunning  atomic.Bool
+	livenessMu        sync.Mutex
+	livenessFn        LivenessFunc
+	providerLiveness  func(context.Context, func(context.Context) bool)
+	providerCheckin   func(context.Context, bool)
+	providerKeepalive func(context.Context, bool)
+	livenessInterval  atomic.Int64
+	rearmLiveness     chan struct{}
+	livenessRunning   atomic.Bool
 }
 
 // New 构建。
@@ -842,6 +843,13 @@ func (s *Scheduler) SetProviderCheckin(fn func(context.Context, bool)) {
 	s.schedMu.Unlock()
 }
 
+// SetProviderKeepalive 挂载多平台账号（如商汤小浣熊）的定时保活与低频设备心跳回调。
+func (s *Scheduler) SetProviderKeepalive(fn func(context.Context, bool)) {
+	s.schedMu.Lock()
+	s.providerKeepalive = fn
+	s.schedMu.Unlock()
+}
+
 // RunActivityNow 立即对池内所有可用账号执行一次对话活跃上报。
 // 禁用账号默认跳过（schedule.include_disabled_in_tasks 打开时一并上报）；
 // 无 AccessToken 的跳过；账号间限速 activityAccountDelay。
@@ -994,6 +1002,14 @@ func (s *Scheduler) runKeepalive(ctx context.Context, force bool) {
 	}
 	if skipped > 0 {
 		log.Printf("keepalive: 已跳过 %d 个距过期超过 %s 的账号（本次刷新 %d 个）", skipped, renewBefore, attempted)
+	}
+	if ctx.Err() == nil {
+		s.schedMu.Lock()
+		providerKeepalive := s.providerKeepalive
+		s.schedMu.Unlock()
+		if providerKeepalive != nil {
+			providerKeepalive(ctx, includeDisabled)
+		}
 	}
 }
 

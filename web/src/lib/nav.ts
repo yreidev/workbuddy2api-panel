@@ -35,7 +35,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     id: 'core',
     label: '核心资源',
     items: [
-      { to: '/accounts', label: '账号池', icon: 'accounts', group: '核心资源', keywords: ['accounts', 'pool', '号池', 'workbuddy', 'trae', 'qoder'] },
+      { to: '/accounts', label: '账号池', icon: 'accounts', group: '核心资源', keywords: ['accounts', 'pool', '号池', 'workbuddy', 'trae', 'qoder', 'raccoon', '小浣熊'] },
       { to: '/proxies', label: '代理', icon: 'proxies', group: '核心资源', keywords: ['proxy', 'proxies', '代理池', 'ip'] },
       { to: '/models', label: '模型与档位', icon: 'models', group: '核心资源', keywords: ['models', 'routes', '路由', '隐藏'] },
       { to: '/keys', label: '密钥', icon: 'keys', group: '核心资源', keywords: ['keys', 'api', 'token', '客户端密钥'] },

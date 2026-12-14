@@ -86,14 +86,14 @@ export const CONFIG_TABS: ConfigTab[] = [
       {
         title: '自动签到',
         fields: [
-          toggle('checkin_enabled', ['schedule', 'checkin_enabled'], '自动签到', '同时覆盖 WorkBuddy 账号与 Trae 国内版账号（当日已签自动跳过）；Qoder 暂不支持自动签到'),
+          toggle('checkin_enabled', ['schedule', 'checkin_enabled'], '自动签到', '同时覆盖 WorkBuddy 账号与 Trae 国内版账号（当日已签自动跳过）；Qoder 与商汤小浣熊暂不支持自动签到'),
           hours('checkin_hours', 'checkin_hours', '签到时点', '9, 21'),
         ],
       },
       {
         title: 'Token 保活',
         fields: [
-          toggle('keepalive_enabled', ['schedule', 'keepalive_enabled'], 'Token 保活'),
+          toggle('keepalive_enabled', ['schedule', 'keepalive_enabled'], 'Token 保活', '覆盖 WorkBuddy 账号续期及商汤小浣熊账号低频按需续期与可信设备心跳'),
           hours('keepalive_hours', 'keepalive_hours', '保活时点', '22'),
           duration('keepalive_renew_before', ['schedule', 'keepalive_renew_before'], '提前续期窗口', '168h',
             '定时保活仅刷新距过期不足此时长（或无到期时间）的账号，避免对 30 天令牌每天重复轮换；0 = 每次定时保活全量刷新。手动「全部保活」始终全量刷新'),
@@ -126,7 +126,7 @@ export const CONFIG_TABS: ConfigTab[] = [
         title: '定时测活',
         fields: [
           toggle('liveness_enabled', ['schedule', 'liveness_enabled'], '定时测活',
-            '给 WorkBuddy 冷却、熔断中的号发最短对话；Trae／Qoder 仅测试已保存测活模型且有临时冷却记录的号。人工禁用、暂停、刷新保护与健康账号不测，可能消耗平台额度'),
+            '给 WorkBuddy 冷却、熔断中的号发最短对话；Trae／Qoder／商汤小浣熊仅测试已保存测活模型且有临时冷却记录的号。人工禁用、暂停、刷新保护与健康账号不测，可能消耗平台额度'),
           num('liveness_minutes', ['schedule', 'liveness_minutes'], '测活间隔（分钟）', '30', { min: 1 }),
         ],
       },

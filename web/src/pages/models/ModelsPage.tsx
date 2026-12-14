@@ -248,7 +248,7 @@ export function ModelsPage() {
               <SearchField.ClearButton />
             </SearchField.Group>
           </SearchField>
-          {(multiProduct || filter.product) && <TargetSelect compact label="按产品筛选" value={filter.product || 'all'} onChange={(v) => set('product', v === 'all' ? undefined : v)} targets={[{ id: 'all', name: '全部产品' }, { id: 'workbuddy', name: 'WorkBuddy' }, { id: 'traework', name: 'TraeWork' }, { id: 'traecode', name: 'Trae Code' }, { id: 'qoder', name: 'Qoder' }]} />}
+          {(multiProduct || filter.product) && <TargetSelect compact label="按产品筛选" value={filter.product || 'all'} onChange={(v) => set('product', v === 'all' ? undefined : v)} targets={[{ id: 'all', name: '全部产品' }, { id: 'workbuddy', name: 'WorkBuddy' }, { id: 'traework', name: 'TraeWork' }, { id: 'traecode', name: 'Trae Code' }, { id: 'qoder', name: 'Qoder' }, { id: 'raccoon', name: '商汤小浣熊' }]} />}
           <ToggleButtonGroup aria-label="按域筛选" size="sm" selectionMode="single" disallowEmptySelection
             selectedKeys={[filter.realm]} onSelectionChange={(k) => set('realm', ([...k][0] as RealmFilter) ?? 'all')}>
             <ToggleButton id="all">全部</ToggleButton>

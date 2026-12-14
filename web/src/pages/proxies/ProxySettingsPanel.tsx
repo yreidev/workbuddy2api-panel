@@ -44,9 +44,9 @@ function SettingsBody({ settings, accounts }: { settings: ProxySettings; account
   const unboundProviders = (providers.data?.accounts || []).filter((a) => !a.proxy_id).length
   const unbound = unboundWorkBuddy + unboundProviders
   const unboundText = unboundProviders > 0 && unboundWorkBuddy > 0
-    ? `${unbound} 个账号（含 WorkBuddy ${unboundWorkBuddy} 个、Trae / Qoder ${unboundProviders} 个）`
+    ? `${unbound} 个账号（含 WorkBuddy ${unboundWorkBuddy} 个、Trae / Qoder / 小浣熊 ${unboundProviders} 个）`
     : unboundProviders > 0
-      ? `${unbound} 个平台账号（Trae / Qoder）`
+      ? `${unbound} 个平台账号（Trae / Qoder / 小浣熊）`
       : `${unbound} 个号`
 
   const save = async () => {

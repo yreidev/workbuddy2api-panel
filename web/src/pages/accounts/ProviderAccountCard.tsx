@@ -9,7 +9,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { BusyButton } from '../../components/Feedback'
 import { ProviderQuotaDetails } from '../../components/ProviderQuota'
 import type { ProviderCardUsage } from '../../lib/accountPool'
-import { isProviderAccountModelBlocked, providerCheckinDoneToday, providerCheckinSummary, supportsProviderCheckin } from '../../lib/accounts'
+import { isProviderAccountModelBlocked, providerCheckinDoneToday, providerCheckinSummary, raccoonMobileRewardDone, supportsProviderCheckin, supportsRaccoonMobileReward } from '../../lib/accounts'
 import { post } from '../../lib/api'
 import { fmtLocalDateTime, formatTokenCount } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
@@ -17,7 +17,7 @@ import { blockedFromConfig, hiddenFromConfig, hiddenModelSet } from '../../lib/m
 import { quotaNumber } from '../../lib/providerQuota'
 import { qk, useConfig, useProviderQuota } from '../../lib/queries'
 import { targetName } from '../../lib/targets'
-import type { Group, ProviderAccount, ProviderCheckinStatus, ProxyAccount } from '../../lib/types'
+import type { Group, ProviderAccount, ProviderCheckinStatus, ProxyAccount, RaccoonRewardStatus } from '../../lib/types'
 import { AccountCardLayout } from './AccountCardLayout'
 import { LivenessLine } from './AccountCells'
 
@@ -38,6 +38,7 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
   const [open, setOpen] = useState(false)
   const [showBlockedModels, setShowBlockedModels] = useState(false)
   const [checkingIn, setCheckingIn] = useState(false)
+  const [claimingMobileReward, setClaimingMobileReward] = useState(false)
   const qc = useQueryClient()
   const wide = useMediaQuery('(min-width: 640px)')
   const config = useConfig()
@@ -52,6 +53,25 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
   const quota = useProviderQuota(a)
   const canCheckin = supportsProviderCheckin(a.targets)
   const doneToday = providerCheckinDoneToday(a.last_checkin, now)
+  const canMobileReward = supportsRaccoonMobileReward(a.targets)
+  const mobileRewardClaimed = raccoonMobileRewardDone(a.mobile_reward)
+  const runMobileReward = async () => {
+    setClaimingMobileReward(true)
+    try {
+      const r = await post<{ reward: RaccoonRewardStatus }>(`providers/accounts/${a.account_id}/raccoon/mobile-reward`, {})
+      if (r.reward.status === 'granted') {
+        toast.success(`移动端登录奖励已领取${r.reward.points ? ` +${r.reward.points} 积分` : ''}`)
+      } else {
+        toast.info(r.reward.message || '移动端登录奖励此前已领取')
+      }
+    } catch (e) {
+      toastError(e)
+    } finally {
+      setClaimingMobileReward(false)
+      void qc.invalidateQueries({ queryKey: qk.providers })
+      void qc.invalidateQueries({ queryKey: qk.providerQuota(a.account_id) })
+    }
+  }
   const runCheckin = async () => {
     setCheckingIn(true)
     try {
@@ -92,6 +112,7 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
       actions={<div className="flex items-center justify-between gap-1">
         <div className="flex flex-wrap items-center gap-0.5">
           {canCheckin && <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" isPending={checkingIn} onPress={() => void runCheckin()}>{doneToday ? '已签' : '签到'}</Button>}
+          {canMobileReward && <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" isPending={claimingMobileReward} onPress={() => void runMobileReward()}>{mobileRewardClaimed ? '已领移动分' : '领移动分'}</Button>}
           <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" aria-label="刷新额度" isPending={quota.query.isFetching || quota.refresh.isPending} onPress={() => quota.refresh.mutate()}>额度</Button>
           <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onPress={onEdit}>编辑</Button>
           <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onPress={onTest}>测活</Button>
@@ -147,6 +168,11 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
           签到：{providerCheckinSummary(a.last_checkin)}
         </p>
       )}
+      {canMobileReward && a.mobile_reward && (
+        <p className={a.mobile_reward.status === 'failed' ? 'line-clamp-1 break-all text-xs text-danger' : 'line-clamp-1 text-xs text-muted'}>
+          移动奖励：{a.mobile_reward.message || (a.mobile_reward.status === 'granted' ? `+${a.mobile_reward.points ?? 3000} 积分` : a.mobile_reward.status === 'failed' ? '领取失败' : '已领取')}
+        </p>
+      )}
     </AccountCardLayout>
 
     <Drawer.Backdrop isOpen={open} onOpenChange={setOpen}>
@@ -177,6 +203,21 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
                   {a.last_checkin?.quota_error && <span className="break-all text-xs text-warning">刷新额度：{a.last_checkin.quota_error}</span>}
                 </div>
                 <BusyButton size="sm" variant="secondary" busy={checkingIn} onPress={() => void runCheckin()}>{doneToday ? '重新检查签到' : '立即签到'}</BusyButton>
+              </section>
+            )}
+            {canMobileReward && (
+              <section className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-medium">移动端登录奖励（一次性）</span>
+                  {a.mobile_reward ? (
+                    <span className={a.mobile_reward.status === 'failed' ? 'break-all text-xs text-danger' : 'text-xs text-muted'}>
+                      {a.mobile_reward.message || (a.mobile_reward.status === 'granted' ? `已领取 +${a.mobile_reward.points ?? 3000} 积分` : a.mobile_reward.status === 'failed' ? '领取失败' : '此前已领取')} · {fmtLocalDateTime(Date.parse(a.mobile_reward.checked_at))}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-muted">未领取；按 Android 1.1.4 协议手动领取 +3000 积分，不改动桌面可信设备绑定</span>
+                  )}
+                </div>
+                <BusyButton size="sm" variant="secondary" busy={claimingMobileReward} onPress={() => void runMobileReward()}>{mobileRewardClaimed ? '重新检查奖励' : '领取移动端奖励'}</BusyButton>
               </section>
             )}
             <ProviderQuotaDetails account={a} quota={quota} />

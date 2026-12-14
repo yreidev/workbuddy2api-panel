@@ -85,7 +85,7 @@ function Proxies({ data }: { data: ProxiesResp }) {
     const platformBound = list.reduce((n, p) => n + (p.platform_accounts?.length ?? 0), 0)
     ask({
       title: list.length === 1 ? `删掉代理「${list[0].name}」？` : `删掉 ${list.length} 个代理？`,
-      body: (bound ? `绑在上面的 ${bound} 个 WorkBuddy 号改绑到同池别的代理，没有空位就等代理。` : '') + (platformBound ? `${platformBound} 个 Trae／Qoder 账号会停止出站，需在账号设置中重新选择代理。` : '') || '没有号绑在上面。',
+      body: (bound ? `绑在上面的 ${bound} 个 WorkBuddy 号改绑到同池别的代理，没有空位就等代理。` : '') + (platformBound ? `${platformBound} 个 Trae／Qoder／商汤小浣熊账号会停止出站，需在账号设置中重新选择代理。` : '') || '没有号绑在上面。',
       confirmLabel: '删掉',
       onConfirm: () => void post<{ deleted?: number }>('proxies/delete', { ids: list.map((p) => p.id) }).then((r) => {
         toast.success(`已删除 ${r?.deleted ?? list.length} 个代理`)
@@ -102,7 +102,7 @@ function Proxies({ data }: { data: ProxiesResp }) {
       title: `删掉 ${bad.length} 个不可用的代理？`,
       body: `连不上的 ${down} 个、已到期的 ${bad.length - down} 个（还没测过的不删）。` +
         (bound ? `绑在上面的 ${bound} 个 WorkBuddy 号改绑到同池能用的代理，没有空位就等代理。` : '') +
-        (platformBound ? `${platformBound} 个 Trae／Qoder 账号会停止出站，需重新绑定代理。` : ''),
+        (platformBound ? `${platformBound} 个 Trae／Qoder／商汤小浣熊账号会停止出站，需重新绑定代理。` : ''),
       confirmLabel: '删掉',
       onConfirm: () => void post<{ deleted?: number }>('proxies/delete_unavailable').then((r) => {
         toast.success(`已删除 ${r?.deleted ?? bad.length} 个不可用的代理`)

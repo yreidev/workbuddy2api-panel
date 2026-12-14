@@ -18,6 +18,7 @@ import { WorkBuddyAccounts } from './WorkBuddyAccounts'
 const PRODUCTS = [
   { id: 'all', name: '全部产品' }, { id: 'workbuddy', name: 'WorkBuddy' },
   { id: 'traework', name: 'TraeWork' }, { id: 'traecode', name: 'Trae Code' }, { id: 'qoder', name: 'Qoder' },
+  { id: 'raccoon', name: '商汤小浣熊' },
 ]
 const REGIONS = [{ id: 'all', name: '全部地区' }, { id: 'cn', name: '国内' }, { id: 'global', name: '国际' }]
 
@@ -107,6 +108,7 @@ function AccountPool({ data, platforms, groups, fetchedAt }: { data: Overview; p
   }
   const traeCount = platforms.accounts.filter((a) => a.targets.some((t) => t.startsWith('trae'))).length
   const qoderCount = platforms.accounts.filter((a) => a.targets.some((t) => t.startsWith('qoder:'))).length
+  const raccoonCount = platforms.accounts.filter((a) => a.targets.some((t) => t.startsWith('raccoon:'))).length
   const providerIDs = new Set(shown.providers.map((a) => a.account_id))
   // 未按名称或分组筛号时保留已移除账号的历史用量。
   const byAccount = !!(query.trim() || group)
@@ -120,6 +122,7 @@ function AccountPool({ data, platforms, groups, fetchedAt }: { data: Overview; p
           <span className="text-muted">WorkBuddy <span className="font-medium text-foreground">{allWorkBuddy.length}</span></span>
           {traeCount > 0 && <span className="text-muted">Trae <span className="font-medium text-foreground">{traeCount}</span></span>}
           {qoderCount > 0 && <span className="text-muted">Qoder <span className="font-medium text-foreground">{qoderCount}</span></span>}
+          {raccoonCount > 0 && <span className="text-muted">商汤小浣熊 <span className="font-medium text-foreground">{raccoonCount}</span></span>}
         </div>
         <div className="flex items-center gap-2 text-muted tabular-nums">
           <span>符合筛选 {visible} / {total}</span>

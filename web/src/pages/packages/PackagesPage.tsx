@@ -66,7 +66,7 @@ export function PackagesPage() {
   )
   const quotaPanel = providers.data?.accounts.length || providers.isError ? (
     <Panel
-      title="Trae / Qoder 账号额度"
+      title="Trae / Qoder / 商汤小浣熊 账号额度"
       desc={
         '各账号独立展示官方余额、已用额度与原单位；仅展示未停止派发的账号' +
         (providerDisabled > 0 ? `（不含 ${providerDisabled} 个已停止派发）` : '') +
