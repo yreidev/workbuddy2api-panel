@@ -130,14 +130,17 @@ export function creditsText(credits: number | null | undefined, total: number | 
   return total && total > 0 ? credits + ' / ' + total : String(credits)
 }
 
-/** 池内合计（统计卡）与最高余额（没有总额的号按它算进度）：不限量的号不计入，单独计数 */
+/** 池内合计（统计卡）与最高余额（没有总额的号按它算进度）：已禁用账号不计入；不限量的号单独计数 */
 export function poolCredits(list: Account[]) {
   let remain = 0, total = 0, unlimited = 0, max = 1
   for (const a of list) {
+    if (a.disabled) continue
     if (isUnlimited(a)) { unlimited++; continue }
-    remain += a.credits || 0
-    total += a.credits_total || 0
-    max = Math.max(max, a.credits || 0)
+    const c = Number.isFinite(a.credits) ? Math.max(0, Number(a.credits)) : 0
+    const t = Number.isFinite(a.credits_total) ? Math.max(0, Number(a.credits_total)) : 0
+    remain += c
+    total += t
+    max = Math.max(max, c)
   }
   return { remain, total, unlimited, max }
 }
@@ -145,9 +148,9 @@ export function poolCredits(list: Account[]) {
 /** 积分进度百分比：不限量为满；有总额按 剩余/总额；旧数据没有总额时按池内最高 = 100% */
 export function creditPercent(a: Account, poolMax: number): number {
   if (isUnlimited(a)) return 100
-  const c = a.credits || 0
+  const c = Number.isFinite(a.credits) ? Math.max(0, Number(a.credits)) : 0
   if (a.credits_total && a.credits_total > 0) return Math.min(100, Math.round((c / a.credits_total) * 100))
-  return Math.round((c / Math.max(1, poolMax)) * 100)
+  return Math.min(100, Math.round((c / Math.max(1, poolMax)) * 100))
 }
 
 export type AccountSortKey = 'name' | 'credits' | 'errors' | 'last_success'

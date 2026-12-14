@@ -5,7 +5,7 @@
 // 从 Go 端 internal/panel/frontend_test.go 平移过来的两个用例（断言值原样保留）。
 import { describe, expect, it } from 'vitest'
 import {
-  expiryBatches, expiryReminder, pkAccountColorMap, pkDetailGroups, pkDetailLimit, snapshotPackageAccounts, sortExpiryRows, summarizeCreditDays,
+  activePackageAccounts, expiryBatches, expiryReminder, mergeExpiryAccounts, missingActivePackageUids, pkAccountColorMap, pkDetailGroups, pkDetailLimit, snapshotPackageAccounts, sortExpiryRows, summarizeCreditDays,
 } from './packages'
 import type { Account, PackageAccount } from './types'
 
@@ -177,5 +177,58 @@ describe('snapshotPackageAccounts', () => {
     // Go 端 time.Time 零值也当作没有到期信息
     const zero = snapshotPackageAccounts([{ uid: 'z', credits_earliest_expiry: '0001-01-01T00:00:00Z', credits_earliest_remaining: 5 } as Account])
     expect(zero[0].packages).toEqual([])
+    // 已禁用账号不进入到期提醒快照
+    const withDisabled = snapshotPackageAccounts([
+      { uid: 'ok', nickname: '正常', credits: 100, disabled: false, credits_earliest_expiry: day(5), credits_earliest_remaining: 50 } as Account,
+      { uid: 'dis', nickname: '禁用', credits: 9000, disabled: true, credits_earliest_expiry: day(1), credits_earliest_remaining: 9000 } as Account,
+    ])
+    expect(withDisabled.map((a) => a.uid)).toEqual(['ok'])
+  })
+})
+
+describe('activePackageAccounts', () => {
+  it('总览未就绪时原样保留；有实时总览时剔除已禁用与已移除的缓存账号', () => {
+    const cached = [
+      { uid: 'u1', nickname: '一号', realm: 'cn', remain: 100, size: 200, packages: [] },
+      { uid: 'u2', nickname: '禁用号', realm: 'cn', remain: 9000, size: 9000, packages: [] },
+      { uid: 'u3', nickname: '已移除', realm: 'cn', remain: 500, size: 500, packages: [] },
+    ] as PackageAccount[]
+    expect(activePackageAccounts(cached, undefined).map((a) => a.uid)).toEqual(['u1', 'u2', 'u3'])
+    const overview = [
+      { uid: 'u1', disabled: false },
+      { uid: 'u2', disabled: true },
+    ] as Account[]
+    expect(activePackageAccounts(cached, overview).map((a) => a.uid)).toEqual(['u1'])
+  })
+})
+
+describe('mergeExpiryAccounts 与 missingActivePackageUids', () => {
+  const exp = '2026-12-20T00:00:00Z'
+  const overview = [
+    { uid: 'u1', nickname: '一号', disabled: false, credits: 100, credits_earliest_expiry: exp, credits_earliest_remaining: 10 },
+    { uid: 'u2', nickname: '刚解冻', disabled: false, credits: 200, credits_earliest_expiry: exp, credits_earliest_remaining: 50 },
+    { uid: 'u3', nickname: '已禁用', disabled: true, credits: 9000, credits_earliest_expiry: exp, credits_earliest_remaining: 9000 },
+  ] as Account[]
+
+  it('无缓存时直接用未禁用本地快照；有缓存时保留缓存明细并补入解冻/新增号的快照', () => {
+    expect(mergeExpiryAccounts(undefined, overview).map((a) => a.uid)).toEqual(['u1', 'u2'])
+    const cached = [
+      { uid: 'u1', nickname: '一号', realm: 'cn', remain: 100, size: 200, packages: [{ name: '包1', remain: 80, used: 20, size: 100 }] },
+      { uid: 'u3', nickname: '已禁用', realm: 'cn', remain: 9000, size: 9000, packages: [] },
+    ] as PackageAccount[]
+    const merged = mergeExpiryAccounts(cached, overview)
+    expect(merged.map((a) => a.uid)).toEqual(['u1', 'u2'])
+    expect(merged[0].packages?.[0].name).toBe('包1')
+    expect(merged[1].packages?.[0].remain).toBe(50)
+    // 空缓存（例如此前全禁用时查过一次）也能靠本地快照恢复展示，不会让到期提醒卡片消失
+    expect(mergeExpiryAccounts([], overview).map((a) => a.uid)).toEqual(['u1', 'u2'])
+    expect(mergeExpiryAccounts([], [overview[2]])).toEqual([])
+  })
+
+  it('准确识别总览中已恢复/新增但尚未进缓存的未禁用账号 UID', () => {
+    expect(missingActivePackageUids(undefined, overview)).toEqual([])
+    expect(missingActivePackageUids([], overview)).toEqual(['u1', 'u2'])
+    expect(missingActivePackageUids([{ uid: 'u1' } as PackageAccount], overview)).toEqual(['u2'])
+    expect(missingActivePackageUids([{ uid: 'u1' } as PackageAccount, { uid: 'u2' } as PackageAccount], overview)).toEqual([])
   })
 })

@@ -7,10 +7,11 @@
 import { useMemo, useState } from 'react'
 import { ChevronDown, ChevronUp } from '@gravity-ui/icons'
 import { Button, Card } from '@heroui/react'
+import { useQueryClient } from '@tanstack/react-query'
 import { fmtTok } from '../../lib/format'
 import { useNow } from '../../lib/hooks'
-import { expiryTone, snapshotPackageAccounts, sortExpiryRows } from '../../lib/packages'
-import { useAccountNames, usePackages } from '../../lib/queries'
+import { expiryTone, mergeExpiryAccounts, sortExpiryRows } from '../../lib/packages'
+import { qk, useAccountNames, usePackages } from '../../lib/queries'
 import type { Account, PackageAccount } from '../../lib/types'
 import { BusyButton, Loaded } from '../../components/Feedback'
 import { InfoTip } from '../../components/Panel'
@@ -20,19 +21,19 @@ const TONE_TEXT = { danger: 'text-danger', warning: 'text-warning', success: 'te
 const dayWord = (days: number) => (days === 0 ? '今天到期' : days === 1 ? '明天到期' : days + ' 天后到期')
 
 export function ExpiryReminder({ accounts }: { accounts: Account[] | null | undefined }) {
+  const qc = useQueryClient()
   const query = usePackages(false)
   const now = useNow(60_000)
   const names = useAccountNames()
   const [expanded, setExpanded] = useState(false)
   const [showNoExpiry, setShowNoExpiry] = useState(false)
-  const snapshot = useMemo(() => snapshotPackageAccounts(accounts), [accounts])
-  const list = query.data?.accounts ?? snapshot
+  const list = useMemo(() => mergeExpiryAccounts(query.data?.accounts, accounts), [query.data, accounts])
   const rows = useMemo(() => sortExpiryRows(list, now), [list, now])
   const activeRows = useMemo(() => rows.filter(({ a, r }) => !!a.error || !!r), [rows])
   const idleCount = rows.length - activeRows.length
   const age = query.dataUpdatedAt ? Math.floor((now - query.dataUpdatedAt) / 60_000) : 0
 
-  if (!rows.length && query.data === undefined && !query.error) return null
+  if (!rows.length) return null
 
   const urgent = activeRows.find(({ r }) => !!r)
   const urgentTone = urgent?.r ? expiryTone(urgent.r.first.days) : 'success'
@@ -48,8 +49,8 @@ export function ExpiryReminder({ accounts }: { accounts: Account[] | null | unde
             积分到期提醒
             <InfoTip label="到期提醒说明">
               签到、任务发的积分包约一个月失效，用不完的部分到期直接作废；订阅、体验这类按周期刷新的包，按刷新时刻算。
-              这里按每个账号最近要到期的一批估算：日均需耗 = 该批剩余 ÷ 距到期天数。
-              打开页面默认读取本地快照（仅最早一批）；点「检查」逐账号实时查询上游全部批次（账号多时需稍等）。
+              这里仅统计未禁用账号，按每个账号最近要到期的一批估算：日均需耗 = 该批剩余 ÷ 距到期天数。
+              打开页面默认读取本地快照（仅最早一批）；点「检查上游」逐账号实时查询上游全部批次（账号多时需稍等）。
             </InfoTip>
           </span>
           {activeRows.length === 0 ? (
@@ -79,7 +80,7 @@ export function ExpiryReminder({ accounts }: { accounts: Account[] | null | unde
               {expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
             </Button>
           )}
-          <BusyButton size="sm" variant="secondary" className="h-7" busy={query.isFetching} onPress={() => { setExpanded(true); void query.refetch() }}>
+          <BusyButton size="sm" variant="secondary" className="h-7" busy={query.isFetching} onPress={() => { setExpanded(true); void qc.invalidateQueries({ queryKey: qk.overview }); void query.refetch() }}>
             检查上游
           </BusyButton>
         </div>
@@ -88,10 +89,10 @@ export function ExpiryReminder({ accounts }: { accounts: Account[] | null | unde
       {expanded && (
         <div className="mt-2.5 border-t border-separator pt-2">
           {query.data === undefined && !query.error ? (
-            <Rows list={snapshot} now={now} showNoExpiry={showNoExpiry} idleCount={idleCount} onToggleIdle={() => setShowNoExpiry((v) => !v)} />
+            <Rows list={list} now={now} showNoExpiry={showNoExpiry} idleCount={idleCount} onToggleIdle={() => setShowNoExpiry((v) => !v)} />
           ) : (
             <Loaded query={query} rows={2}>
-              {(d) => <Rows list={d.accounts || []} now={now} showNoExpiry={showNoExpiry} idleCount={idleCount} onToggleIdle={() => setShowNoExpiry((v) => !v)} />}
+              {() => <Rows list={list} now={now} showNoExpiry={showNoExpiry} idleCount={idleCount} onToggleIdle={() => setShowNoExpiry((v) => !v)} />}
             </Loaded>
           )}
         </div>

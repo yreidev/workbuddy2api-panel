@@ -55,6 +55,7 @@ function Body({ a, onClose }: { a: Account; onClose: () => void }) {
   const selected = model !== AUTO && options.includes(model) ? model : AUTO
   const test = useMutation({
     mutationFn: () => post<LivenessResp>(acct(a.uid, 'liveness'), selected === AUTO ? {} : { model: selected }),
+    onSuccess: (d) => { if (d.result.recovered) void qc.invalidateQueries({ queryKey: qk.packages, refetchType: 'none' }) },
     onError: (e) => toastError(e),
     onSettled: () => void qc.invalidateQueries({ queryKey: qk.overview }),
   })

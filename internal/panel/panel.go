@@ -928,12 +928,20 @@ func (p *Panel) usageSave(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// packages 返回全部账号的积分包构成，供「积分构成」视图对比。
+// packages 返回未禁用账号的积分包构成，供「积分构成」与「到期提醒」统计对比；
+// 已禁用账号不计入可用积分，也不向上游发起查包请求。
 //
 // 逐个账号向上游查（并发有上限，避免瞬时打满上游限流），失败只在对应账号上
 // 标 error，不影响其它账号——一个号 token 失效不该让整页空白。
 func (p *Panel) packages(w http.ResponseWriter, r *http.Request) {
-	accts := p.cfg.Pool.List()
+	all := p.cfg.Pool.List()
+	accts := make([]pool.Status, 0, len(all))
+	for _, s := range all {
+		if s.Disabled {
+			continue
+		}
+		accts = append(accts, s)
+	}
 	type row struct {
 		UID      string                   `json:"uid"`
 		Nickname string                   `json:"nickname"`

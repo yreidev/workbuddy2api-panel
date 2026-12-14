@@ -59,6 +59,7 @@ export function BatchMenu({ selected, nameOf, onRemoved, provider = false }: { s
     } finally {
       setBusy(false)
       void qc.invalidateQueries({ queryKey: qk.overview })
+      if (!provider && action === 'revive') void qc.invalidateQueries({ queryKey: qk.packages, refetchType: 'none' })
       if (provider) {
         void qc.invalidateQueries({ queryKey: qk.providers })
         if (action === 'checkin') {

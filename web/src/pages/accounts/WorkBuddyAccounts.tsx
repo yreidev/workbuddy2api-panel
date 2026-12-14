@@ -82,6 +82,7 @@ export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, o
 
   const accounts = useMemo(() => data.accounts || [], [data])
   const pool = useMemo(() => poolCredits(accounts), [accounts])
+  const disabledCount = useMemo(() => accounts.filter((a) => a.disabled).length, [accounts])
   const poolMax = pool.max
   const visibleAccounts = workBuddyOnly?.accounts ?? accounts
   const rows = useMemo(
@@ -121,6 +122,10 @@ export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, o
     tiles.push({ id: 'blocked', label: '因代理暂停', value: data.proxy_blocked ?? 0, color: (data.proxy_blocked ?? 0) > 0 ? 'text-warning' : 'text-muted' })
   }
   const creditSum = pool.total > 0 ? `${pool.remain} / ${pool.total}` : pool.remain
+  const creditNotes = [
+    pool.unlimited > 0 ? `+${pool.unlimited} 企业不限` : '',
+    disabledCount > 0 ? '不含已禁用' : '',
+  ].filter(Boolean)
 
   const loadNotice = data.in_flight_full ? `${data.in_flight_full} 个账号满载（在途、RPM 或 TPM 达上限）` : ''
   const description = loadNotice || (!workBuddyOnly ? '全部签到同时覆盖 Trae 国内版；其余批量任务作用于全部 WorkBuddy 账号。' : undefined)
@@ -161,7 +166,7 @@ export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, o
               </span>
               <span>积分</span>
               <span className="font-mono text-sm font-semibold tabular-nums text-foreground">{creditSum}</span>
-              {pool.unlimited > 0 && <span className="text-muted">（+{pool.unlimited} 企业不限）</span>}
+              {creditNotes.length > 0 && <span className="text-muted">（{creditNotes.join('，')}）</span>}
             </div>
             <div className="flex items-center gap-1.5">
               <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-default text-muted" aria-hidden="true">

@@ -5,7 +5,7 @@
 // 积分构成：积分到期分布（按剩余天数、账号分色）、账号对比卡片、单账号逐包明细。
 // 数据逐账号实时查上游（慢），与账号池页的到期提醒共用一份缓存：第一次进来自动查，之后切回来直接用缓存
 // 并标出数据年龄，点「刷新」才实时查（同上游 8391a05）。
-import { memo, useCallback, useMemo, useRef, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
 import { Accordion, Chip, Label, ListBox, Select, Surface, Table } from '@heroui/react'
 import { useReducedMotion } from 'motion/react'
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
@@ -15,7 +15,7 @@ import { fmtTok } from '../../lib/format'
 import { useNow, useStoredChoice } from '../../lib/hooks'
 import type { TipProps } from '../../lib/chart'
 import {
-  expiryTone, pkAccountColorMap, pkAccountSegments, pkBySource, pkColor, pkDetailGroups, pkDetailLimit,
+  activePackageAccounts, expiryTone, missingActivePackageUids, pkAccountColorMap, pkAccountSegments, pkBySource, pkColor, pkDetailGroups, pkDetailLimit,
   pkDetailLimitValue, pkExpiryDateTime, pkExpiryText, pkSourceKey, PK_SORT_OPTIONS, summarizeCreditDays, VIZ_OTHER, type CreditDayRow,
   type PkSortMode,
 } from '../../lib/packages'
@@ -31,38 +31,74 @@ import { ProviderQuota } from '../../components/ProviderQuota'
 export function PackagesPage() {
   const query = usePackages()
   const providers = useProviders()
-  const providersFirst = useOverview().data?.total === 0
+  const overview = useOverview()
+  const providersFirst = overview.data?.total === 0
+  const disabledCount = overview.data?.disabled ?? 0
   const cfg = useConfig()
   const limit = pkDetailLimit(cfg.data?.config)
   const names = useAccountNames()
-  // 接口不带备注，从总览补上，下面各处的账号名都用 accountName
-  const list = useMemo(() => (query.data?.accounts || []).map((a) => ({ ...a, note: names.note(a.uid) })), [query.data, names])
+  // 接口不带备注，从总览补上，下面各处的账号名都用 accountName；同时用实时总览剔除已禁用/已移除的缓存项
+  const list = useMemo(
+    () => activePackageAccounts(query.data?.accounts, overview.data?.accounts).map((a) => ({ ...a, note: names.note(a.uid) })),
+    [query.data, overview.data?.accounts, names],
+  )
+  // 异步恢复（批量/定时测活、外部接口、热加载加号）使实时总览多出缓存里没有的未禁用账号时，自动补刷一次
+  const missingKey = useMemo(
+    () => missingActivePackageUids(query.data?.accounts, overview.data?.accounts).join(','),
+    [query.data, overview.data?.accounts],
+  )
+  const autoRefetchedKey = useRef('')
+  const refetchPackages = query.refetch
+  useEffect(() => {
+    if (!missingKey) {
+      autoRefetchedKey.current = ''
+      return
+    }
+    if (!query.data || query.isFetching || query.isError || autoRefetchedKey.current === missingKey) return
+    autoRefetchedKey.current = missingKey
+    void refetchPackages()
+  }, [missingKey, query.data, query.isFetching, query.isError, refetchPackages])
   const colorOf = useMemo(() => sourceColors(list), [list])
   const [sortMode, setSortMode] = useStoredChoice<PkSortMode>('wb2api.pkSort', PK_SORT_OPTIONS.map((o) => o.id), 'end_asc')
+  const providerDisabled = useMemo(
+    () => (providers.data?.accounts || []).filter((a) => a.disabled).length,
+    [providers.data],
+  )
   const quotaPanel = providers.data?.accounts.length || providers.isError ? (
-    <Panel title="Trae / Qoder 账号额度" desc="各账号独立展示官方余额、已用额度与原单位；首次查看自动查询，之后点「刷新额度」更新。">
-      <Loaded query={providers} rows={2}>{({ accounts }) => (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {accounts.map((a) => <Surface key={a.account_id} variant="secondary" className="flex flex-col gap-2 rounded-2xl p-3.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-sm font-medium">{a.name}</span>
-              {a.targets.map((t) => <Chip key={t} size="sm" variant="soft">{targetName(t)}</Chip>)}
-            </div>
-            <ProviderQuota account={a} />
-          </Surface>)}
-        </div>
-      )}</Loaded>
+    <Panel
+      title="Trae / Qoder 账号额度"
+      desc={
+        '各账号独立展示官方余额、已用额度与原单位；仅展示未停止派发的账号' +
+        (providerDisabled > 0 ? `（不含 ${providerDisabled} 个已停止派发）` : '') +
+        '，首次查看自动查询，之后点「刷新额度」更新。'
+      }
+    >
+      <Loaded query={providers} rows={2}>{({ accounts }) => {
+        const active = accounts.filter((a) => !a.disabled)
+        if (!active.length) return <Empty title={providerDisabled > 0 ? '没有未停止派发的账号' : '没有账号'} />
+        return (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {active.map((a) => <Surface key={a.account_id} variant="secondary" className="flex flex-col gap-2 rounded-2xl p-3.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-sm font-medium">{a.name}</span>
+                {a.targets.map((t) => <Chip key={t} size="sm" variant="soft">{targetName(t)}</Chip>)}
+              </div>
+              <ProviderQuota account={a} />
+            </Surface>)}
+          </div>
+        )
+      }}</Loaded>
     </Panel>
   ) : null
   return (
     <>
       {providersFirst && quotaPanel}
-      <Panel title={providers.data?.accounts.length ? 'WorkBuddy 积分到期分布' : '积分到期分布'} desc="按批次到期日聚合，颜色区分账号（左轴标红 ≤3 天、标橙 4–7 天）">
-        <Loaded query={query} rows={4}>{() => <ExpiryDistribution list={list} now={query.dataUpdatedAt} />}</Loaded>
+      <Panel title={providers.data?.accounts.length ? 'WorkBuddy 积分到期分布' : '积分到期分布'} desc="按批次到期日聚合，颜色区分账号（仅统计未禁用账号；左轴标红 ≤3 天、标橙 4–7 天）">
+        <Loaded query={query} rows={4}>{() => <ExpiryDistribution list={list} disabledCount={disabledCount} now={query.dataUpdatedAt} />}</Loaded>
       </Panel>
       <Panel
         title="账号对比"
-        desc={query.data ? <CompareAgeDesc count={list.length} updatedAt={query.dataUpdatedAt} /> : '逐账号向上游实时查询'}
+        desc={query.data ? <CompareAgeDesc count={list.length} disabledCount={disabledCount} updatedAt={query.dataUpdatedAt} /> : '逐账号向上游实时查询'}
         actions={
           <>
             <Select aria-label="逐包明细排序" value={sortMode} onChange={(k) => k != null && setSortMode(k as PkSortMode)} className="w-32">
@@ -74,11 +110,21 @@ export function PackagesPage() {
                 </ListBox>
               </Select.Popover>
             </Select>
-            <BusyButton size="sm" variant="secondary" busy={query.isFetching} onPress={() => void query.refetch()}>刷新</BusyButton>
+            <BusyButton
+              size="sm"
+              variant="secondary"
+              busy={query.isFetching}
+              onPress={() => {
+                autoRefetchedKey.current = ''
+                void Promise.all([overview.refetch(), query.refetch()])
+              }}
+            >
+              刷新
+            </BusyButton>
           </>
         }
       >
-        <Loaded query={query} rows={3}>{() => <Compare list={list} now={query.dataUpdatedAt} />}</Loaded>
+        <Loaded query={query} rows={3}>{() => <Compare list={list} disabledCount={disabledCount} now={query.dataUpdatedAt} />}</Loaded>
       </Panel>
       {!providersFirst && quotaPanel}
       {query.data && list.filter((a) => !a.error).map((a) => <Detail key={a.uid} a={a} limit={limit} sortMode={sortMode} colorOf={colorOf} />)}
@@ -126,14 +172,15 @@ function ExpiryTip({ active, payload, coordinate, colors, chartRef, scrollRef }:
 }
 
 /** 数据年龄时钟独立更新，避免整页和堆叠柱状图每分钟被重渲染并重播动画 */
-function CompareAgeDesc({ count, updatedAt }: { count: number; updatedAt: number }) {
+function CompareAgeDesc({ count, disabledCount, updatedAt }: { count: number; disabledCount: number; updatedAt: number }) {
   const now = useNow(60_000)
   const age = updatedAt ? Math.floor((now - updatedAt) / 60_000) : 0
-  return <>{count} 个账号 · {age > 0 ? age + ' 分钟前的数据，点「刷新」更新' : '实时查询上游'}</>
+  const scope = disabledCount > 0 ? `${count} 个账号（不含 ${disabledCount} 个已禁用）` : `${count} 个账号`
+  return <>{scope} · {age > 0 ? age + ' 分钟前的数据，点「刷新」更新' : '实时查询上游'}</>
 }
 
 // now 取数据拉取时刻：剩余天数按查询那一刻算，与旧版一致；memo + useMemo 稳定引用，切换明细排序不重播柱状图动画
-const ExpiryDistribution = memo(function ExpiryDistribution({ list, now }: { list: PackageAccount[]; now: number }) {
+const ExpiryDistribution = memo(function ExpiryDistribution({ list, disabledCount, now }: { list: PackageAccount[]; disabledCount: number; now: number }) {
   const reducedMotion = useReducedMotion()
   const scrollRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<HTMLDivElement>(null)
@@ -157,7 +204,9 @@ const ExpiryDistribution = memo(function ExpiryDistribution({ list, now }: { lis
     () => list.filter((a) => uids.includes(a.uid)).map((a) => ({ uid: a.uid, name: accountName(a), color: colors.get(a.uid) ?? VIZ_OTHER })),
     [list, uids, colors],
   )
-  const foot = summary.accountCount + ' 个账号' + (summary.unavailable ? ' · ' + summary.unavailable + ' 个未获取余额' : '')
+  const foot = summary.accountCount + ' 个账号' +
+    (disabledCount > 0 ? `（不含 ${disabledCount} 个已禁用）` : '') +
+    (summary.unavailable ? ' · ' + summary.unavailable + ' 个未获取余额' : '')
   if (!data.length) return <><Empty title="暂无可汇总积分" /><p className="text-xs text-muted">{foot}</p></>
   const tick = { fill: 'var(--muted)', fontSize: 11 }
   return (
@@ -234,10 +283,10 @@ function MiniBar({ parts, label }: { parts: { key: string; width: number; color:
   )
 }
 
-function Compare({ list, now }: { list: PackageAccount[]; now: number }) {
+function Compare({ list, disabledCount, now }: { list: PackageAccount[]; disabledCount: number; now: number }) {
   const colorOf = useMemo(() => sourceColors(list), [list])
   const accountColors = useMemo(() => pkAccountColorMap(list), [list])
-  if (!list.length) return <Empty title="没有账号" />
+  if (!list.length) return <Empty title={disabledCount > 0 ? '没有未禁用的账号' : '没有账号'} />
   const maxRemain = Math.max(1, ...list.map((a) => Number(a.remain || 0)))
   return (
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -781,26 +782,44 @@ func TestPanelUsage(t *testing.T) {
 	})
 }
 
-// 积分构成：逐号查包，单号失败只标该行；按剩余量降序。
+// 积分构成：逐号查包，单号失败只标该行；按剩余量降序；已禁用账号跳过且不请求上游，暂停选号账号照常统计。
 func TestPanelPackages(t *testing.T) {
 	p, up := newPanelFor(t, Config{Pool: pool.New("")})
 	p.cfg.Pool.Add(taskTestAuth("u1", "一号"))
 	p.cfg.Pool.Add(taskTestAuth("u2", "二号"))
+	p.cfg.Pool.Add(taskTestAuth("u3", "已禁用号"))
+	p.cfg.Pool.Add(taskTestAuth("u4", "暂停选号"))
+	p.cfg.Pool.Disable("u3", pool.ManualDisableReason)
+	p.cfg.Pool.Pause("u4")
+	var totalCalls atomic.Int32
+	var calledDisabled atomic.Bool
 	up.on(http.MethodPost, autoBillingHost, upstreamtest.FreePath, "", func(r autoReq) (int, string) {
-		if r.Header.Get("X-User-Id") == "u2" {
+		totalCalls.Add(1)
+		switch r.Header.Get("X-User-Id") {
+		case "u3":
+			calledDisabled.Store(true)
+			return 200, upstreamtest.List(upstreamtest.Package(999, 888, `"PackageName":"禁用包"`))
+		case "u4":
+			return 200, upstreamtest.List(upstreamtest.Package(100, 40, `"PackageName":"暂停包"`))
+		case "u2":
 			return 400, `{"code":400,"msg":"pkg boom"}`
+		default:
+			return 200, upstreamtest.List(upstreamtest.Package(100, 60, `"PackageName":"包A"`))
 		}
-		return 200, upstreamtest.List(upstreamtest.Package(100, 60, `"PackageName":"包A"`))
 	})
 
 	rec := get(p, http.MethodGet, "/panel/api/packages")
 	autoWantCode(t, rec, http.StatusOK)
+	if calledDisabled.Load() {
+		t.Fatal("已禁用账号不应向上游发起查包请求")
+	}
 	rows, _ := autoDecode(t, rec)["accounts"].([]any)
-	if len(rows) != 2 {
-		t.Fatalf("应有 2 行: %v", rows)
+	if len(rows) != 3 {
+		t.Fatalf("应有 3 个未禁用账号（含暂停选号）: %v", rows)
 	}
 	first, _ := rows[0].(map[string]any)
 	second, _ := rows[1].(map[string]any)
+	third, _ := rows[2].(map[string]any)
 	if first["uid"] != "u1" || first["remain"] != float64(60) || first["size"] != float64(100) {
 		t.Fatalf("成功行应按 remain 排第一: %v", first)
 	}
@@ -812,11 +831,29 @@ func TestPanelPackages(t *testing.T) {
 	if pack["name"] != "包A" || pack["remain"] != float64(60) {
 		t.Fatalf("包字段不对: %v", pack)
 	}
-	if second["uid"] != "u2" {
-		t.Fatalf("失败行应是 u2: %v", second)
+	if second["uid"] != "u4" || second["remain"] != float64(40) {
+		t.Fatalf("暂停选号应排第二且保留余额: %v", second)
 	}
-	if msg, _ := second["error"].(string); msg == "" {
-		t.Fatalf("失败行应有 error: %v", second)
+	if third["uid"] != "u2" {
+		t.Fatalf("失败行应是 u2: %v", third)
+	}
+	if msg, _ := third["error"].(string); msg == "" {
+		t.Fatalf("失败行应有 error: %v", third)
+	}
+
+	// 全部账号均被禁用时返回空数组（非 null），且不向任何账号发起上游请求。
+	p.cfg.Pool.Disable("u1", pool.ManualDisableReason)
+	p.cfg.Pool.Disable("u2", pool.ManualDisableReason)
+	p.cfg.Pool.Disable("u4", pool.ManualDisableReason)
+	callsBefore := totalCalls.Load()
+	recAllDisabled := get(p, http.MethodGet, "/panel/api/packages")
+	autoWantCode(t, recAllDisabled, http.StatusOK)
+	if got := totalCalls.Load(); got != callsBefore {
+		t.Fatalf("全部禁用时不应再请求上游: before=%d after=%d", callsBefore, got)
+	}
+	emptyRows, ok := autoDecode(t, recAllDisabled)["accounts"].([]any)
+	if !ok || len(emptyRows) != 0 {
+		t.Fatalf("全部禁用时应返回空数组: %s", recAllDisabled.Body.String())
 	}
 }
 

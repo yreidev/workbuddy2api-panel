@@ -54,6 +54,7 @@ export function useAccountActions(openTasks: (uid: string) => void, openLiveness
     } finally {
       setBusy(null)
       void qc.invalidateQueries({ queryKey: qk.overview })
+      if (action === 'revive') void qc.invalidateQueries({ queryKey: qk.packages, refetchType: 'none' })
     }
   }
 

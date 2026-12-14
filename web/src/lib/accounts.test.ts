@@ -61,9 +61,11 @@ describe('账号表辅助', () => {
     const a = { ...base, rate_limited_models: [{ model: '' }, { model: 'y', until: iso(now + 1000) }, { model: 'z', kind: 'model_unavailable' }] }
     expect(activeRateLimits(a).map((m) => m.model)).toEqual(['y', 'z'])
   })
-  it('积分百分比：有总额用总额，没有按池内最高', () => {
+  it('积分百分比：有总额用总额，没有按池内最高并钳制在 0–100', () => {
     expect(creditPercent({ ...base, credits: 25, credits_total: 100 }, 999)).toBe(25)
     expect(creditPercent({ ...base, credits: 25 }, 50)).toBe(50)
+    expect(creditPercent({ ...base, credits: 500, disabled: true }, 50)).toBe(100)
+    expect(creditPercent({ ...base, credits: -10 }, 50)).toBe(0)
   })
   it('企业版不限量（credits_total=-1）：显示「不限」、进度满，不计入池内合计和最高余额', () => {
     const unlimited = { ...base, uid: 'ent', enterprise: true, credits: 2 ** 40, credits_total: -1 }
@@ -74,6 +76,24 @@ describe('账号表辅助', () => {
     expect(creditsText(null, undefined)).toBe('—')
     const pool = poolCredits([{ ...base, credits: 30, credits_total: 100 }, { ...base, credits: 80 }, unlimited])
     expect(pool).toEqual({ remain: 110, total: 100, unlimited: 1, max: 80 })
+  })
+  it('池内积分合计与最高余额排除已禁用账号（含禁用的企业不限量号），保留冷却与暂停选号账号并钳制异常值', () => {
+    const disabledNormal = { ...base, uid: 'dis1', disabled: true, credits: 9000, credits_total: 10000 }
+    const disabledUnlimited = { ...base, uid: 'dis2', disabled: true, enterprise: true, credits: 2 ** 40, credits_total: -1 }
+    const cooling = { ...base, uid: 'cool', cooling: true, cool_remaining_sec: 60, credits: 40, credits_total: 200 }
+    const paused = { ...base, uid: 'pause', paused: true, credits: 60, credits_total: 100 }
+    expect(poolCredits([disabledNormal, disabledUnlimited, cooling, paused])).toEqual({
+      remain: 100, total: 300, unlimited: 0, max: 60,
+    })
+    expect(poolCredits([disabledNormal, disabledUnlimited])).toEqual({
+      remain: 0, total: 0, unlimited: 0, max: 1,
+    })
+    // 异常空值、负值与 credits_total=0 / 非 -1 负值不拉低合计
+    expect(poolCredits([
+      { ...base, uid: 'nullc', credits: null, credits_total: undefined },
+      { ...base, uid: 'neg', credits: -50, credits_total: -20 },
+      { ...base, uid: 'zero', credits: 25, credits_total: 0 },
+    ])).toEqual({ remain: 25, total: 0, unlimited: 0, max: 25 })
   })
   it('按状态和关键字筛选、按列排序', () => {
     const list = [
