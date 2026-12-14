@@ -51,8 +51,8 @@ func TestBillingHeadersOfficialShape(t *testing.T) {
 		ent, ctype     string
 		cliVer, cliPrd string
 	}{
-		{"国内版个人号 POST", http.MethodPost, cnAuth(), "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0", "www.codebuddy.cn", "", "application/json", "5.12.3", "WorkBuddy"},
-		{"国内版企业号 POST", http.MethodPost, cnEnt, "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0", "www.codebuddy.cn", "corp-cn", "application/json", "5.12.3", "WorkBuddy"},
+		{"国内版个人号 POST", http.MethodPost, cnAuth(), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "www.codebuddy.cn", "", "application/json", "5.13.1", "WorkBuddy"},
+		{"国内版企业号 POST", http.MethodPost, cnEnt, "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "www.codebuddy.cn", "corp-cn", "application/json", "5.13.1", "WorkBuddy"},
 		{"国际版个人号 GET", http.MethodGet, globalAuth(), "workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0", "www.workbuddy.ai", "", "", "5.12.4", "workbuddy-ai"},
 	}
 	prevID := ""
@@ -131,8 +131,8 @@ func TestRefreshHeadersOfficialShape(t *testing.T) {
 		ua, domain     string
 		cliVer, cliPrd string
 	}{
-		{"国内版", cnAuth(), "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0", "www.codebuddy.cn", "5.12.3", "WorkBuddy"},
-		{"国内版没有登录域", &auth.Auth{UID: "u-cn", AccessToken: "tok"}, "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0", "www.workbuddy.cn", "5.12.3", "WorkBuddy"},
+		{"国内版", cnAuth(), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "www.codebuddy.cn", "5.13.1", "WorkBuddy"},
+		{"国内版没有登录域", &auth.Auth{UID: "u-cn", AccessToken: "tok"}, "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "www.workbuddy.cn", "5.13.1", "WorkBuddy"},
 		{"国际版", globalAuth(), "workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0", "www.workbuddy.ai", "5.12.4", "workbuddy-ai"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,10 +180,10 @@ func TestAuthServiceHeadersOfficialShape(t *testing.T) {
 		ent                 string
 		cliVer, cliPlt, prd string
 	}{
-		{"国内版个人号", &Client{}, cnAuth(), axiosUserAgent, "www.codebuddy.cn", "", "5.12.3", "macos", "WorkBuddy"},
-		{"国内版企业号", &Client{}, cnEnt, axiosUserAgent, "www.codebuddy.cn", "corp-cn", "5.12.3", "macos", "WorkBuddy"},
+		{"国内版个人号", &Client{}, cnAuth(), axiosUserAgent, "www.codebuddy.cn", "", "5.13.1", "macos", "WorkBuddy"},
+		{"国内版企业号", &Client{}, cnEnt, axiosUserAgent, "www.codebuddy.cn", "corp-cn", "5.13.1", "macos", "WorkBuddy"},
 		{"国际版个人号", &Client{}, globalAuth(), axiosUserAgent, "www.workbuddy.ai", "", "5.12.4", "macos", "workbuddy-ai"},
-		{"显式 user_agent", &Client{UserAgent: "MyUA/1"}, cnAuth(), "MyUA/1", "www.codebuddy.cn", "", "5.12.3", "macos", "WorkBuddy"},
+		{"显式 user_agent", &Client{UserAgent: "MyUA/1"}, cnAuth(), "MyUA/1", "www.codebuddy.cn", "", "5.13.1", "macos", "WorkBuddy"},
 		{"client_name=SaaS 不带 UA 与客户端身份头", &Client{ClientName: "SaaS"}, cnAuth(), "", "www.codebuddy.cn", "", "", "", ""},
 	}
 	prevID := ""

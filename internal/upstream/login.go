@@ -28,6 +28,7 @@ package upstream
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,10 @@ const (
 	// loginPlatformCN / loginPlatformGlobal auth/state 的 platform 参数。
 	loginPlatformCN     = "workbuddy"
 	loginPlatformGlobal = "workbuddy-ai"
+	// loginDeviceName 国内版 5.13.1 起 auth/state 附加的 X-Device-Name（对齐 desktop.go 的 macOS
+	// 设备画像，不读取宿主真实主机名，经 encodeDeviceNameHeader 编码后发送）。
+	loginDeviceName      = "MacBook Pro"
+	maxLoginDeviceNameLn = 64
 )
 
 // loginAccountRetryDelay 取账号遇到 12151 时的重试间隔；包级变量便于测试改成 0。
@@ -239,6 +244,14 @@ func (c *Client) loginHeaders(req *http.Request, realm string, kind loginKind, t
 		req.Header.Set("traceparent", dt.traceparent(tr.childSpan("get_auth_state")))
 		req.Header.Set("X-Domain", host)
 		req.Header.Set("X-Custom-Channel-Id", "unknown")
+		if !global && c.attributionClientName() != "SaaS" {
+			devID := loginDeviceID(tr)
+			req.Header.Set("X-Device-Id", devID)
+			req.Header.Set("X-Channel-Device-Id", devID)
+			if name := encodeDeviceNameHeader(loginDeviceName); name != "" {
+				req.Header.Set("X-Device-Name", name)
+			}
+		}
 		if t := c.resolveDeviceToken(nil); t != "" {
 			req.Header.Set("X-Device-Token", t)
 		}
@@ -523,4 +536,37 @@ func (c *Client) LoginFetchAccount(realm, state string, tok LoginToken, tr Login
 		}
 		return acct, nil
 	}
+}
+
+// loginDeviceID 为国内版 5.13.1 起 /v2/plugin/auth/state 生成小写 UUID v4 形状的设备标识
+// （官方 getStableDeviceId：macOS 取小写 IOPlatformUUID 或持久化 randomUUID）。
+// 按本次登录链路的 OwnerID/SessionID 确定性派生，避免全局共用固定常量。
+func loginDeviceID(tr LoginTrace) string {
+	seed := tr.OwnerID
+	if seed == "" {
+		seed = tr.SessionID
+	}
+	if seed == "" {
+		return newUUID()
+	}
+	sum := sha256.Sum256([]byte("login-device:" + seed))
+	var b [16]byte
+	copy(b[:], sum[:16])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return formatUUID(b[:])
+}
+
+// encodeDeviceNameHeader 复刻官方 server.js 的 encodeDeviceNameHeader：
+// 去首尾空白、截断至最多 64 个字符后做 URL 百分比编码（同 JS encodeURIComponent）。
+func encodeDeviceNameHeader(name string) string {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) > maxLoginDeviceNameLn {
+		s = string(runes[:maxLoginDeviceNameLn])
+	}
+	return url.PathEscape(s)
 }

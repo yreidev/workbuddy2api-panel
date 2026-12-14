@@ -19,8 +19,8 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/upstream/upstreamtest"
 )
 
-// testDesktopUA 任务中心桌面端请求的 UA：国内版桌面端 5.12.3、内置 CLI 2.181.0（跟随网关其余请求）。
-const testDesktopUA = "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0"
+// testDesktopUA 任务中心桌面端请求的 UA：国内版桌面端 5.13.1、内置 CLI 2.185.0（跟随网关其余请求）。
+const testDesktopUA = "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"
 
 // TestReportDesktopEventFingerprint 断言桌面指纹上报：走 chatBase、UA 为桌面形状、
 // 事件数组自动注入 workbuddy-desktop 公共指纹（覆盖同名业务键）。
@@ -817,7 +817,7 @@ func TestDesktopChatWithExpert(t *testing.T) {
 			"X-Agent-Type":        "main",
 			"X-IDE-Name":          "WorkBuddy",
 			"X-IDE-Type":          "WorkBuddy",
-			"X-IDE-Version":       "5.12.3",
+			"X-IDE-Version":       "5.13.1",
 			"X-Expert-Id":         "ex_1",
 			"X-Expert-Team-Task":  "",
 			"X-Moderation-Type":   "",
@@ -1022,13 +1022,13 @@ func TestDesktopExpertSequences(t *testing.T) {
 }
 
 // TestDesktopFingerprintFollowsClientVersion 事件指纹的版本跟 UA 用同一个客户端版本，commit / releaseDate
-// 按域取安装包的值（国内版 5.12.3、国际版 5.12.4），配了 client_version 也不变。
+// 按域取安装包的值（国内版 5.13.1、国际版 5.12.4），配了 client_version 也不变。
 func TestDesktopFingerprintFollowsClientVersion(t *testing.T) {
 	for _, tc := range []struct {
 		name, domain, ver, commit string
 		released                  int64
 	}{
-		{"国内版", "", "5.12.3", "ecf7b820832c1ea9d8139651012fe64f67514636", 1796233798698},
+		{"国内版", "", "5.13.1", "61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b", 1796898039985},
 		{"国际版", "www.workbuddy.ai", "5.12.4", "59e2205b2b3942b3578cea867a676a1032508380", 1796730650529},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -147,4 +147,17 @@ func TestApplyErrorPolicyBizCodes(t *testing.T) {
 	if _, reason, cooling := status(""); !cooling || reason != "account fault (14015 license expired)" {
 		t.Errorf("14015：reason=%q 账号冷却=%v", reason, cooling)
 	}
+
+	// 14024 模型池限额（无重置时间）：只冷却 (账号, 模型)，不把整号冻结
+	h, status = newRig()
+	h.applyErrorPolicy("u1", upstream.ErrSoftRate, `{"code":14024,"msg":"model pool limit"}`, "claude-sonnet-4.6", nil)
+	if rem, reason, cooling := status("claude-sonnet-4.6"); cooling || rem <= 0 || reason != "14024 model pool limit" {
+		t.Errorf("14024 无重置时间：剩余 %v reason=%q 账号冷却=%v", rem, reason, cooling)
+	}
+	// 14024 带重置时间：同样只冷却该模型并对齐到重置时间
+	h, status = newRig()
+	h.applyErrorPolicy("u1", upstream.ErrSoftRate, `{"code":14024,"msg":"将在 `+ts+` UTC+8 重置"}`, "claude-sonnet-4.6", nil)
+	if rem, reason, cooling := status("claude-sonnet-4.6"); cooling || (rem-time.Until(reset)).Abs() > time.Second || reason != "14024 model pool limit" {
+		t.Errorf("14024 + 重置文案：剩余 %v reason=%q 账号冷却=%v", rem, reason, cooling)
+	}
 }

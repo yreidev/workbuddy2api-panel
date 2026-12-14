@@ -56,6 +56,8 @@ func TestClassifyBizCodes(t *testing.T) {
 		{429, `{"code":14019}`, ErrHardCredit},
 		{429, `{"code":14022,"msg":"department usage limit exceeded"}`, ErrHardCredit},
 		{403, `{"code":14023}`, ErrHardCredit},
+		{429, `{"code":14024,"msg":"model pool usage limit exceeded"}`, ErrSoftRate},
+		{403, `{"code":14024}`, ErrSoftRate},
 		{429, `{"code":14015,"msg":"license expired"}`, ErrAccountFault},
 		{429, `{"code":14016}`, ErrAccountFault},
 		{403, `{"code":14017}`, ErrAccountFault},
@@ -111,6 +113,9 @@ func TestRateLimitPredicates(t *testing.T) {
 			t.Errorf("IsTransientRateLimit(%d)=%v want %v", code, got, want)
 		}
 	}
+	if !IsModelRateLimit(`{"code":14024}`) || !IsModelPoolLimit(`{"code":14024}`) || IsModelPoolLimit(`{"code":6004}`) {
+		t.Error("14024 模型池限额判定不对")
+	}
 	if !IsActiveSessionLimit(`{"code":10105}`) || IsActiveSessionLimit(`{"code":14003}`) {
 		t.Error("IsActiveSessionLimit 判错")
 	}
@@ -121,6 +126,7 @@ func TestBizCodeReasons(t *testing.T) {
 		`{"code":14003}`:  "14003 model busy",
 		`{"code":6004}`:   "6004 model rate limit",
 		`{"code":6006}`:   "6006 model rate limit",
+		`{"code":14024}`:  "14024 model pool limit",
 		`{"code":10105}`:  "10105 too many active sessions",
 		`{"code":11140}`:  "429 rate limit",
 		`{"msg":"x"}`:     "429 rate limit",
@@ -148,6 +154,7 @@ func TestFrameKindBizCodes(t *testing.T) {
 		`{"code":6004,"msg":"x"}`:                    ErrSoftRate,
 		`{"error":{"message":"quota","code":14001}}`: ErrHardCredit,
 		`{"error":{"message":"quota","code":14023}}`: ErrHardCredit,
+		`{"error":{"message":"quota","code":14024}}`: ErrSoftRate,
 		`{"error":{"message":"x","code":14016}}`:     ErrAccountFault,
 		`{"error":{"message":"x","code":6021}}`:      ErrUpstreamBusy,
 		`{"error":{"message":"x","code":6020}}`:      ErrQueueWaiting,
@@ -165,6 +172,7 @@ func TestGatewayHintSoftRateByCode(t *testing.T) {
 		`{"code":14003}`: "upstream model is busy; retry in a few seconds or switch model",
 		`{"code":6002}`:  "upstream model is busy; retry in a few seconds or switch model",
 		`{"code":6004}`:  "usage limit of this model reached at upstream; switch model or retry after reset",
+		`{"code":14024}`: "usage limit of this model reached at upstream; switch model or retry after reset",
 		`{"code":10105}`: "too many active sessions on the upstream account; retry shortly",
 		`{"msg":"x"}`:    "rate limited by upstream; retry after reset",
 	} {

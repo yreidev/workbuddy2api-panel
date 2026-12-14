@@ -2241,6 +2241,15 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 			h.cfg.Pool.Cooldown(uid, pool.CoolSoft, d, reason)
 			return
 		}
+		// 14024 模型池额度上限：账号本身及其他模型仍健康，仅冷却 (账号, 模型)，不把整号出池。
+		if upstream.IsModelPoolLimit(body) && model != "" {
+			d := h.softCooldown()
+			if uerr != nil && uerr.RetryAfter > 0 {
+				d = uerr.RetryAfter
+			}
+			h.cfg.Pool.CooldownModel(uid, model, d, reason)
+			return
+		}
 		// body 无重置文案但带 Retry-After 头 → 冷却到该时刻（不做指数堆加）。
 		// 头优先于「有界退避」，但低于 body 重置文案（文案是上游更权威的口径）。
 		if uerr != nil && uerr.RetryAfter > 0 {

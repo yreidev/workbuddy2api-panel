@@ -29,9 +29,9 @@ func TestChatHeadersOfficialShape(t *testing.T) {
 		ent            string
 		cliVer, cliPrd string
 	}{
-		{"国内版个人号", cnAuth(), "www.codebuddy.cn", "", "5.12.3", "WorkBuddy"},
-		{"国内版企业号", cnEnt, "www.codebuddy.cn", "corp-cn", "5.12.3", "WorkBuddy"},
-		{"国内版没有登录域", &auth.Auth{UID: "u-cn", AccessToken: "tok"}, "", "", "5.12.3", "WorkBuddy"},
+		{"国内版个人号", cnAuth(), "www.codebuddy.cn", "", "5.13.1", "WorkBuddy"},
+		{"国内版企业号", cnEnt, "www.codebuddy.cn", "corp-cn", "5.13.1", "WorkBuddy"},
+		{"国内版没有登录域", &auth.Auth{UID: "u-cn", AccessToken: "tok"}, "", "", "5.13.1", "WorkBuddy"},
 		{"国际版个人号", globalAuth(), "www.workbuddy.ai", "", "5.12.4", "workbuddy-ai"},
 		{"国际版企业号", glEnt, "www.workbuddy.ai", "corp-g", "5.12.4", "workbuddy-ai"},
 	}
@@ -40,29 +40,35 @@ func TestChatHeadersOfficialShape(t *testing.T) {
 			req, _ := http.NewRequest(http.MethodPost, "https://x/v2/chat/completions", nil)
 			(&Client{}).ChatHeaders(req, tc.a, "", ChatMeta{})
 			want := map[string]string{
-				"Content-Type":      "application/json",
-				"Accept":            "application/json",
-				"X-Requested-With":  "XMLHttpRequest",
-				"Authorization":     "Bearer tok",
-				"X-User-Id":         tc.a.UID,
-				"X-Domain":          tc.domain,
-				"X-Enterprise-Id":   tc.ent,
-				"X-Tenant-Id":       tc.ent,
-				"X-Agent-Intent":    "craft",
-				"X-Agent-Type":      "main",
-				"X-Agent-Runtime":   "local-agent",
+				"Content-Type":     "application/json",
+				"Accept":           "application/json",
+				"X-Requested-With": "XMLHttpRequest",
+				"Authorization":    "Bearer tok",
+				"X-User-Id":        tc.a.UID,
+				"X-Domain":         tc.domain,
+				"X-Enterprise-Id":  tc.ent,
+				"X-Tenant-Id":      tc.ent,
+				"X-Agent-Intent":   "craft",
+				"X-Agent-Type":     "main",
+				"X-Agent-Runtime":  "local-agent",
+				"X-Agent-Core": func() string {
+					if tc.a.IsGlobal() {
+						return ""
+					}
+					return "agent-cli"
+				}(),
 				"X-Agent-Purpose":   "conversation",
 				"X-Private-Data":    "true",
 				"X-Product":         "SaaS",
 				"X-Client-Version":  tc.cliVer,
 				"X-Client-Platform": "macos",
 				"X-Client-Product":  tc.cliPrd,
-				// OpenAI SDK 的 8 个 X-Stainless-*（见 injectSDKHeaders）：两域内置 CLI 同一份 SDK，
+				// OpenAI SDK 的 8 个 X-Stainless-*（见 injectSDKHeaders）：两域内置 CLI 同为 7.39.0，
 				// 设备指纹是 Mac arm64、Electron 内置 v22.21.1，取值与域无关。
 				"X-Stainless-Retry-Count":     "0",
 				"X-Stainless-Timeout":         "1200",
 				"X-Stainless-Lang":            "js",
-				"X-Stainless-Package-Version": "6.25.0",
+				"X-Stainless-Package-Version": "7.39.0",
 				"X-Stainless-OS":              "MacOS",
 				"X-Stainless-Arch":            "arm64",
 				"X-Stainless-Runtime":         "node",
@@ -77,7 +83,7 @@ func TestChatHeadersOfficialShape(t *testing.T) {
 			for _, k := range []string{
 				"Origin", "Referer", "Accept-Language", "X-CodeBuddy-Request", "X-Machine-ID", "X-Session-ID",
 				"X-No-Enterprise-Id", "X-No-Department-Info", "X-No-User-Id", "X-No-Authorization", "X-Root-Request-ID",
-				"X-Refresh-Token", "X-Expert-Id", "X-Device-Token", "X-Moderation-Type",
+				"X-Refresh-Token", "X-Expert-Id", "X-Device-Token", "X-Moderation-Type", "X-Feature-Module",
 			} {
 				if v := req.Header.Values(k); len(v) > 0 {
 					t.Errorf("官方对话请求不带 %s，实际 %q", k, v)

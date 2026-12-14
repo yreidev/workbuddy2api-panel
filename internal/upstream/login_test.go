@@ -105,8 +105,19 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 		loginWantHeader(t, h, "X-No-Enterprise-Id", "true")
 		loginWantHeader(t, h, "X-No-Department-Info", "true")
 		loginWantHeaderAbsent(t, h, "Authorization")
+		if !global {
+			devID := h.Get("X-Device-Id")
+			if !loginDeviceUUIDRe.MatchString(devID) {
+				t.Errorf("X-Device-Id = %q，应为小写 UUID v4", devID)
+			}
+			loginWantHeader(t, h, "X-Channel-Device-Id", devID)
+			loginWantHeader(t, h, "X-Device-Name", "MacBook%20Pro")
+		} else {
+			loginWantHeaderAbsent(t, h, "X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
+		}
 	case loginKindToken:
-		loginWantHeaderAbsent(t, h, "Content-Type", "X-Domain", "Authorization", "X-Custom-Channel-Id", "X-Device-Token")
+		loginWantHeaderAbsent(t, h, "Content-Type", "X-Domain", "Authorization", "X-Custom-Channel-Id", "X-Device-Token",
+			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
 		loginWantHeader(t, h, "X-No-Authorization", "true")
 		loginWantHeader(t, h, "X-No-User-Id", "true")
 		loginWantHeader(t, h, "X-No-Enterprise-Id", "true")
@@ -118,7 +129,8 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 		}
 		loginWantHeader(t, h, "Authorization", "Bearer "+tok.AccessToken)
 		loginWantHeader(t, h, "X-Domain", d)
-		loginWantHeaderAbsent(t, h, "Content-Type", "X-Custom-Channel-Id", "X-Device-Token", "X-No-Authorization")
+		loginWantHeaderAbsent(t, h, "Content-Type", "X-Custom-Channel-Id", "X-Device-Token", "X-No-Authorization",
+			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
 		if global {
 			loginWantHeader(t, h, "X-No-User-Id", "true")
 			loginWantHeader(t, h, "X-No-Enterprise-Id", "true")
@@ -132,6 +144,7 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 // loginTraceparent 登录各请求的 traceparent：同一条 trace（loginSessionId 去掉连字符），
 // 子 span 16 位 hex。
 var loginTraceparent = regexp.MustCompile(`^00-([0-9a-f]{32})-([0-9a-f]{16})-01$`)
+var loginDeviceUUIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 // loginAssertTrace 核对登录请求的链路头：国际版发起授权不带根 span 的头（官方 fetchAuthState
 // 把 requestHeaders 放在了 headers 外面），其余请求都带；所有请求都带登录观测的 traceparent，
@@ -648,6 +661,41 @@ func TestLoginTransportAndHelpers(t *testing.T) {
 		if base != cnProductEndpoint || platform != loginPlatformCN || global {
 			t.Fatalf("loginEndpoint(weird) = %s %s %v", base, platform, global)
 		}
+	})
+
+	t.Run("国内版 5.13.1 设备头编码与 SaaS 豁免", func(t *testing.T) {
+		if got := encodeDeviceNameHeader("   "); got != "" {
+			t.Fatalf("空白设备名应返回空串，实际 %q", got)
+		}
+		if got := encodeDeviceNameHeader(" MacBook Pro "); got != "MacBook%20Pro" {
+			t.Fatalf("encodeDeviceNameHeader = %q，应为 MacBook%%20Pro", got)
+		}
+		longName := strings.Repeat("a", maxLoginDeviceNameLn+12)
+		if got := encodeDeviceNameHeader(longName); len(got) != maxLoginDeviceNameLn {
+			t.Fatalf("超长设备名截断后长度 = %d，应为 %d", len(got), maxLoginDeviceNameLn)
+		}
+
+		trOwner := LoginTrace{OwnerID: "owner-1", SessionID: "sess-1"}
+		id1 := loginDeviceID(trOwner)
+		id2 := loginDeviceID(trOwner)
+		if id1 != id2 || !loginDeviceUUIDRe.MatchString(id1) {
+			t.Fatalf("OwnerID 派生设备 ID 异常：%q / %q", id1, id2)
+		}
+		trSess := LoginTrace{SessionID: "sess-only"}
+		idSess := loginDeviceID(trSess)
+		if !loginDeviceUUIDRe.MatchString(idSess) || idSess == id1 {
+			t.Fatalf("SessionID 派生设备 ID 异常：%q", idSess)
+		}
+		if idZero := loginDeviceID(LoginTrace{}); !loginDeviceUUIDRe.MatchString(idZero) {
+			t.Fatalf("空 Trace 随机设备 ID 异常：%q", idZero)
+		}
+
+		c := &Client{ClientName: "SaaS"}
+		req, err := c.loginRequest(http.MethodPost, cnProductEndpoint+"/v2/plugin/auth/state?platform="+loginPlatformCN, "cn", loginKindState, LoginToken{}, trOwner)
+		if err != nil {
+			t.Fatalf("loginRequest: %v", err)
+		}
+		loginWantHeaderAbsent(t, req.Header, "X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
 	})
 }
 

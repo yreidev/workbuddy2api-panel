@@ -59,7 +59,7 @@ func GatewayHint(kind ErrKind, msg string, ctx HintContext) string {
 		switch code := BizCode(msg); {
 		case isTransientRateCode(code):
 			return "upstream model is busy; retry in a few seconds or switch model"
-		case isCraftRateCode(code):
+		case isCraftRateCode(code), code == codeUsageLimitModelPool:
 			return "usage limit of this model reached at upstream; switch model or retry after reset"
 		case code == codeConversationLimitExceed:
 			return "too many active sessions on the upstream account; retry shortly"

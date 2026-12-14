@@ -40,6 +40,7 @@ const (
 	codeNoTokenBudget           = 14019 // UsageLimitNoTokenBudget
 	codeUsageLimitDepartment    = 14022 // UsageLimitExceededDepartment（部门额度用完；桌面端 5.12.3 内置的 CLI 2.181.0 已合入）
 	codeEnterprisePackageEmpty  = 14023 // UsageLimitEnterprisePackageExhausted（企业资源包用完；同上）
+	codeUsageLimitModelPool     = 14024 // UsageLimitExceededModelPool（该模型到达使用限额，切换其他模型仍可用；桌面端 5.13.1 / CLI 2.185.0 合入）
 	codeConversationLimitExceed = 10105 // ConversationLimitExceeded（官方归 quota_active_session：同时进行的会话太多）
 )
 
@@ -126,7 +127,7 @@ func codeKind(code int) ErrKind {
 		return ErrHardCredit
 	case isAccountStateCode(code):
 		return ErrAccountFault
-	case isCraftRateCode(code), isTransientRateCode(code), code == codeConversationLimitExceed:
+	case isCraftRateCode(code), isTransientRateCode(code), code == codeConversationLimitExceed, code == codeUsageLimitModelPool:
 		return ErrSoftRate
 	case code == codeCapacityQueueFull:
 		return ErrUpstreamBusy
@@ -138,10 +139,17 @@ func codeKind(code int) ErrKind {
 	return ErrNone
 }
 
-// IsModelRateLimit 报告错误体是否是按模型的限额（6000–6008）：账号整体健康，只是这个模型
-// 此刻用不了（issue #31）。用于区分「账号级软限流」和「切模型即可用」。
+// IsModelRateLimit 报告错误体是否是按模型的限额（6000–6008 与 14024 模型池限额）：账号整体健康，
+// 只是这个模型此刻用不了（issue #31）。用于区分「账号级软限流」和「切模型即可用」。
 func IsModelRateLimit(body string) bool {
-	return isCraftRateCode(BizCode(body))
+	code := BizCode(body)
+	return isCraftRateCode(code) || code == codeUsageLimitModelPool
+}
+
+// IsModelPoolLimit 报告错误体是否是 14024（UsageLimitExceededModelPool）：该模型到达企业/模型池
+// 使用限额，换其他模型仍可用，只冷却 (账号, 模型)，不冷却整个账号。
+func IsModelPoolLimit(body string) bool {
+	return BizCode(body) == codeUsageLimitModelPool
 }
 
 // IsTransientRateLimit 报告错误体是否是几秒到几十秒就会过去的限流（14003「模型繁忙」与
@@ -162,6 +170,8 @@ func RateLimitReason(body string) string {
 		return "14003 model busy"
 	case isCraftRateCode(code):
 		return fmt.Sprintf("%d model rate limit", code)
+	case code == codeUsageLimitModelPool:
+		return "14024 model pool limit"
 	case code == codeConversationLimitExceed:
 		return "10105 too many active sessions"
 	}

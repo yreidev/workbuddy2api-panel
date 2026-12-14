@@ -216,6 +216,9 @@ func (c *Client) searchHeaders(req *http.Request, a *auth.Auth, meta ChatMeta) {
 	}
 	h.Set("X-Agent-Intent", "craft")
 	h.Set("X-Agent-Runtime", agentRuntime)
+	if a == nil || !a.IsGlobal() {
+		h.Set("X-Agent-Core", agentCore)
+	}
 	h.Set("X-Conversation-ID", meta.ConversationID)
 	h.Set("X-Conversation-Request-ID", meta.ConversationRequestID)
 	id := session.NewUUIDv7Hex()

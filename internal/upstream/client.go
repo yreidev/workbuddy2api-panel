@@ -720,10 +720,10 @@ type Client struct {
 	UserAgent string
 
 	// ClientVersion 桌面端版本（UA 版本段、X-IDE-Version 与 X-Client-Version），两域共用。
-	// 空 = 内置默认：国内版 5.12.3、国际版 5.12.4。
+	// 空 = 内置默认：国内版 5.13.1、国际版 5.12.4。
 	ClientVersion string
 
-	// CliVersion 出站 UA 中 `CLI/<ver>` 段与 harnessMetadata 的版本。空 = 内置默认 2.181.0（两域相同）。
+	// CliVersion 出站 UA 中 `CLI/<ver>` 段与 harnessMetadata 的版本。空 = 内置默认：国内版 2.185.0、国际版 2.181.0。
 	CliVersion string
 
 	// ClientName 对话请求的归属头 X-IDE-Name / X-IDE-Type 取值。空 = "WorkBuddy"（同官方桌面端）；
