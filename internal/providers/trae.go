@@ -20,9 +20,9 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/upstream"
 )
 
-// 官方 Linux 稳定包 3.4.28（2.3.110868）的产品信息与 AI 扩展配置。
-const traeVersion = "3.4.28"
-const traePluginVersion = "2.3.110868"
+// 官方 Linux 稳定包 3.4.35（2.3.117616）的产品信息与 AI 扩展配置。
+const traeVersion = "3.4.35"
+const traePluginVersion = "2.3.117616"
 const traeAPIVersionCode = "20260212"
 const traeWebUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36"
 
@@ -89,7 +89,7 @@ func traeHeaders(c Credential, work bool) http.Header {
 		h.Set("Referer", "https://work.trae.cn/")
 		return h
 	}
-	h.Set("User-Agent", "TraeClient/TTNet Cronet/TTNetVersion:a61b3479 2026-08-04 QuicVersion:40cc763c 2025-07-01")
+	h.Set("User-Agent", "TraeClient/TTNet Cronet/TTNetVersion:5cd600d7 2026-09-15 QuicVersion:40cc763c 2025-07-01")
 	h.Set("Accept-Encoding", "gzip, deflate")
 	h.Set("X-Cloudide-Token", c.AccessToken)
 	h.Set("X-Ide-Token", c.AccessToken)

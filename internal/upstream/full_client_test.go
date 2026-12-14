@@ -421,7 +421,7 @@ func TestFull7HeaderVersionHelpers(t *testing.T) {
 	if got := (&Client{CliVersion: "9.9.9"}).cliVersion(globalAuth()); got != "9.9.9" {
 		t.Fatalf("cliVersion = %q", got)
 	}
-	// 没覆盖时按账号域：国内版 5.12.3、国际版 5.12.3 都内置 2.181.0；没有账号按国内版
+	// 没覆盖时按账号域：国内版 5.12.3、国际版 5.12.4 都内置 2.181.0；没有账号按国内版
 	for _, tc := range []struct {
 		name string
 		a    *auth.Auth
