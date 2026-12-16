@@ -98,7 +98,7 @@ func TestProxiesWithoutRegistry(t *testing.T) {
 	for _, route := range []string{
 		"GET /panel/api/proxies", "POST /panel/api/proxies/preview", "POST /panel/api/proxies/import",
 		"GET /panel/api/proxies/export", "POST /panel/api/proxies/x", "POST /panel/api/proxies/x/test",
-		"POST /panel/api/proxies/test_all", "POST /panel/api/proxies/delete", "POST /panel/api/proxies/delete_unavailable",
+		"POST /panel/api/proxies/test_all", "POST /panel/api/proxies/scheme", "POST /panel/api/proxies/delete", "POST /panel/api/proxies/delete_unavailable",
 		"POST /panel/api/proxies/settings", "POST /panel/api/proxies/bind", "POST /panel/api/proxy_pools",
 		"POST /panel/api/proxy_pools/x", "POST /panel/api/proxy_pools/x/delete", "POST /panel/api/proxy_pools/x/rebalance",
 	} {
@@ -192,6 +192,20 @@ func TestProxiesAPI(t *testing.T) {
 	if out = proxyCall(t, p, "/panel/api/proxies/test_all", ``, 200); out["total"] != float64(2) {
 		t.Fatalf("全部重测: %v", out)
 	}
+	proxyCall(t, p, "/panel/api/proxies/scheme", `{`, 400)
+	proxyCall(t, p, "/panel/api/proxies/scheme", `{"ids":["`+jia+`"],"scheme":"http"}`, 400)
+	if out = proxyCall(t, p, "/panel/api/proxies/scheme", `{"ids":["`+jia+`"],"scheme":"socks5h"}`, 200); out["updated"] != float64(0) || out["skipped"] != float64(1) {
+		t.Fatalf("非 SOCKS5 代理应跳过: %v", out)
+	}
+	socksOut := proxyCall(t, p, "/panel/api/proxies/import", `{"text":"127.0.0.1:9 丙","scheme":"socks5","pool":"`+pid+`"}`, 200)
+	bing := socksOut["added"].([]any)[0].(string)
+	if out = proxyCall(t, p, "/panel/api/proxies/scheme", `{"ids":["`+bing+`"],"scheme":"socks5h"}`, 200); out["updated"] != float64(1) {
+		t.Fatalf("切换为 socks5h: %v", out)
+	}
+	if got := reg.View().Proxies[2].Scheme; got != "socks5h" {
+		t.Fatalf("丙应切为 socks5h，得到 %q", got)
+	}
+	proxyCall(t, p, "/panel/api/proxies/delete", `{"ids":["`+bing+`"]}`, 200)
 
 	proxyAcct(t, p, "u1", "cn")
 	proxyAcct(t, p, "u2", "cn")

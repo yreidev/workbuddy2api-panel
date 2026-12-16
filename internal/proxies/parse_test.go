@@ -71,6 +71,9 @@ func TestParseLines(t *testing.T) {
 	if lines[14].DuplicateOf != "6" {
 		t.Fatalf("重复应指向第 6 行: %+v", lines[14])
 	}
+	if got := ParseLines("1.2.3.4:80", "socks5h")[0].URL; got != "socks5h://1.2.3.4:80" {
+		t.Fatalf("默认协议 socks5h: %q", got)
+	}
 	if got := ParseLines("1.2.3.4:80", "随便")[0].URL; got != "http://1.2.3.4:80" {
 		t.Fatalf("不认的默认协议按 http: %q", got)
 	}

@@ -395,7 +395,7 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 
 网关照做（`proxy.go`），不同之处：
 
-- 多认 `ALL_PROXY`、`all_proxy`（排在最后）和 `socks5`、`socks5h` 代理，两种 socks 都把域名交给代理解析（同 Go 标准库）。
+- 多认 `ALL_PROXY`、`all_proxy`（排在最后）和 `socks5`、`socks5h` 代理；对齐 `curl` 语义：`socks5://` 在网关本地解析域名（IPv4 优先、IPv6 兜底）后把 IP 交给代理，`socks5h://` 把域名交给代理解析，隧道内 TLS 的 SNI、证书校验与 HTTP `Host` 均保持原域名。
 - 隧道自己建（`CONNECT` 只带 `Host` 和 `Proxy-Authorization`），隧道里照样用 uTLS 复刻官方的 ClientHello（见[没对齐或没实测的](#没对齐或没实测的)里的传输层），上游看到的指纹和直连一样，`proxy_test.go` 锁死。不用 Go 的 `http.Transport.Proxy`：设了它，https 请求改由标准库自己握手，指纹会丢。
 - 设了但用不了的值（协议不认、地址写错）启动时记一行 WARN、出站直连；官方是不提示直接直连。用上的代理也在启动时记一行，不带用户名密码。
 

@@ -495,6 +495,67 @@ func (r *Registry) UpdateProxy(id string, in ProxyInput) error {
 	})
 }
 
+// SwitchSOCKSScheme 批量把选中的 socks5 / socks5h 代理切换为目标协议（"socks5" 本地解析或 "socks5h" 代理解析），
+// 保留原用户名、密码与主机端口，清空健康状态并马上重测；非 SOCKS5 或已是目标协议的跳过。
+// 若切换后会和已有代理重复，整批撤回并返回错误。
+func (r *Registry) SwitchSOCKSScheme(ids []string, target string) (updated, skipped int, err error) {
+	target = strings.ToLower(strings.TrimSpace(target))
+	if target != "socks5" && target != "socks5h" {
+		return 0, 0, errors.New("只支持切换为 socks5 或 socks5h")
+	}
+	err = r.change(func(t *tx) error {
+		seen := map[string]bool{}
+		type changeItem struct {
+			px      *Proxy
+			nextURL string
+		}
+		var todo []changeItem
+		byID := make(map[string]*Proxy, len(r.proxies))
+		byKey := make(map[string]*Proxy, len(r.proxies))
+		for _, px := range r.proxies {
+			byID[px.ID] = px
+			byKey[dedupKey(px.URL)] = px
+		}
+		for _, id := range ids {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			px := byID[id]
+			if px == nil {
+				continue
+			}
+			u, perr := url.Parse(px.URL)
+			if perr != nil || (u.Scheme != "socks5" && u.Scheme != "socks5h") || u.Scheme == target {
+				skipped++
+				continue
+			}
+			u.Scheme = target
+			nextURL := u.String()
+			key := dedupKey(nextURL)
+			if o := byKey[key]; o != nil && o != px {
+				return fmt.Errorf("代理「%s」切换后会和已有的「%s」重复", px.Name, o.Name)
+			}
+			byKey[key] = px
+			todo = append(todo, changeItem{px: px, nextURL: nextURL})
+		}
+		for _, item := range todo {
+			item.px.URL, item.px.Health = item.nextURL, Health{}
+			r.due[item.px.ID] = true
+			updated++
+		}
+		if updated > 0 {
+			t.saveFile, t.kick = true, true
+			r.fillWaitingLocked(t)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return updated, skipped, nil
+}
+
 // DeleteProxies 删代理：绑在上面的号改绑到同池别的代理，没有空位就等代理。返回删了几个。
 func (r *Registry) DeleteProxies(ids []string) (int, error) {
 	n := 0

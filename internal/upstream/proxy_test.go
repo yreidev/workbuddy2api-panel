@@ -235,16 +235,18 @@ func (fp *fakeConnectProxy) seen() []*http.Request {
 	return append([]*http.Request(nil), fp.reqs...)
 }
 
-// fakeSOCKS5 假 SOCKS5 代理（RFC 1928，user 非空时要求 RFC 1929 用户名密码）：不管请求连哪儿，一律转到
-// backend，记下收到的目标。fail 时对 CONNECT 回「连接被拒」。
+// fakeSOCKS5 假 SOCKS5 代理（RFC 1928，user 非空时要求 RFC 1929 用户名密码）：支持 IPv4/FQDN/IPv6 目标，
+// 不管请求连哪儿，一律转到 backend，记下收到的目标和地址类型。fail 或 failTargets 命中时对 CONNECT 回「连接被拒」。
 type fakeSOCKS5 struct {
-	backend    string
-	user, pass string
-	fail       bool
-	pause      *proxyUploadPause
+	backend     string
+	user, pass  string
+	fail        bool
+	failTargets map[string]bool
+	pause       *proxyUploadPause
 
-	mu      sync.Mutex
-	targets []string
+	mu       sync.Mutex
+	targets  []string
+	atypSeen []byte
 }
 
 func (sp *fakeSOCKS5) start(t *testing.T) string {
@@ -306,23 +308,48 @@ func (sp *fakeSOCKS5) serve(c net.Conn) {
 	} else {
 		_, _ = c.Write([]byte{5, 0})
 	}
-	// 请求：VER CMD RSV ATYP DST.ADDR DST.PORT；x/net 对域名一律发 ATYP=3（交给代理解析）。
+	// 请求：VER CMD RSV ATYP DST.ADDR DST.PORT；支持 ATYP=1（IPv4）、3（FQDN）、4（IPv6）。
 	head := readN(4)
-	if head == nil || head[3] != 3 {
+	if head == nil {
 		return
 	}
-	n := readN(1)
-	if n == nil {
+	var targetHost string
+	switch head[3] {
+	case 1:
+		ip := readN(4)
+		if ip == nil {
+			return
+		}
+		targetHost = net.IP(ip).String()
+	case 3:
+		n := readN(1)
+		if n == nil {
+			return
+		}
+		name := readN(int(n[0]))
+		if name == nil {
+			return
+		}
+		targetHost = string(name)
+	case 4:
+		ip := readN(16)
+		if ip == nil {
+			return
+		}
+		targetHost = net.IP(ip).String()
+	default:
 		return
 	}
-	name, port := readN(int(n[0])), readN(2)
-	if name == nil || port == nil {
+	port := readN(2)
+	if port == nil {
 		return
 	}
+	target := net.JoinHostPort(targetHost, strconv.Itoa(int(binary.BigEndian.Uint16(port))))
 	sp.mu.Lock()
-	sp.targets = append(sp.targets, net.JoinHostPort(string(name), strconv.Itoa(int(binary.BigEndian.Uint16(port)))))
+	sp.targets = append(sp.targets, target)
+	sp.atypSeen = append(sp.atypSeen, head[3])
 	sp.mu.Unlock()
-	if sp.fail {
+	if sp.fail || sp.failTargets[target] {
 		_, _ = c.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
 		return
 	}
@@ -333,6 +360,19 @@ func (sp *fakeSOCKS5) seen() []string {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	return append([]string(nil), sp.targets...)
+}
+
+func (sp *fakeSOCKS5) atyps() []byte {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return append([]byte(nil), sp.atypSeen...)
+}
+
+func stubSOCKSLookup(t *testing.T, fn func(context.Context, string) ([]net.IPAddr, error)) {
+	t.Helper()
+	old := socksLookupIP
+	socksLookupIP = fn
+	t.Cleanup(func() { socksLookupIP = old })
 }
 
 // proxyUploadPause 只暂停上传转发，仍允许服务端控制帧通过隧道。
@@ -524,28 +564,148 @@ func TestProxyTunnelKeepsFingerprint(t *testing.T) {
 	}
 }
 
-// TestProxySOCKS5Tunnel 经 SOCKS5 代理发 https 请求：用户名密码认证，目标按域名交给代理（socks5 与
-// socks5h 一样），上游看到的 Host 与 SNI 仍是原域名；代理拒绝连接时报错。
+// TestProxySOCKS5Tunnel 经 SOCKS5 代理发 https 请求（对齐 curl）：
+//   - socks5:// 本地解析域名（IPv4 优先、IPv6 兜底），把 IP（ATYP=1/4）交给代理，上游看到的 Host 与 SNI 仍是原域名；
+//   - socks5h:// 不做本地解析，把域名（ATYP=3）交给代理解析；
+//   - 多 IP 回退、目标是 IP 时跳过解析、代理拒绝连接以及对端说 HTTP（protocol version 72）时的中文提示。
 func TestProxySOCKS5Tunnel(t *testing.T) {
 	srv, pool, port := hostSNIServer(t)
-	for _, scheme := range []string{"socks5", "socks5h"} {
-		t.Run(scheme, func(t *testing.T) {
-			sp := &fakeSOCKS5{backend: srv.Listener.Addr().String(), user: "u", pass: "pw"}
-			p := &outboundProxy{url: &url.URL{Scheme: scheme, Host: sp.start(t), User: url.UserPassword("u", "pw")}}
-			if got, want := proxyGet(t, proxiedTransport(t, p, pool), "https://example.com:"+port+"/"), "example.com:"+port+" example.com"; got != want {
-				t.Errorf("上游看到 %q，应为 %q", got, want)
-			}
-			if got := sp.seen(); !reflect.DeepEqual(got, []string{"example.com:" + port}) {
-				t.Errorf("代理收到的目标 = %v", got)
-			}
+
+	t.Run("socks5 本地解析 IPv4 优先并保留 SNI", func(t *testing.T) {
+		var lookups []string
+		stubSOCKSLookup(t, func(_ context.Context, host string) ([]net.IPAddr, error) {
+			lookups = append(lookups, host)
+			return []net.IPAddr{
+				{IP: net.ParseIP("2001:db8::1")},
+				{IP: net.ParseIP("203.0.113.10")},
+				{IP: net.ParseIP("203.0.113.10")},
+			}, nil
 		})
-	}
+		sp := &fakeSOCKS5{backend: srv.Listener.Addr().String(), user: "u", pass: "pw"}
+		p := &outboundProxy{url: &url.URL{Scheme: "socks5", Host: sp.start(t), User: url.UserPassword("u", "pw")}}
+		if got, want := proxyGet(t, proxiedTransport(t, p, pool), "https://example.com:"+port+"/"), "example.com:"+port+" example.com"; got != want {
+			t.Errorf("上游看到 %q，应为 %q", got, want)
+		}
+		if !reflect.DeepEqual(lookups, []string{"example.com"}) {
+			t.Errorf("本地解析记录 = %v", lookups)
+		}
+		if got := sp.seen(); !reflect.DeepEqual(got, []string{"203.0.113.10:" + port}) {
+			t.Errorf("代理收到的目标 = %v，应优先 IPv4", got)
+		}
+		if got := sp.atyps(); !reflect.DeepEqual(got, []byte{1}) {
+			t.Errorf("ATYP = %v，应为 IPv4(1)", got)
+		}
+	})
+
+	t.Run("socks5h 交给代理解析不走本地 DNS", func(t *testing.T) {
+		stubSOCKSLookup(t, func(_ context.Context, host string) ([]net.IPAddr, error) {
+			t.Fatalf("socks5h 不应本地解析 %s", host)
+			return nil, nil
+		})
+		sp := &fakeSOCKS5{backend: srv.Listener.Addr().String(), user: "u", pass: "pw"}
+		p := &outboundProxy{url: &url.URL{Scheme: "socks5h", Host: sp.start(t), User: url.UserPassword("u", "pw")}}
+		if got, want := proxyGet(t, proxiedTransport(t, p, pool), "https://example.com:"+port+"/"), "example.com:"+port+" example.com"; got != want {
+			t.Errorf("上游看到 %q，应为 %q", got, want)
+		}
+		if got := sp.seen(); !reflect.DeepEqual(got, []string{"example.com:" + port}) {
+			t.Errorf("代理收到的目标 = %v", got)
+		}
+		if got := sp.atyps(); !reflect.DeepEqual(got, []byte{3}) {
+			t.Errorf("ATYP = %v，应为 FQDN(3)", got)
+		}
+	})
+
+	t.Run("socks5 首个 IP 失败后回退下一个 IP", func(t *testing.T) {
+		stubSOCKSLookup(t, func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{
+				{IP: net.ParseIP("2001:db8::2")},
+				{IP: net.ParseIP("203.0.113.10")},
+			}, nil
+		})
+		sp := &fakeSOCKS5{
+			backend:     srv.Listener.Addr().String(),
+			failTargets: map[string]bool{"203.0.113.10:" + port: true},
+		}
+		p := &outboundProxy{url: &url.URL{Scheme: "socks5", Host: sp.start(t)}}
+		if got, want := proxyGet(t, proxiedTransport(t, p, pool), "https://example.com:"+port+"/"), "example.com:"+port+" example.com"; got != want {
+			t.Errorf("上游看到 %q，应为 %q", got, want)
+		}
+		if got, want := sp.seen(), []string{"203.0.113.10:" + port, "[2001:db8::2]:" + port}; !reflect.DeepEqual(got, want) {
+			t.Errorf("代理收到的目标 = %v，应为 %v", got, want)
+		}
+		if got, want := sp.atyps(), []byte{1, 4}; !reflect.DeepEqual(got, want) {
+			t.Errorf("ATYP = %v，应为 %v", got, want)
+		}
+	})
+
+	t.Run("socks5 目标已是 IP 时跳过本地解析", func(t *testing.T) {
+		stubSOCKSLookup(t, func(_ context.Context, host string) ([]net.IPAddr, error) {
+			t.Fatalf("目标已是 IP 不应再解析 %s", host)
+			return nil, nil
+		})
+		sp := &fakeSOCKS5{backend: srv.Listener.Addr().String()}
+		p := &outboundProxy{url: &url.URL{Scheme: "socks5", Host: sp.start(t)}}
+		conn, err := proxyDial(p, newDialer())(context.Background(), "tcp", "203.0.113.99:"+port)
+		if err != nil {
+			t.Fatalf("拨号失败: %v", err)
+		}
+		_ = conn.Close()
+		if got := sp.seen(); !reflect.DeepEqual(got, []string{"203.0.113.99:" + port}) {
+			t.Errorf("代理收到的目标 = %v", got)
+		}
+	})
+
 	t.Run("代理拒绝连接", func(t *testing.T) {
+		stubSOCKSLookup(t, func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("203.0.113.10")}}, nil
+		})
 		sp := &fakeSOCKS5{fail: true}
 		p := &outboundProxy{url: &url.URL{Scheme: "socks5", Host: sp.start(t)}}
 		_, err := proxyDial(p, newDialer())(context.Background(), "tcp", "example.com:443")
 		if err == nil || !strings.Contains(err.Error(), "经代理 "+p.String()+" 连 example.com:443") {
 			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("端口实际为 HTTP 代理时附排查提示且不重复试多 IP", func(t *testing.T) {
+		stubSOCKSLookup(t, func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{
+				{IP: net.ParseIP("203.0.113.10")},
+				{IP: net.ParseIP("203.0.113.11")},
+			}, nil
+		})
+		var accepts int
+		var mu sync.Mutex
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				mu.Lock()
+				accepts++
+				mu.Unlock()
+				go func(c net.Conn) {
+					defer c.Close()
+					_, _ = c.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+				}(c)
+			}
+		}()
+		p := &outboundProxy{url: &url.URL{Scheme: "socks5", Host: ln.Addr().String()}}
+		_, err = proxyDial(p, newDialer())(context.Background(), "tcp", "example.com:443")
+		if err == nil || !strings.Contains(err.Error(), "unexpected protocol version 72") || !strings.Contains(err.Error(), "对端返回了 HTTP 响应") {
+			t.Fatalf("err = %v", err)
+		}
+		mu.Lock()
+		gotAccepts := accepts
+		mu.Unlock()
+		if gotAccepts != 1 {
+			t.Errorf("代理协议错误不应重复尝试后续 IP，实际连了 %d 次", gotAccepts)
 		}
 	})
 }
@@ -700,6 +860,12 @@ func TestConfigFetchProxiedSkipsFallbackIP(t *testing.T) {
 }
 
 func TestDialProxyContextAlwaysUsesSelectedProxy(t *testing.T) {
+	stubSOCKSLookup(t, func(_ context.Context, host string) ([]net.IPAddr, error) {
+		if host != "localhost" {
+			t.Fatalf("意外的域名解析: %s", host)
+		}
+		return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+	})
 	for _, scheme := range []string{"http", "socks5", "socks5h"} {
 		t.Run(scheme, func(t *testing.T) {
 			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "fixture-through-proxy") }))
@@ -741,8 +907,14 @@ func TestDialProxyContextAlwaysUsesSelectedProxy(t *testing.T) {
 					t.Fatal("未使用指定 CONNECT 或认证")
 				}
 			}
-			if sp != nil && !reflect.DeepEqual(sp.seen(), []string{"localhost:443"}) {
-				t.Fatal("未使用指定 SOCKS5 或远端域名")
+			if sp != nil {
+				wantTarget := "localhost:443"
+				if scheme == "socks5" {
+					wantTarget = "127.0.0.1:443"
+				}
+				if !reflect.DeepEqual(sp.seen(), []string{wantTarget}) {
+					t.Fatalf("未使用指定 SOCKS5 目标：got %v want %q", sp.seen(), wantTarget)
+				}
 			}
 		})
 	}

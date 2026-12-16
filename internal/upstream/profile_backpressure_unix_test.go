@@ -466,12 +466,19 @@ func testProfileHTTP2SocketBackpressureWindowUpdate(t *testing.T, proxyScheme st
 					}
 					switch proxyScheme {
 					case "socks5", "socks5h":
+						wantTarget := addr
+						if proxyScheme == "socks5" {
+							stubSOCKSLookup(t, func(_ context.Context, _ string) ([]net.IPAddr, error) {
+								return []net.IPAddr{{IP: net.ParseIP("198.51.100.2")}}, nil
+							})
+							wantTarget = net.JoinHostPort("198.51.100.2", port)
+						}
 						fixture := &fakeSOCKS5{backend: ln.Addr().String(), user: "fixture", pass: "proxy", pause: pause}
 						proxy.url.Host = fixture.start(t)
 						proxy.url.User = url.UserPassword(fixture.user, fixture.pass)
 						seenProxy = func() bool {
 							targets := fixture.seen()
-							return len(targets) == 1 && targets[0] == addr
+							return len(targets) == 1 && targets[0] == wantTarget
 						}
 					case "http", "https":
 						fixture := &fakeConnectProxy{backend: ln.Addr().String(), pause: pause}

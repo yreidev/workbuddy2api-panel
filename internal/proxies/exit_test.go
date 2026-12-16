@@ -5,9 +5,15 @@
 package proxies
 
 import (
+	"bufio"
 	"context"
+	"encoding/binary"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -104,4 +110,169 @@ func TestProbeExit(t *testing.T) {
 	if hostOf("::bad") != "::bad" || hostOf("no-host") != "no-host" {
 		t.Fatal("hostOf 解析不了原样返回")
 	}
+}
+
+// TestProbeExitSOCKS5 查出口 IP 走 socks5:// 时本地解析（IPv4 优先），socks5h:// 交给代理解析，
+// 端口实际是 HTTP 代理时给出排查提示。
+func TestProbeExitSOCKS5(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ip":"198.51.100.88"}`))
+	}))
+	defer backend.Close()
+	backendAddr := strings.TrimPrefix(backend.URL, "http://")
+
+	startFakeSOCKS5 := func(t *testing.T) (string, func() ([]string, []byte)) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		var mu sync.Mutex
+		var targets []string
+		var atyps []byte
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					br := bufio.NewReader(c)
+					readN := func(n int) []byte {
+						b := make([]byte, n)
+						if _, err := io.ReadFull(br, b); err != nil {
+							return nil
+						}
+						return b
+					}
+					hello := readN(2)
+					if hello == nil || readN(int(hello[1])) == nil {
+						return
+					}
+					_, _ = c.Write([]byte{5, 0})
+					head := readN(4)
+					if head == nil {
+						return
+					}
+					var host string
+					switch head[3] {
+					case 1:
+						b := readN(4)
+						if b == nil {
+							return
+						}
+						host = net.IP(b).String()
+					case 3:
+						n := readN(1)
+						if n == nil {
+							return
+						}
+						b := readN(int(n[0]))
+						if b == nil {
+							return
+						}
+						host = string(b)
+					case 4:
+						b := readN(16)
+						if b == nil {
+							return
+						}
+						host = net.IP(b).String()
+					default:
+						return
+					}
+					port := readN(2)
+					if port == nil {
+						return
+					}
+					mu.Lock()
+					targets = append(targets, net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(port)))))
+					atyps = append(atyps, head[3])
+					mu.Unlock()
+					up, err := net.Dial("tcp", backendAddr)
+					if err != nil {
+						return
+					}
+					defer up.Close()
+					_, _ = c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+					go func() { _, _ = io.Copy(up, br); _ = up.Close() }()
+					_, _ = io.Copy(c, up)
+				}(c)
+			}
+		}()
+		return ln.Addr().String(), func() ([]string, []byte) {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]string(nil), targets...), append([]byte(nil), atyps...)
+		}
+	}
+
+	t.Run("socks5 本地解析 IPv4 优先", func(t *testing.T) {
+		old := exitLookupIP
+		exitLookupIP = func(_ context.Context, host string) ([]net.IPAddr, error) {
+			if host != "exit.example" {
+				t.Fatalf("意外的解析域名 %s", host)
+			}
+			return []net.IPAddr{{IP: net.ParseIP("2001:db8::9")}, {IP: net.ParseIP("203.0.113.5")}}, nil
+		}
+		t.Cleanup(func() { exitLookupIP = old })
+		addr, seen := startFakeSOCKS5(t)
+		e := probeExit(context.Background(), "socks5://"+addr, []string{"http://exit.example/json"})
+		if e.IP != "198.51.100.88" || e.Error != "" {
+			t.Fatalf("socks5 探测出口失败: %+v", e)
+		}
+		targets, atyps := seen()
+		if !reflect.DeepEqual(targets, []string{"203.0.113.5:80"}) || !reflect.DeepEqual(atyps, []byte{1}) {
+			t.Fatalf("socks5 应发 IPv4: targets=%v atyps=%v", targets, atyps)
+		}
+	})
+
+	t.Run("socks5h 交给代理解析", func(t *testing.T) {
+		old := exitLookupIP
+		exitLookupIP = func(_ context.Context, host string) ([]net.IPAddr, error) {
+			t.Fatalf("socks5h 不应本地解析 %s", host)
+			return nil, nil
+		}
+		t.Cleanup(func() { exitLookupIP = old })
+		addr, seen := startFakeSOCKS5(t)
+		e := probeExit(context.Background(), "socks5h://"+addr, []string{"http://exit.example/json"})
+		if e.IP != "198.51.100.88" || e.Error != "" {
+			t.Fatalf("socks5h 探测出口失败: %+v", e)
+		}
+		targets, atyps := seen()
+		if !reflect.DeepEqual(targets, []string{"exit.example:80"}) || !reflect.DeepEqual(atyps, []byte{3}) {
+			t.Fatalf("socks5h 应发 FQDN: targets=%v atyps=%v", targets, atyps)
+		}
+	})
+
+	t.Run("HTTP 代理误配为 socks5 时附中文提示", func(t *testing.T) {
+		old := exitLookupIP
+		exitLookupIP = func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("203.0.113.5")}}, nil
+		}
+		t.Cleanup(func() { exitLookupIP = old })
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					_, _ = c.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+				}(c)
+			}
+		}()
+		e := probeExit(context.Background(), "socks5://"+ln.Addr().String(), []string{"http://exit.example/json"})
+		if !strings.Contains(e.Error, "unexpected protocol version 72") || !strings.Contains(e.Error, "对端返回了 HTTP 响应") {
+			t.Fatalf("错误应带 HTTP 提示: %+v", e)
+		}
+	})
 }

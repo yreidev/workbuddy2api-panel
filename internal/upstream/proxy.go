@@ -35,7 +35,7 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/net/proxy"
+	"github.com/yreidev/workbuddy2api-panel/internal/socksdial"
 )
 
 // proxyEnvKeys 读代理地址的环境变量，取第一个非空的。前四个的顺序同官方，ALL_PROXY 是网关多认的。
@@ -62,17 +62,9 @@ type outboundProxy struct {
 	tlsConfig *tls.Config
 }
 
-// x/net 的 SOCKS CONNECT 握手结束后，返回的包装只额外记录代理绑定的地址。
-// 保留拨号时的 TCP，供后续的 TLS 写缓冲使用。
-type socksProxyDialer struct {
-	*net.Dialer
-	conn net.Conn
-}
-
-func (d *socksProxyDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	conn, err := d.Dialer.DialContext(ctx, network, addr)
-	d.conn = conn
-	return conn, err
+// socksLookupIP 解析 socks5:// 目标域名（默认走系统解析器，测试可替换以免连外网）。
+var socksLookupIP = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
 }
 
 type profileProxyBIOKey struct{}
@@ -195,14 +187,7 @@ func proxyDial(p *outboundProxy, d *net.Dialer) func(context.Context, string, st
 // dial 经代理连到 addr。d 是连代理本身用的拨号器。
 func (p *outboundProxy) dial(ctx context.Context, d *net.Dialer, network, addr string) (net.Conn, error) {
 	if p.url.Scheme == "socks5" || p.url.Scheme == "socks5h" {
-		// 协议已在 parseProxyURL 里限定，FromURL 不会出错。域名交给代理解析（x/net 对两种写法都这样，同 Go 标准库）。
-		forward := &socksProxyDialer{Dialer: d}
-		sd, _ := proxy.FromURL(p.url, forward)
-		_, err := sd.(proxy.ContextDialer).DialContext(ctx, network, addr)
-		if err != nil {
-			return nil, fmt.Errorf("经代理 %s 连 %s：%w", p, addr, err)
-		}
-		return forward.conn, nil
+		return socksdial.Dial(ctx, d, p.url, network, addr, socksLookupIP)
 	}
 	conn, err := d.DialContext(ctx, network, proxyHostPort(p.url))
 	if err != nil {

@@ -365,5 +365,8 @@ func describe(err error) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}
+	if strings.Contains(s, "unexpected protocol version 72") && !strings.Contains(s, "对端返回了 HTTP 响应") {
+		s += "（对端返回了 HTTP 响应，请检查该端口是否为 http:// 代理而非 socks5）"
+	}
 	return logfmt.MaskIPs(s)
 }

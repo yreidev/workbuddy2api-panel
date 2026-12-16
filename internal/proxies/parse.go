@@ -39,7 +39,7 @@ type parsedProxy struct {
 }
 
 // ParseLines 解析批量导入的文本：一行一个代理，空行和 # 开头的行跳过；scheme 是没写协议的行用的协议
-// （http 或 socks5，别的按 http）。认这几种写法，行尾可以跟空格加名字：
+// （http、socks5 或 socks5h，别的按 http）。认这几种写法，行尾可以跟空格加名字：
 //
 //	协议://用户名:密码@主机:端口
 //	主机:端口
@@ -47,7 +47,12 @@ type parsedProxy struct {
 //	用户名:密码@主机:端口
 //	用户名:密码:主机:端口
 func ParseLines(text, scheme string) []Line {
-	if scheme != "socks5" {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "socks5":
+		scheme = "socks5"
+	case "socks5h":
+		scheme = "socks5h"
+	default:
 		scheme = "http"
 	}
 	var out []Line

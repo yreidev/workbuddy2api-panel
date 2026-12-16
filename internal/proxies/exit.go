@@ -17,6 +17,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/yreidev/workbuddy2api-panel/internal/socksdial"
 )
 
 // builtinExitURLs 内置的查出口 IP 地址，照 sub2api（backend/internal/repository/proxy_probe_service.go）：
@@ -42,7 +44,15 @@ func probeExit(ctx context.Context, rawURL string, urls []string) *Exit {
 		if err != nil {
 			return &Exit{Error: "代理地址不对"}
 		}
-		tr.Proxy = http.ProxyURL(u)
+		if u.Scheme == "socks5" || u.Scheme == "socks5h" {
+			base := &net.Dialer{Timeout: 10 * time.Second}
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return socksdial.Dial(ctx, base, u, network, addr, exitLookupIP)
+			}
+		} else {
+			// 保留标准库的 HTTP 正向代理，避免对 80 端口强制 CONNECT。
+			tr.Proxy = http.ProxyURL(u)
+		}
 	}
 	defer tr.CloseIdleConnections()
 	hc := &http.Client{Transport: tr, Timeout: 15 * time.Second}
@@ -136,6 +146,11 @@ func checkIP(e *Exit) (*Exit, error) {
 		return nil, errors.New("回应里没有 IP")
 	}
 	return e, nil
+}
+
+// exitLookupIP 查出口 IP 走 socks5:// 时本地解析目标域名；默认走系统解析器，测试可替换以免连外网。
+var exitLookupIP = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
 }
 
 // hostOf 地址里的主机名（错误信息用）。

@@ -280,6 +280,7 @@ function ProxyTable({ data, onEdit, onDelete }: {
   const [filter, setFilter] = useState<ProxyFilter>('all')
   const [q, setQ] = useState('')
   const [testing, setTesting] = useState<string | null>(null)
+  const [switching, setSwitching] = useState<'socks5' | 'socks5h' | null>(null)
   const rows = useMemo(() => filterProxies(v.proxies, pool, filter, q), [v.proxies, pool, filter, q])
   const poolOf = (id: string) => v.pools.find((p) => p.id === id)
   // 多选只算当前筛选结果里的代理（同账号池）
@@ -291,12 +292,45 @@ function ProxyTable({ data, onEdit, onDelete }: {
     else next.delete(id)
     setSelection(next)
   }
+  const socks5Selected = selected.filter((p) => p.scheme === 'socks5')
+  const socks5hSelected = selected.filter((p) => p.scheme === 'socks5h')
   const clearSelection = () => setSelection(new Set())
+  const switchScheme = async (target: 'socks5' | 'socks5h') => {
+    const list = target === 'socks5' ? socks5hSelected : socks5Selected
+    if (list.length === 0) return
+    setSwitching(target)
+    try {
+      const r = await post<{ updated: number; skipped: number }>('proxies/scheme', { ids: list.map((p) => p.id), scheme: target })
+      await Promise.all([qc.invalidateQueries({ queryKey: qk.proxies }), qc.invalidateQueries({ queryKey: qk.overview })])
+      if (r.updated > 0) {
+        toast.success(`已将 ${r.updated} 个代理改为 ${target}://`, {
+          description: target === 'socks5' ? '已切为网关本地解析域名，正在重测连通和出口 IP。' : '已切为交给代理解析域名，正在重测连通和出口 IP。',
+        })
+      } else {
+        toast.info(r.skipped > 0 ? `没有需要切换的代理（已跳过 ${r.skipped} 个）` : '没有需要切换的代理')
+      }
+      clearSelection()
+    } catch (e) {
+      toastError(e, '切换协议失败：')
+    } finally {
+      setSwitching(null)
+    }
+  }
   const selectedActions = (
     <>
       <span className="text-sm text-muted">已选 {selected.length} 个</span>
-      <Button size="sm" variant="secondary" className="text-danger" onPress={() => onDelete(selected, clearSelection)}>删掉</Button>
-      <Button size="sm" variant="tertiary" onPress={clearSelection}>取消选择</Button>
+      {socks5hSelected.length > 0 && (
+        <Button size="sm" variant="secondary" isPending={switching === 'socks5'} isDisabled={switching != null && switching !== 'socks5'} onPress={() => void switchScheme('socks5')}>
+          改为 socks5（本地解析）
+        </Button>
+      )}
+      {socks5Selected.length > 0 && (
+        <Button size="sm" variant="secondary" isPending={switching === 'socks5h'} isDisabled={switching != null && switching !== 'socks5h'} onPress={() => void switchScheme('socks5h')}>
+          改为 socks5h（代理解析）
+        </Button>
+      )}
+      <Button size="sm" variant="secondary" className="text-danger" isDisabled={switching != null} onPress={() => onDelete(selected, clearSelection)}>删掉</Button>
+      <Button size="sm" variant="tertiary" isDisabled={switching != null} onPress={clearSelection}>取消选择</Button>
     </>
   )
 

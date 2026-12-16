@@ -3,7 +3,7 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 // 批量导入代理：粘贴或上传 txt，一行一个（认常见写法，行尾可以跟名字），选导入到哪个池、没写协议的行按
-// http 还是 socks5、这批的到期时间；先预览（认不出的行、和已有的重复的行标出来、不导入），再确认导入。
+// http、socks5 还是 socks5h、这批的到期时间；先预览（认不出的行、和已有的重复的行标出来、不导入），再确认导入。
 // 导入后网关马上测连通和出口 IP，测不通的照样导入、标「不可用」，代理表上可以一键删掉。
 import { useState } from 'react'
 import { Alert, Button, Description, Label, ListBox, Modal, Radio, RadioGroup, Select, TextArea, TextField, toast } from '@heroui/react'
@@ -16,8 +16,8 @@ import { BusyButton } from '../../components/Feedback'
 import { FileDropZone } from '../../components/FileDropZone'
 
 const PLACEHOLDER = `一行一个，行尾可以空一格写名字，# 开头的行跳过。认这几种写法：
-socks5://用户名:密码@203.0.113.10:1080 香港1
-203.0.113.11:8080
+socks5://用户名:密码@203.0.113.10:1080 国内1
+socks5h://用户名:密码@203.0.113.11:1080 海外1
 203.0.113.12:8080:用户名:密码
 用户名:密码@203.0.113.13:8080
 用户名:密码:203.0.113.14:8080`
@@ -123,11 +123,12 @@ function ImportBody({ pools, onClose, onDone }: { pools: ProxyPool[]; onClose: (
           {/* HeroUI 的横排把标题、选项、说明排在同一行里折行，半栏宽时选项会错开；改成标题单独一行，选项那行和左边的下拉框一样高 */}
           <RadioGroup value={scheme} onChange={(v) => { setScheme(v); setLines(null) }} orientation="horizontal" className="flex-col flex-nowrap gap-1">
             <Label>没写协议的行按</Label>
-            <div className="flex min-h-9 flex-wrap items-center gap-x-6 gap-y-2">
+            <div className="flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2">
               <Radio value="http"><Radio.Content><Radio.Control><Radio.Indicator /></Radio.Control>HTTP</Radio.Content></Radio>
-              <Radio value="socks5"><Radio.Content><Radio.Control><Radio.Indicator /></Radio.Control>SOCKS5</Radio.Content></Radio>
+              <Radio value="socks5"><Radio.Content><Radio.Control><Radio.Indicator /></Radio.Control>SOCKS5（本地解析）</Radio.Content></Radio>
+              <Radio value="socks5h"><Radio.Content><Radio.Control><Radio.Indicator /></Radio.Control>SOCKS5H（代理解析）</Radio.Content></Radio>
             </div>
-            <Description>写了 http://、socks5:// 的行照写的来。</Description>
+            <Description>写了协议头的行照写的来。socks5:// 由网关本地解析域名（适合国内代理或代理 DNS 异常）；socks5h:// 交给代理解析（适合国内机器连海外代理防 DNS 污染）。</Description>
           </RadioGroup>
         </div>
 

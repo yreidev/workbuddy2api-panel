@@ -75,7 +75,7 @@ function EditorBody({ p, pools, onClose, onSaved }: { p: ProxyItem; pools: Proxy
         <TextField value={url} onChange={setUrl} autoComplete="off">
           <Label>地址</Label>
           <Input className="font-mono" spellCheck={false} />
-          <Description>密码显示成 ***：只改主机、端口时保持 *** 就沿用原密码。改了地址会清空检测结果，马上重测。</Description>
+          <Description>密码显示成 ***：只改协议、主机或端口时保持 *** 就沿用原密码。socks5:// 本地解析域名，socks5h:// 交给代理解析；改了地址会清空检测结果，马上重测。</Description>
         </TextField>
         <Select value={pool} onChange={(k) => k != null && setPool(String(k))}>
           <Label>池</Label>

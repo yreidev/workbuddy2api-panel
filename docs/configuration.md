@@ -253,7 +253,7 @@
 
 | 变量 | 说明 |
 |---|---|
-| `HTTPS_PROXY`、`https_proxy`、`HTTP_PROXY`、`http_proxy`、`ALL_PROXY`、`all_proxy` | 代理地址，按这个顺序取第一个非空的。支持 `http://`、`https://`、`socks5://`、`socks5h://`，没写协议按 `http://`；要认证的把用户名密码写进地址，如 `http://user:pass@127.0.0.1:7890` |
+| `HTTPS_PROXY`、`https_proxy`、`HTTP_PROXY`、`http_proxy`、`ALL_PROXY`、`all_proxy` | 代理地址，按这个顺序取第一个非空的。支持 `http://`、`https://`、`socks5://`、`socks5h://`，没写协议按 `http://`；其中 `socks5://` 对齐 `curl` 由网关本地解析域名（IPv4 优先），`socks5h://` 交给代理解析。要认证的把用户名密码写进地址，如 `http://user:pass@127.0.0.1:7890` |
 | `NO_PROXY`、`no_proxy` | 不走代理的域名，逗号分隔：`*` 全部直连，`example.com` 连同子域，`.example.com` 只管子域 |
 
 - 隧道里照样伪装官方客户端的 TLS 指纹（`upstream.tls_fingerprint`），走不走代理上游看到的握手都一样。

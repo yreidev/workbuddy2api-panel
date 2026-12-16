@@ -381,3 +381,46 @@ func TestExitGeo(t *testing.T) {
 		t.Fatal("short 不对")
 	}
 }
+
+// TestSwitchSOCKSScheme 批量切换 socks5 / socks5h 协议：保留原密码、清空健康状态排进重测、跳过非目标协议、
+// 遇到重复冲突时整批撤回。
+func TestSwitchSOCKSScheme(t *testing.T) {
+	tr := newReg(t)
+	p1 := tr.pool(t, PoolInput{Name: "池"})
+	ids := tr.add(t, p1, "socks5://u:pw@h1:1080 甲", "socks5h://u:pw2@h2:1080 乙", "http://h3:8080 丙")
+	tr.Track(tr.acct(t, "u1", "cn"), false)
+	if _, err := tr.Bind([]string{"u1"}, BindTarget{Proxy: ids[0]}); err != nil {
+		t.Fatal(err)
+	}
+	tr.mu.Lock()
+	tr.proxyLocked(ids[0]).Health = Health{State: "down", Error: "fail"}
+	tr.mu.Unlock()
+
+	if _, _, err := tr.SwitchSOCKSScheme(ids, "http"); err == nil {
+		t.Fatal("不支持切换为 http")
+	}
+
+	updated, skipped, err := tr.SwitchSOCKSScheme([]string{ids[0], ids[0], ids[1], ids[2], "nope"}, "socks5h")
+	if err != nil || updated != 1 || skipped != 2 {
+		t.Fatalf("切换为 socks5h: updated=%d skipped=%d err=%v", updated, skipped, err)
+	}
+	if got := tr.ProxyURL("u1"); got != "socks5h://u:pw@h1:1080" {
+		t.Fatalf("应保留原密码并切换协议: %q", got)
+	}
+	v := tr.View()
+	if v.Proxies[0].Scheme != "socks5h" || v.Proxies[0].Health.State != "" || !tr.due[ids[0]] {
+		t.Fatalf("应清空健康状态并排进重测: %+v due=%v", v.Proxies[0], tr.due[ids[0]])
+	}
+
+	// 再导入一条同地址的 socks5://h1:1080，尝试把 ids[0] 切回 socks5 应因冲突整批撤回。
+	dupIDs := tr.add(t, p1, "socks5://u:other@h1:1080 丁")
+	if len(dupIDs) != 1 {
+		t.Fatalf("应允许不同协议共存: %v", dupIDs)
+	}
+	if _, _, err := tr.SwitchSOCKSScheme([]string{ids[1], ids[0]}, "socks5"); err == nil || !strings.Contains(err.Error(), "重复") {
+		t.Fatalf("冲突应报错并撤回: %v", err)
+	}
+	if tr.View().Proxies[1].Scheme != "socks5h" {
+		t.Fatalf("冲突撤回后乙不应被改掉: %+v", tr.View().Proxies[1])
+	}
+}

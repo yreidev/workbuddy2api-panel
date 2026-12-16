@@ -195,6 +195,8 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o credit     ./cmd/credit
 
 ## 升级、备份与停机
 
+> 升级前请检查代理池与环境变量。旧版 `socks5://` 由代理解析域名，升级后改为本地 DNS。需要代理解析时改用 `socks5h://`，见[代理池升级提示](proxy.md)。
+
 **升级**
 
 ```bash

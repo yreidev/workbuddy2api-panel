@@ -284,6 +284,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/proxies/import", p.withAuth(p.proxiesImport))
 	p.mux.HandleFunc("GET /panel/api/proxies/export", p.withAuth(p.proxiesExport))
 	p.mux.HandleFunc("POST /panel/api/proxies/test_all", p.withAuth(p.proxiesTestAll))
+	p.mux.HandleFunc("POST /panel/api/proxies/scheme", p.withAuth(p.proxiesSwitchScheme))
 	p.mux.HandleFunc("POST /panel/api/proxies/delete", p.withAuth(p.proxiesDelete))
 	p.mux.HandleFunc("POST /panel/api/proxies/delete_unavailable", p.withAuth(p.proxiesDeleteUnavailable))
 	p.mux.HandleFunc("POST /panel/api/proxies/settings", p.withAuth(p.proxiesSettings))
