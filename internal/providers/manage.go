@@ -27,8 +27,8 @@ func (m *Manager) Change(id, action, group string, priority int, models []string
 		case "revive":
 			a.Disabled, a.Paused = false, false
 		case "priority":
-			if priority < 0 || priority > 99 {
-				return errors.New("优先级必须在 0～99 之间")
+			if priority < -99 || priority > 99 {
+				return errors.New("优先级必须在 -99～99 之间")
 			}
 			a.Priority = priority
 		case "join_group":

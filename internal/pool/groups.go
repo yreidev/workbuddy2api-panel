@@ -21,8 +21,11 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/targets"
 )
 
-// MaxPriority 优先级的上限，下限是 0（默认）。
-const MaxPriority = 99
+// MinPriority、MaxPriority 优先级的下限与上限（默认 0，越小越先用；负数可单独提权而无需改动其余默认号）。
+const (
+	MinPriority = -99
+	MaxPriority = 99
+)
 
 // Group 一个账号分组。
 type Group struct {
@@ -228,7 +231,7 @@ func (p *Pool) JoinGroup(uid, id string, leave bool) (bool, error) {
 	return true, nil
 }
 
-// SetPriority 改号的优先级（0～MaxPriority，由调用方校验）。号不存在返回 false。
+// SetPriority 改号的优先级（MinPriority～MaxPriority，由调用方校验）。号不存在返回 false。
 func (p *Pool) SetPriority(uid string, n int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

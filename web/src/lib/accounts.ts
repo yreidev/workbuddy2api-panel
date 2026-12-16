@@ -153,13 +153,15 @@ export function creditPercent(a: Account, poolMax: number): number {
   return Math.min(100, Math.round((c / Math.max(1, poolMax)) * 100))
 }
 
-export type AccountSortKey = 'name' | 'credits' | 'errors' | 'last_success'
+export type AccountSortKey = 'name' | 'priority' | 'credits' | 'errors' | 'last_success'
 
 export type AccountSortDirection = 'ascending' | 'descending'
 
 /** 卡片视图的排序选项：卡片没有表头可点，用下拉选；值是「排序键:方向」，default = 接口返回的原顺序 */
 export const CARD_SORT_OPTIONS: { id: string; label: string }[] = [
   { id: 'default', label: '默认顺序' },
+  { id: 'priority:ascending', label: '优先级从高到低' },
+  { id: 'priority:descending', label: '优先级从低到高' },
   { id: 'credits:descending', label: '积分从多到少' },
   { id: 'credits:ascending', label: '积分从少到多' },
   { id: 'errors:descending', label: '失败从多到少' },
@@ -233,16 +235,17 @@ export function sortAccounts(list: Account[], key: AccountSortKey | null, desc: 
   const val = (a: Account): number | string => {
     switch (key) {
       case 'name': return accountName(a).toLowerCase()
+      case 'priority': return a.priority ?? 0
       case 'credits': return a.credits ?? -1
       case 'errors': return a.err_total || 0
       case 'last_success': return timeMs(a.last_success) ?? 0
     }
   }
-  const out = [...list].sort((x, y) => {
+  const factor = desc ? -1 : 1
+  return [...list].sort((x, y) => {
     const a = val(x), b = val(y)
-    return a < b ? -1 : a > b ? 1 : 0
+    return (a < b ? -1 : a > b ? 1 : 0) * factor
   })
-  return desc ? out.reverse() : out
 }
 
 /** 上次测活的一句话：「通 · 首字 1.2s · 共 2.3s」「不通（429）：原因」 */
@@ -327,7 +330,8 @@ export function groupLine(a: Pick<Account, 'groups' | 'priority'>, nameOf: (id: 
   return [names.length ? '分组 ' + names.join('、') : '', a.priority ? '优先级 ' + a.priority : ''].filter(Boolean).join(' · ')
 }
 
-/** 优先级的上限（pool.MaxPriority），下限 0 */
+/** 优先级的下限与上限（pool.MinPriority / pool.MaxPriority），默认 0，越小越先用 */
+export const MIN_PRIORITY = -99
 export const MAX_PRIORITY = 99
 
 /** 账号表多选后的批量操作（POST /panel/api/accounts/batch），菜单按这个顺序列；checkin 仅平台账号批量支持 */

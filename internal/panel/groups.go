@@ -147,7 +147,7 @@ func (p *Panel) accountGroups(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// accountPriority POST /panel/api/accounts/{uid}/priority：改号的优先级，请求体 {"priority":0}，0～99，越小越先用。
+// accountPriority POST /panel/api/accounts/{uid}/priority：改号的优先级，请求体 {"priority":0}，-99～99，越小越先用。
 func (p *Panel) accountPriority(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
 	n, ok := priorityInput(w, r)
@@ -245,7 +245,7 @@ func groupInput(w http.ResponseWriter, r *http.Request) (name, note string, bloc
 	return "", "", nil, false
 }
 
-// priorityInput 读 {"priority":n}，n 要在 0～pool.MaxPriority。
+// priorityInput 读 {"priority":n}，n 要在 pool.MinPriority～pool.MaxPriority。
 func priorityInput(w http.ResponseWriter, r *http.Request) (int, bool) {
 	var body struct {
 		Priority *int `json:"priority"`
@@ -254,8 +254,8 @@ func priorityInput(w http.ResponseWriter, r *http.Request) (int, bool) {
 		writeErr(w, http.StatusBadRequest, "请求体要有 priority 数字")
 		return 0, false
 	}
-	if n := *body.Priority; n < 0 || n > pool.MaxPriority {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("优先级要在 0～%d 之间", pool.MaxPriority))
+	if n := *body.Priority; n < pool.MinPriority || n > pool.MaxPriority {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("优先级要在 %d～%d 之间", pool.MinPriority, pool.MaxPriority))
 		return 0, false
 	}
 	return *body.Priority, true

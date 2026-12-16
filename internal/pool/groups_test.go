@@ -162,6 +162,14 @@ func TestPriorityTiers(t *testing.T) {
 	if uids := p.WeightedAvailableUIDsForModelRealm("kimi-k3", "", nil); len(uids) != 2 {
 		t.Fatalf("都触底时会话候选不分层: %v", uids)
 	}
+	// 负数优先级（-1）可直接提权到所有默认 0 的号之前，无需改动其余默认号。
+	p.SetCredits("main", 1000, 0)
+	p.SetCredits("backup", 1000, 0)
+	p.SetPriority("main", 0)
+	p.SetPriority("backup", -1)
+	if got := pickN("glm-5.2"); got["backup"] != 20 {
+		t.Fatalf("负优先级号应先于默认 0 号被选中: %v", got)
+	}
 }
 
 // TestSessionCandidatesTierAndSkip 会话候选（续用、分配、换号回用过的号）只有最高那层，skip 里的号不算。
@@ -193,14 +201,14 @@ func TestGroupsPersist(t *testing.T) {
 	p.Add(&auth.Auth{UID: "u1"})
 	g, _ := p.CreateGroup("主力", "常用")
 	p.SetAccountGroups("u1", []string{g.ID})
-	p.SetPriority("u1", 3)
+	p.SetPriority("u1", -10)
 	p.mu.Lock()
 	p.saveLocked()
 	p.mu.Unlock()
 	p2 := New(fp)
 	gs := p2.Groups()
 	st, _ := p2.Status("u1")
-	if len(gs) != 1 || gs[0].ID != g.ID || gs[0].Name != "主力" || gs[0].Note != "常用" || !gs[0].CreatedAt.Equal(g.CreatedAt) || gs[0].Accounts != 1 || !slices.Equal(st.Groups, []string{g.ID}) || st.Priority != 3 {
+	if len(gs) != 1 || gs[0].ID != g.ID || gs[0].Name != "主力" || gs[0].Note != "常用" || !gs[0].CreatedAt.Equal(g.CreatedAt) || gs[0].Accounts != 1 || !slices.Equal(st.Groups, []string{g.ID}) || st.Priority != -10 {
 		t.Fatalf("重启后 groups=%+v status=%+v", gs, st)
 	}
 }

@@ -47,20 +47,23 @@ func TestManagementPreservesSettingsAndGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, action := range []string{"join_group", "priority", "proxy"} {
-		if err := m.Change(id, action, "group", 5, nil, "proxy"); err != nil {
+		if err := m.Change(id, action, "group", -5, nil, "proxy"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	before := m.List()[0]
 	if err := m.Change(id, "priority", "", 100, nil, ""); err == nil {
-		t.Fatal("优先级没有校验")
+		t.Fatal("优先级上限没有校验")
+	}
+	if err := m.Change(id, "priority", "", -100, nil, ""); err == nil {
+		t.Fatal("优先级下限没有校验")
 	}
 	if err := m.Change(id, "unknown", "", 0, nil, ""); err == nil {
 		t.Fatal("未知操作未报错")
 	}
 	reopened, _ := Open(path, nil)
 	a := reopened.List()[0]
-	if a.Priority != 5 || a.ProxyID != "proxy" || len(a.Groups) != 1 || a.LivenessModel != "qoder:cn:model" {
+	if a.Priority != -5 || a.ProxyID != "proxy" || len(a.Groups) != 1 || a.LivenessModel != "qoder:cn:model" {
 		t.Fatal("设置未持久化", a)
 	}
 	m.path = t.TempDir()

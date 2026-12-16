@@ -339,7 +339,7 @@ function AccountTable({ rows, fetchedAt, now, poolMax, sort, onSort, selection, 
       <Table.ScrollContainer>
         <Table.Content
           aria-label="账号池"
-          className="w-full min-w-[880px]"
+          className="w-full min-w-[920px]"
           sortDescriptor={sort}
           onSortChange={onSort}
           selectionMode="multiple"
@@ -353,6 +353,7 @@ function AccountTable({ rows, fetchedAt, now, poolMax, sort, onSort, selection, 
               {({ sortDirection }) => <Table.SortableColumnHeader sortDirection={sortDirection}>账号</Table.SortableColumnHeader>}
             </Table.Column>
             <Table.Column id="status" className="whitespace-nowrap">状态</Table.Column>
+            {sortable('priority', '优先级')}
             {sortable('credits', '积分')}
             {sortable('errors', '成功 / 失败')}
             <Table.Column id="usage" className="whitespace-nowrap">用量</Table.Column>
@@ -362,11 +363,15 @@ function AccountTable({ rows, fetchedAt, now, poolMax, sort, onSort, selection, 
           <Table.Body>
             {rows.map((a) => {
               const health = accountHealth(a, fetchedAt)
+              const prio = a.priority ?? 0
               return (
                 <Table.Row key={a.uid} id={a.uid} className="cursor-pointer">
                   <Table.Cell className="pe-0"><SelectBox label={'选择 ' + accountName(a)} /></Table.Cell>
                   <Table.Cell><div className="flex max-w-52 flex-col"><AccountName a={a} /><GroupLine a={a} /></div></Table.Cell>
                   <Table.Cell><StatusCell a={a} health={health} now={now} proxy={proxyOf(a.uid)} /></Table.Cell>
+                  <Table.Cell className="whitespace-nowrap font-mono text-xs tabular-nums">
+                    <span className={prio < 0 ? 'font-semibold text-accent' : prio > 0 ? 'text-muted' : 'text-foreground'}>{prio}</span>
+                  </Table.Cell>
                   <Table.Cell><CreditsCell a={a} poolMax={poolMax} now={now} /></Table.Cell>
                   <Table.Cell className="whitespace-nowrap">
                     <div className="font-mono text-sm tabular-nums">

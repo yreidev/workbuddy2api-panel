@@ -89,7 +89,7 @@ func TestGroupsWithoutKeyStore(t *testing.T) {
 	autoWantCode(t, postJSON(t, p, "/panel/api/groups/"+id+"/delete", `{}`), http.StatusOK)
 }
 
-// TestAccountGroupsAndPriorityAPI 单号改分组（整份、去重）和优先级（0～99）；分组不存在、格式不对回 400，号不存在回 404。
+// TestAccountGroupsAndPriorityAPI 单号改分组（整份、去重）和优先级（-99～99）；分组不存在、格式不对回 400，号不存在回 404。
 func TestAccountGroupsAndPriorityAPI(t *testing.T) {
 	p, _ := groupsPanel(t)
 	a := createGroup(t, p, `{"name":"A"}`)
@@ -107,7 +107,15 @@ func TestAccountGroupsAndPriorityAPI(t *testing.T) {
 	if st := mustStatus(t, p, "u1"); st.Priority != 7 {
 		t.Fatalf("优先级 = %d", st.Priority)
 	}
-	for _, body := range []string{`{`, `{}`, `{"priority":-1}`, `{"priority":100}`} {
+	autoWantCode(t, postJSON(t, p, "/panel/api/accounts/u1/priority", `{"priority":-1}`), http.StatusOK)
+	if st := mustStatus(t, p, "u1"); st.Priority != -1 {
+		t.Fatalf("负优先级 = %d", st.Priority)
+	}
+	autoWantCode(t, postJSON(t, p, "/panel/api/accounts/u1/priority", `{"priority":-99}`), http.StatusOK)
+	if st := mustStatus(t, p, "u1"); st.Priority != -99 {
+		t.Fatalf("最小优先级 = %d", st.Priority)
+	}
+	for _, body := range []string{`{`, `{}`, `{"priority":-100}`, `{"priority":100}`} {
 		autoWantCode(t, postJSON(t, p, "/panel/api/accounts/u1/priority", body), http.StatusBadRequest)
 	}
 	autoWantCode(t, postJSON(t, p, "/panel/api/accounts/gone/priority", `{"priority":1}`), http.StatusNotFound)
@@ -132,12 +140,12 @@ func TestAccountsBatchGroupsAndPriority(t *testing.T) {
 	}
 	autoWantCode(t, postJSON(t, p, "/panel/api/accounts/batch", `{"action":"join_group","uids":["u1"],"group":"nope"}`), http.StatusBadRequest)
 
-	rec = postJSON(t, p, "/panel/api/accounts/batch", `{"action":"priority","uids":["u1","u2","gone"],"priority":3}`)
+	rec = postJSON(t, p, "/panel/api/accounts/batch", `{"action":"priority","uids":["u1","u2","gone"],"priority":-5}`)
 	autoWantCode(t, rec, http.StatusOK)
-	if resp := autoDecode(t, rec); resp["ok"] != float64(2) || mustStatus(t, p, "u2").Priority != 3 {
+	if resp := autoDecode(t, rec); resp["ok"] != float64(2) || mustStatus(t, p, "u2").Priority != -5 {
 		t.Fatalf("resp = %v", resp)
 	}
-	for _, body := range []string{`{"action":"priority","uids":["u1"]}`, `{"action":"priority","uids":["u1"],"priority":100}`} {
+	for _, body := range []string{`{"action":"priority","uids":["u1"]}`, `{"action":"priority","uids":["u1"],"priority":-100}`, `{"action":"priority","uids":["u1"],"priority":100}`} {
 		autoWantCode(t, postJSON(t, p, "/panel/api/accounts/batch", body), http.StatusBadRequest)
 	}
 }

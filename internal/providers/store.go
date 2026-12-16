@@ -408,8 +408,8 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 	if !targets.Valid(in.Target) || targets.WorkBuddy(in.Target) {
 		return "", errors.New("请选择 TraeWork、Trae Code、Qoder 或商汤小浣熊的地区")
 	}
-	if in.Priority < 0 || in.Priority > 99 {
-		return "", errors.New("优先级必须在 0～99 之间")
+	if in.Priority < -99 || in.Priority > 99 {
+		return "", errors.New("优先级必须在 -99～99 之间")
 	}
 	if in.LivenessModel != "" {
 		target, native, explicit := targets.Parse(in.LivenessModel)
@@ -760,8 +760,8 @@ func (m *Manager) finishImportLocked(id string, rt *runtime) (string, error) {
 func (m *Manager) Update(id string, in AccountInput, remove bool) error {
 	var reprobe string
 	err := m.update(id, func(a *Account) error {
-		if in.Priority < 0 || in.Priority > 99 {
-			return errors.New("优先级必须在 0～99 之间")
+		if in.Priority < -99 || in.Priority > 99 {
+			return errors.New("优先级必须在 -99～99 之间")
 		}
 		if in.LivenessModel != "" {
 			target, native, explicit := targets.Parse(in.LivenessModel)

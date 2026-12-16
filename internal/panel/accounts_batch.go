@@ -112,7 +112,7 @@ type batchFailure struct {
 // 返回 {"ok":成功个数,"failed":[{uid,error}],"file_errors":[{uid,error}]}（重复 uid 只做一次）；file_errors 是
 // 移除时凭证文件没删掉的号（号已出池，算成功）。block_models / unblock_models 把 models 加进、删出每个号
 // 不接的模型名单（删的时候自动加的也删）；join_group / leave_group 把号加进、退出 group 这个分组；priority 把
-// 号的优先级都设成 priority（0～99）。liveness 不等结果：后台测选中的号，回 {"started":true,"total":要测的号数}，
+// 号的优先级都设成 priority（-99～99）。liveness 不等结果：后台测选中的号，回 {"started":true,"total":要测的号数}，
 // 已有一批测活在跑时回 409。
 func (p *Panel) accountsBatch(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -165,8 +165,8 @@ func (p *Panel) accountsBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		body.Action += " " + body.Group
 	case body.Action == "priority":
-		if body.Priority == nil || *body.Priority < 0 || *body.Priority > pool.MaxPriority {
-			writeErr(w, http.StatusBadRequest, fmt.Sprintf("优先级要在 0～%d 之间", pool.MaxPriority))
+		if body.Priority == nil || *body.Priority < pool.MinPriority || *body.Priority > pool.MaxPriority {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("优先级要在 %d～%d 之间", pool.MinPriority, pool.MaxPriority))
 			return
 		}
 		n := *body.Priority

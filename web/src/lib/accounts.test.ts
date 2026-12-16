@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   accountHealth, accountName, activeRateLimits, batchParam, batchSummary, blockedLabel, cardSortKey, creditPercent, creditsText, cstDay, filterAccounts, groupLine, isFrozen,
-  livenessModels, livenessSummary, namesOf, NO_GROUP, normalizeRaccoonCredentialInput, normalizeTraeDeviceIdInput, notesOf, parseCardSort, poolCredits, providerCheckinDoneToday, providerCheckinSummary, raccoonMobileRewardDone, rateLimitInfo, relabel, sortAccounts, supportsProviderCheckin, supportsRaccoonMobileReward,
+  livenessModels, livenessSummary, MAX_PRIORITY, MIN_PRIORITY, namesOf, NO_GROUP, normalizeRaccoonCredentialInput, normalizeTraeDeviceIdInput, notesOf, parseCardSort, poolCredits, providerCheckinDoneToday, providerCheckinSummary, raccoonMobileRewardDone, rateLimitInfo, relabel, sortAccounts, supportsProviderCheckin, supportsRaccoonMobileReward,
 } from './accounts'
 import type { Account, Model } from './types'
 
@@ -397,5 +397,26 @@ describe('商汤小浣熊辅助函数', () => {
       expires_at: '1797251315',
     })
     expect(strExp.expires_at).toBe(1797251315)
+  })
+})
+
+describe('负优先级与优先级排序', () => {
+  it('支持 -99～99 负优先级展示与按优先级稳定排序', () => {
+    expect(MIN_PRIORITY).toBe(-99)
+    expect(MAX_PRIORITY).toBe(99)
+    expect(groupLine({ priority: -1 }, () => undefined)).toBe('优先级 -1')
+    expect(groupLine({ priority: 0 }, () => undefined)).toBe('')
+    expect(parseCardSort('priority:ascending')).toEqual({ column: 'priority', direction: 'ascending' })
+    expect(cardSortKey({ column: 'priority', direction: 'descending' })).toBe('priority:descending')
+
+    const list: Account[] = [
+      { ...base, uid: 'def1' },
+      { ...base, uid: 'low', priority: 5 },
+      { ...base, uid: 'vip', priority: -10 },
+      { ...base, uid: 'def2', priority: 0 },
+      { ...base, uid: 'high', priority: -1 },
+    ]
+    expect(sortAccounts(list, 'priority', false).map((a) => a.uid)).toEqual(['vip', 'high', 'def1', 'def2', 'low'])
+    expect(sortAccounts(list, 'priority', true).map((a) => a.uid)).toEqual(['low', 'def1', 'def2', 'high', 'vip'])
   })
 })

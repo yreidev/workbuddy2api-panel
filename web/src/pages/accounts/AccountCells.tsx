@@ -57,7 +57,7 @@ export function HealthChip({ health, now }: { health: Health; now: number }) {
   return cooling || <Chip size="sm" variant="soft" color="success">可用</Chip>
 }
 
-/** 号的分组和优先级：「分组 主力、备用 · 优先级 3」；没分组、优先级是 0 时不显示 */
+/** 号的分组和优先级：「分组 主力、备用 · 优先级 -1」；没分组、优先级是 0 时不显示 */
 export function GroupLine({ a, className = '' }: { a: Account; className?: string }) {
   const groups = useGroups().data
   const text = groupLine(a, (id) => groups?.find((g) => g.id === id)?.name)
