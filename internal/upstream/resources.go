@@ -70,6 +70,7 @@ var (
 		"TCACA_code_037_WxOD3MpI2o", // bonusIntl
 		"TCACA_code_029_6wCGEWquYy", // bonus29
 		"TCACA_code_030_BjSt89qTvr", // bonus30
+		"TCACA_code_053_E7ena9i4Ov", // checkinBonusIntl（国际版每日签到奖励包，生产实测返回）
 	}
 
 	// oneOffPackageCodes 一次性发放、不按周期刷新的包（官方 getPersonalUsage 里不显示刷新时间的
@@ -81,6 +82,7 @@ var (
 		"TCACA_code_029_6wCGEWquYy": true, // bonus29
 		"TCACA_code_030_BjSt89qTvr": true, // bonus30
 		"TCACA_code_036_lupO5WgNdG": true, // extraIntl
+		"TCACA_code_053_E7ena9i4Ov": true, // checkinBonusIntl
 	}
 	// globalOneOffPackageCodes 国际版另算一次性的包（官方按 isOversea 加进上面那组，5.8.3 起如此）。
 	globalOneOffPackageCodes = map[string]bool{

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -583,34 +584,63 @@ func TestRunActivityNowGlobalErrorDoesNotSkipCN(t *testing.T) {
 	}
 }
 
-// TestCheckinStillSkipsGlobal 回归护栏：本次只放开活跃上报，签到仍跳过 global
-// （上游 a190252 明确「checkin/travel 门控不动」）。误删该 gate 会让国际版去打
-// CN 专属签到端点。
-func TestCheckinStillSkipsGlobal(t *testing.T) {
+// TestCheckinRunsForGlobalAndSkipsStreak 国际版个人号 5.12.5 起支持每日签到，
+// 签到请求必须打到 global base 且刷新余额，不碰 CN base；连登兑换（UserGrowth）仍跳过 global。
+func TestCheckinRunsForGlobalAndSkipsStreak(t *testing.T) {
 	withGlobalSwitch(t)
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
+	var cnHits, globalCheckin, globalResource, globalStreak atomic.Int32
+	cnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cnHits.Add(1)
 		w.Write([]byte(`{"code":0,"data":{}}`))
 	}))
-	defer srv.Close()
+	defer cnSrv.Close()
+	globalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/checkin-activity-status"):
+			w.Write([]byte(`{"code":0,"data":{"active":true,"today_checked_in":false}}`))
+		case strings.HasSuffix(r.URL.Path, "/daily-checkin"):
+			globalCheckin.Add(1)
+			w.Write([]byte(`{"code":0,"data":{"credit":25}}`))
+		case strings.Contains(r.URL.Path, "/get-user-resource-"):
+			globalResource.Add(1)
+			w.Write([]byte(`{"code":0,"data":{}}`))
+		case strings.Contains(r.URL.Path, "/activity/growth/"):
+			globalStreak.Add(1)
+			w.Write([]byte(`{"code":0,"data":{}}`))
+		default:
+			w.Write([]byte(`{"code":0,"data":{}}`))
+		}
+	}))
+	defer globalSrv.Close()
 
 	p := pool.New("")
 	p.Add(globalAccount(t, "g1"))
 	up := &upstream.Client{
-		HTTP:              srv.Client(),
+		HTTP:              globalSrv.Client(),
 		GlobalEnabled:     true,
-		ChatBaseCN:        srv.URL,
-		BillingBaseCN:     srv.URL,
-		WebBaseCN:         srv.URL,
-		ChatBaseGlobal:    srv.URL,
-		BillingBaseGlobal: srv.URL,
+		ChatBaseCN:        cnSrv.URL,
+		BillingBaseCN:     cnSrv.URL,
+		WebBaseCN:         cnSrv.URL,
+		ChatBaseGlobal:    globalSrv.URL,
+		BillingBaseGlobal: globalSrv.URL,
 	}
 	s := New(Config{Pool: p, Upstream: up})
 
 	s.RunCheckinNow()
 
-	if n := hits.Load(); n != 0 {
-		t.Errorf("checkin global 上游调用=%d want 0（签到仍应跳过 global）", n)
+	if n := globalCheckin.Load(); n != 1 {
+		t.Errorf("global daily-checkin 调用=%d want 1", n)
+	}
+	if n := globalResource.Load(); n == 0 {
+		t.Error("global 签到后应继续刷新余额")
+	}
+	if n := globalStreak.Load(); n != 0 {
+		t.Errorf("global 不应调用连登兑换，实际=%d", n)
+	}
+	if n := cnHits.Load(); n != 0 {
+		t.Errorf("global 账号不应打到 CN base，实际=%d", n)
+	}
+	if st, ok := p.Status("g1"); !ok || !st.CheckinDone {
+		t.Errorf("global 签到成功后应标记 CheckinDone=true: %+v", st)
 	}
 }

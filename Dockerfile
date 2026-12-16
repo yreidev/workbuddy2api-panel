@@ -31,7 +31,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldfl
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/credit ./cmd/credit
 
 FROM alpine:3.20
-# python3：login.sh 的 JSON 解析 / 签到 / 落盘；bash：shell 脚本体。
+# python3：login.sh 的 JSON 解析 / 落盘；bash：shell 脚本体。
 RUN apk add --no-cache wget ca-certificates tzdata python3 bash gcompat libstdc++ proxychains-ng \
  && adduser -D -u 10001 app \
  && mkdir -p /app/auths /app/data \

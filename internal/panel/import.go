@@ -132,7 +132,7 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 顺带签到/激活（幂等；失败仅记日志，不阻断导入）。
+		// 顺带激活 + 签到（幂等；失败仅记日志，不阻断导入）。
 		if a.IsGlobal() {
 			if activated, err := p.cfg.Upstream.GlobalCompleteRegistration(a); err != nil {
 				log.Printf("panel: import global 注册激活 uid=%s: %v", uid, err)
@@ -144,7 +144,8 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 			} else if claimed {
 				log.Printf("panel: import global trial uid=%s 已领", uid)
 			}
-		} else if !a.IsEnterprise() {
+		}
+		if !a.IsEnterprise() {
 			// 企业版跳过签到（上游 400 code 10001「企业账号不支持该操作」），同 loginPoll。
 			// 签到成功与上游「今天已签到」幂等拒绝均标记当日已签。
 			if err := p.cfg.Upstream.DailyCheckin(a); err != nil {

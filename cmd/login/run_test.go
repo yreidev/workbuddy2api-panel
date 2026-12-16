@@ -81,7 +81,7 @@ func runLogin(t *testing.T, args []string, stdin io.Reader, client *http.Client)
 				fatal, code = true, p.code
 			}
 		}()
-		run(args, stdin, &out, &errb, &upstream.Client{HTTP: client})
+		run(args, stdin, &out, &errb, &upstream.Client{HTTP: client, GlobalEnabled: true, BillingBaseCN: "https://cn.test", BillingBaseGlobal: "https://global.test"})
 	}()
 	return out.String(), errb.String(), fatal, code
 }
@@ -176,7 +176,7 @@ func TestRunURLCNAndGlobal(t *testing.T) {
 		if fatal {
 			t.Fatalf("不应 fatal: %s", errb)
 		}
-		if !strings.Contains(out, "auth.example/authorize?x=1&version=5.12.4") || strings.Contains(out, "loginSessionId") {
+		if !strings.Contains(out, "auth.example/authorize?x=1&version=5.12.5") || strings.Contains(out, "loginSessionId") {
 			t.Fatalf("stdout=%q", out)
 		}
 		reqs := fake.requests()
@@ -187,10 +187,10 @@ func TestRunURLCNAndGlobal(t *testing.T) {
 		if h.Get("X-Domain") != "www.workbuddy.ai" {
 			t.Fatalf("国际版 X-Domain 不对: %v", h)
 		}
-		if ua := h.Get("User-Agent"); !strings.Contains(ua, "workbuddy-ai/5.12.4") {
+		if ua := h.Get("User-Agent"); !strings.Contains(ua, "workbuddy-ai/5.12.5") {
 			t.Fatalf("国际版 UA 不对: %q", ua)
 		}
-		if h.Get("X-Client-Version") != "5.12.4" || h.Get("X-Client-Platform") != "macos" || h.Get("X-Client-Product") != "workbuddy-ai" {
+		if h.Get("X-Client-Version") != "5.12.5" || h.Get("X-Client-Platform") != "macos" || h.Get("X-Client-Product") != "workbuddy-ai" {
 			t.Fatalf("国际版客户端身份头不对: %v", h)
 		}
 	})
@@ -443,4 +443,34 @@ func TestRunURLFailures(t *testing.T) {
 			t.Fatalf("fatal=%v stderr=%q", fatal, errb)
 		}
 	})
+}
+
+func TestLoginCheckin(t *testing.T) {
+	for _, tc := range []struct {
+		name, realm, raw, host, want string
+		failed                       bool
+	}{
+		{"国内", "cn", `{"auth":{"realm":"cn","accessToken":"test"},"account":{"uid":"demo"}}`, "cn.test", "成功", false},
+		{"国际", "global", `{"realm":"global","domain":"unrelated.test","uid":"demo","accessToken":"test"}`, "global.test", "成功", false},
+		{"企业", "global", `{"realm":"global","enterpriseId":"org","accessToken":"test"}`, "", "企业账号", false},
+		{"绑定", "cn", `{"realm":"cn","proxy":{"pool":"p"},"accessToken":"test"}`, "", "已绑代理", false},
+		{"跨域", "cn", `{"realm":"global","accessToken":"test"}`, "", "不匹配", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &loginFake{handler: func(r *http.Request) (int, string) {
+				if r.URL.Host != tc.host {
+					t.Errorf("请求域名 %q，预期 %q", r.URL.Host, tc.host)
+				}
+				return 200, `{"code":0,"data":{"active":true}}`
+			}}
+			out, errb, failed, _ := runLogin(t, []string{"--realm=" + tc.realm, "checkin"}, strings.NewReader(tc.raw), &http.Client{Transport: f})
+			if failed != tc.failed || !strings.Contains(out+errb, tc.want) {
+				t.Fatalf("out=%q err=%q failed=%v", out, errb, failed)
+			}
+			got := f.requests()
+			if tc.host == "" && len(got) > 0 || tc.host != "" && (len(got) != 2 || got[1].path != "/v2/billing/meter/daily-checkin") {
+				t.Fatalf("请求不符: %v", got)
+			}
+		})
+	}
 }

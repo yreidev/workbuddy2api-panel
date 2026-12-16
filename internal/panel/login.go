@@ -213,43 +213,45 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 顺带签到 + 余额刷新（幂等；失败不影响登录结果，只体现在返回字段里）。
-	// realm 分支：CN 走 DailyCheckin；global 无 CN 签到体系，改为注册激活 + trial 领取
-	// （D4 门控同 scheduler：CN 任务端点对 global 不发起任何调用）。
+	// 国际版先完成注册激活 + trial 领取，随后与国内版个人号一样尝试每日签到（5.12.5 起国际版已开放签到）。
 	// 号现在不能出站（代理不通、在等代理）就先不发，等代理好了定时任务会补上。
 	checkinMsg := ""
 	remain := int64(-1)
 	total := int64(0)
 	if proxyView.Blocked != "" {
 		checkinMsg = "先不签到：" + proxyView.Blocked
-	} else if sess.realm == "global" {
-		// 注册激活（幂等）：region required 时自动补地区（白名单首个，HK）后重新激活。
-		// 失败不阻断登录结果（auth 已落盘），只在返回字段里体现。
-		if activated, err := p.cfg.Upstream.GlobalCompleteRegistration(a); err != nil {
-			checkinMsg = "注册激活失败: " + err.Error()
-			log.Printf("panel: global 注册激活 uid=%s: %v", acct.UID, err)
-		} else if activated {
-			log.Printf("panel: global 注册激活 uid=%s 完成", acct.UID)
-		}
-		// trial 加油包（幂等 14051 = 已领过，非错误）。
-		if claimed, err := p.cfg.Upstream.ClaimTrial(a); err != nil {
-			checkinMsg = joinMsg(checkinMsg, "trial 领取失败: "+err.Error())
-			log.Printf("panel: global trial uid=%s: %v", acct.UID, err)
-		} else if claimed {
-			log.Printf("panel: global trial uid=%s 已领", acct.UID)
-		}
-	} else if !a.IsEnterprise() {
-		// 企业版跳过签到：上游 POST /v2/billing/meter/daily-checkin 对企业号
-		// 400 code 10001「企业账号不支持该操作」，发了只会把该错误写进登录返回。
-		// 今日已签到（幂等拒绝）同样视为已签并打标，不写入 checkin_message（避免阻断登录弹窗自动关闭）。
-		// 下方余额查询照常（企业额度走 get-enterprise-user-usage 口径）。
-		if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
-			if upstream.IsAlreadyCheckin(err) {
-				p.cfg.Pool.NoteCheckinDone(acct.UID)
-			} else {
-				checkinMsg = err.Error()
+	} else {
+		if sess.realm == "global" {
+			// 注册激活（幂等）：region required 时自动补地区（白名单首个，HK）后重新激活。
+			// 失败不阻断登录结果（auth 已落盘），只在返回字段里体现。
+			if activated, err := p.cfg.Upstream.GlobalCompleteRegistration(a); err != nil {
+				checkinMsg = "注册激活失败: " + err.Error()
+				log.Printf("panel: global 注册激活 uid=%s: %v", acct.UID, err)
+			} else if activated {
+				log.Printf("panel: global 注册激活 uid=%s 完成", acct.UID)
 			}
-		} else {
-			p.cfg.Pool.NoteCheckinDone(acct.UID)
+			// trial 加油包（幂等 14051 = 已领过，非错误）。
+			if claimed, err := p.cfg.Upstream.ClaimTrial(a); err != nil {
+				checkinMsg = joinMsg(checkinMsg, "trial 领取失败: "+err.Error())
+				log.Printf("panel: global trial uid=%s: %v", acct.UID, err)
+			} else if claimed {
+				log.Printf("panel: global trial uid=%s 已领", acct.UID)
+			}
+		}
+		if !a.IsEnterprise() {
+			// 企业版跳过签到：上游 POST /v2/billing/meter/daily-checkin 对企业号
+			// 400 code 10001「企业账号不支持该操作」，发了只会把该错误写进登录返回。
+			// 今日已签到（幂等拒绝）同样视为已签并打标，不写入 checkin_message（避免阻断登录弹窗自动关闭）。
+			// 下方余额查询照常（企业额度走 get-enterprise-user-usage 口径）。
+			if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
+				if upstream.IsAlreadyCheckin(err) {
+					p.cfg.Pool.NoteCheckinDone(acct.UID)
+				} else {
+					checkinMsg = joinMsg(checkinMsg, err.Error())
+				}
+			} else {
+				p.cfg.Pool.NoteCheckinDone(acct.UID)
+			}
 		}
 	}
 	if proxyView.Blocked == "" {

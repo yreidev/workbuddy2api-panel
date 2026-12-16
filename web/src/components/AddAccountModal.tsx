@@ -203,7 +203,7 @@ function LoginPanel({ realm, onClose }: { realm: string; onClose: () => void }) 
 
   return (
     <div className="flex flex-col gap-4">
-      {realm === 'global' && <p className="text-sm text-muted">国际版登录后，网关自动完成注册地区、激活与试用额度领取，全程无需手动操作。</p>}
+      {realm === 'global' && <p className="text-sm text-muted">国际版登录后，网关自动完成注册地区、激活、试用额度领取与签到，全程无需手动操作。</p>}
       <PoolPicker
         value={pool}
         onChange={setPool}

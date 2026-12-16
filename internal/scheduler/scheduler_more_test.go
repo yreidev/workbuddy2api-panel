@@ -294,15 +294,20 @@ func TestRunCheckinGates(t *testing.T) {
 
 	s.RunCheckinNow()
 
-	if got := c.count("/daily-checkin"); got != 1 {
-		t.Errorf("签到请求 = %d，应只有 u1 一次（global 跳过、企业号跳过）", got)
+	if got := c.count("/daily-checkin"); got != 2 {
+		t.Errorf("签到请求 = %d，应有 u1 与 global1 各一次（无 refreshToken 与企业号跳过）", got)
 	}
-	st, _ := p.Status("u1")
-	if !st.CheckinDone {
-		t.Error("上游已签到应记为 CheckinDone")
+	for _, uid := range []string{"u1", "global1"} {
+		st, _ := p.Status(uid)
+		if !st.CheckinDone {
+			t.Errorf("%s 上游已签到应记为 CheckinDone", uid)
+		}
+		if st.Credits != 150 {
+			t.Errorf("%s credits = %d，应为 150", uid, st.Credits)
+		}
 	}
-	if st.Credits != 150 {
-		t.Errorf("u1 credits = %d，应为 150", st.Credits)
+	if st, _ := p.Status("ent1"); st.CheckinDone {
+		t.Error("企业号不应记为 CheckinDone")
 	}
 	if got := c.count(upstreamtest.FreePath); got == 0 {
 		t.Error("签到后应查询余额")

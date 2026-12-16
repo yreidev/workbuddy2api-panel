@@ -413,6 +413,41 @@ func TestFull7IsAlreadyCheckinEdges(t *testing.T) {
 	if !IsAlreadyCheckin(&Error{Msg: "already checked in"}) {
 		t.Fatal("已签到标记应命中")
 	}
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{200, `{"code":1001,"msg":"claimed"}`, true},
+		{400, `{"code" : 1001, "msg":"claimed"}`, true},
+		{400, `{"code":"1001"}`, true},
+		{400, `{"msg":"` + strings.Repeat("x", 240) + `","code":1001}`, true},
+		{400, `{"code":10001,"msg":"今天已签到"}`, true},
+		{400, `{"code":10001,"msg":"今天已签到，请明天再来"}`, true},
+		{400, `{"code":10001,"msg":"今天已签到 了"}`, true},
+		{200, `{"code":14001,"msg":"今日已签到"}`, true},
+		{200, `{"code":14001,"msg":"Already checked in today!"}`, true},
+		{200, `{"code":14001,"msg":"already checked in, please come back tomorrow"}`, true},
+		{200, `{"code":1002,"msg":"other_code=1001"}`, false},
+		{400, `{"code":1002,"data":{"code":1001}}`, false},
+		{400, `{"data":{"code":1001}}`, false},
+		{200, `{"code":1003,"msg":"already checked in"}`, false},
+		{200, `{"code":10010,"msg":"already ended"}`, false},
+		{400, `{"code":10001,"msg":"未签到，已签到人数为 0"}`, false},
+		{400, `{"code":10001,"msg":"已签到失败"}`, false},
+		{400, `{"code":10001,"msg":"已签到 0 人"}`, false},
+		{400, `{"code":10001,"msg":"already checked in count is 0"}`, false},
+		{400, `{"code":1001`, false},
+	} {
+		f := newUpFake(t)
+		f.on(http.MethodPost, checkinStatusPath, 200, `{"code":0,"data":{"active":true}}`)
+		f.on(http.MethodPost, dailyCheckinPath, tc.status, tc.body)
+		err := upClient(f).DailyCheckin(upAuth())
+		if err == nil || IsAlreadyCheckin(err) != tc.want {
+			t.Errorf("%d %s: err=%v, want already=%v", tc.status, tc.body, err, tc.want)
+		}
+	}
+
 }
 
 // --- headers.go ------------------------------------------------------------
@@ -421,7 +456,7 @@ func TestFull7HeaderVersionHelpers(t *testing.T) {
 	if got := (&Client{CliVersion: "9.9.9"}).cliVersion(globalAuth()); got != "9.9.9" {
 		t.Fatalf("cliVersion = %q", got)
 	}
-	// 没覆盖时按账号域：国内版 5.13.1 内置 2.185.0、国际版 5.12.4 内置 2.181.0；没有账号按国内版
+	// 没覆盖时按账号域：国内版 5.13.1 内置 2.185.0、国际版 5.12.5 内置 2.181.0；没有账号按国内版
 	for _, tc := range []struct {
 		name string
 		a    *auth.Auth

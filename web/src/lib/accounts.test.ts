@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  accountHealth, accountName, activeRateLimits, batchParam, batchSummary, blockedLabel, cardSortKey, creditPercent, creditsText, cstDay, filterAccounts, groupLine, isFrozen,
+  accountHealth, accountName, activeRateLimits, batchParam, batchSummary, blockedLabel, cardSortKey, checkinNotice, creditPercent, creditsText, cstDay, filterAccounts, groupLine, isFrozen,
   livenessModels, livenessSummary, MAX_PRIORITY, MIN_PRIORITY, namesOf, NO_GROUP, normalizeRaccoonCredentialInput, normalizeTraeDeviceIdInput, notesOf, parseCardSort, poolCredits, providerCheckinDoneToday, providerCheckinSummary, raccoonMobileRewardDone, rateLimitInfo, relabel, sortAccounts, supportsProviderCheckin, supportsRaccoonMobileReward,
 } from './accounts'
 import type { Account, Model } from './types'
@@ -14,6 +14,21 @@ const base: Account = {
 }
 const now = Date.parse('2026-09-28T12:00:00Z')
 const iso = (ms: number) => new Date(ms).toISOString()
+
+describe('checkinNotice', () => {
+  it('签到和余额刷新分别判断，查到余额也不能把失败当成成功', () => {
+    expect(checkinNotice({ checkin_done: false, credits: 25, checkin_message: '活动未开启' }))
+      .toEqual({ level: 'danger', text: '签到失败：活动未开启' })
+    expect(checkinNotice({ checkin_done: true, credits: 0, credits_total: 200 }))
+      .toEqual({ level: 'success', text: '签到成功，积分 0 / 200' })
+    expect(checkinNotice({ checkin_done: true, checkin_message: '已签' }))
+      .toEqual({ level: 'success', text: '今日已签到' })
+    expect(checkinNotice({ checkin_done: true, balance_error: '超时' }))
+      .toEqual({ level: 'warning', text: '签到成功，刷新余额失败：超时' })
+    expect(checkinNotice({ checkin_done: false, checkin_message: '已结束', balance_error: '超时' }))
+      .toEqual({ level: 'danger', text: '签到失败：已结束，刷新余额失败：超时' })
+  })
+})
 
 describe('accountHealth', () => {
   it('禁用优先于冷却', () => {

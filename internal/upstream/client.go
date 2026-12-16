@@ -26,6 +26,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 	"github.com/yreidev/workbuddy2api-panel/internal/logfmt"
@@ -99,6 +100,9 @@ type Error struct {
 	Kind   ErrKind
 	Status int
 	Msg    string
+	// 顶层业务码和文案单独保留，避免从截断后的错误描述或嵌套 data 里猜测。
+	Code        int
+	businessMsg string
 	// RetryAfter 上游明示的等待时长（Retry-After 秒 / retry-after-ms /
 	// x-ratelimit-reset 头解析，见 ParseRetryAfter）。零值 = 上游未明示，
 	// 冷却时长回落调用方计算值。挂载点选在 Error 信封：Kind 决定「罚不罚」，
@@ -252,10 +256,6 @@ func isPromptTooLongStatus(status int) bool {
 		status == http.StatusRequestEntityTooLarge
 }
 
-// alreadyCheckinMarkers "今天已签到"关键词（上游对重复签到返回 code!=0，
-// 实测 code=10001/14001 "今天已签到"/"今日已签到"）。只对 *Error.Msg 做包含匹配，
-// 网络层/解析层错误不在此识别（见 IsAlreadyCheckin）。
-var alreadyCheckinMarkers = []string{"已签到", "already"}
 var badParamsMarkerCode = `"code":11101`
 
 // softRateResetLoc 上游 429 6004 文案中的重置时间固定按 UTC+8 解释（上游文案如此，
@@ -720,7 +720,7 @@ type Client struct {
 	UserAgent string
 
 	// ClientVersion 桌面端版本（UA 版本段、X-IDE-Version 与 X-Client-Version），两域共用。
-	// 空 = 内置默认：国内版 5.13.1、国际版 5.12.4。
+	// 空 = 内置默认：国内版 5.13.1、国际版 5.12.5。
 	ClientVersion string
 
 	// CliVersion 出站 UA 中 `CLI/<ver>` 段与 harnessMetadata 的版本。空 = 内置默认：国内版 2.185.0、国际版 2.181.0。
@@ -1010,8 +1010,18 @@ func (c *Client) doJSONAttempt(req *http.Request, rt http.RoundTripper) jsonAtte
 	}
 	if resp.StatusCode >= 400 {
 		kind := Classify(resp.StatusCode, string(raw))
-		return jsonAttempt{status: resp.StatusCode, raw: raw,
-			err: &Error{Kind: kind, Status: resp.StatusCode, Msg: truncate(string(raw), 200)}}
+		ue := &Error{Kind: kind, Status: resp.StatusCode, Msg: truncate(string(raw), 200)}
+		var body struct {
+			Code json.Number `json:"code"`
+			Msg  string      `json:"msg"`
+		}
+		if json.Unmarshal(raw, &body) == nil {
+			if code, err := strconv.Atoi(body.Code.String()); err == nil {
+				ue.Code = code
+			}
+			ue.businessMsg = body.Msg
+		}
+		return jsonAttempt{status: resp.StatusCode, raw: raw, err: ue}
 	}
 	var env apiEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -1024,7 +1034,8 @@ func (c *Client) doJSONAttempt(req *http.Request, rt http.RoundTripper) jsonAtte
 			kind = ErrClient
 		}
 		return jsonAttempt{status: resp.StatusCode, raw: raw,
-			err: &Error{Kind: kind, Status: resp.StatusCode, Msg: fmt.Sprintf("code=%d msg=%s", env.Code, truncate(env.Msg, 160))}}
+			err: &Error{Kind: kind, Status: resp.StatusCode, Code: env.Code, businessMsg: env.Msg,
+				Msg: fmt.Sprintf("code=%d msg=%s", env.Code, truncate(env.Msg, 160))}}
 	}
 	return jsonAttempt{data: env.Data, raw: raw, status: resp.StatusCode}
 }
@@ -3116,7 +3127,7 @@ func (c *Client) UserResourceDetailedWithExpiry(a *auth.Auth, soon time.Duration
 	return remain, total, expiring, earliestAt, earliestRemaining, nil
 }
 
-// DailyCheckin 执行每日签到。已签到（业务 code 非 0）也返回错误，调用方按 msg 区分。
+// DailyCheckin 执行每日签到。已签到（业务 code 非 0）也返回错误，调用方用 IsAlreadyCheckin 区分。
 // 照官方先查签到状态：活动没开就不签，今天已签过就直接返回「今天已签到」，不再多发一次签到。
 // 状态查不到时照常签到，免得一次抖动让账号整天漏签。偶发上游 5xx（code 10000）做有界重试
 // （见 retryBillingTransient）；「已签到」等业务错误不重试。
@@ -3128,15 +3139,15 @@ func (c *Client) DailyCheckin(a *auth.Auth) error {
 		return e
 	})
 	var st struct {
-		Active         bool `json:"active"`
-		TodayCheckedIn bool `json:"today_checked_in"`
+		Active         *bool `json:"active"`
+		TodayCheckedIn bool  `json:"today_checked_in"`
 	}
 	if err == nil && json.Unmarshal(data, &st) == nil {
-		if !st.Active {
+		if st.Active != nil && !*st.Active {
 			return &Error{Kind: ErrClient, Status: http.StatusOK, Msg: "签到活动未开启"}
 		}
 		if st.TodayCheckedIn {
-			return &Error{Kind: ErrClient, Status: http.StatusOK, Msg: "今天已签到（签到状态）"}
+			return &Error{Kind: ErrClient, Status: http.StatusOK, Code: 1001, Msg: "今天已签到（签到状态）"}
 		}
 	}
 	err = c.retryBillingTransient(func() error {
@@ -3147,29 +3158,64 @@ func (c *Client) DailyCheckin(a *auth.Auth) error {
 	if err != nil {
 		return err
 	}
-	// 这次签到得的积分：官方 checkin() 取 data.credit，没有按 0。签到本身已经成功，读不出来只记一行。
+	// 这次签到得的积分：官方 checkin() 读 data.credit，5.12.5 起国际版/新版亦可能返回 daily_credit + bonus_credit。
+	// 签到本身已经成功，读不出来只记一行。
 	var res struct {
-		Credit int64 `json:"credit"`
+		Credit      int64 `json:"credit"`
+		DailyCredit int64 `json:"daily_credit"`
+		BonusCredit int64 `json:"bonus_credit"`
 	}
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, &res); err != nil {
 			log.Printf("WARN: [upstream] checkin acct=%s: 签到成功，读不出得了多少积分：%v", logfmt.Label(a.UID, a.Nickname), err)
 		}
 	}
-	c.noteEarning(a, EarnCheckin, "", res.Credit)
+	earned := res.Credit
+	if earned == 0 && (res.DailyCredit > 0 || res.BonusCredit > 0) {
+		earned = res.DailyCredit + res.BonusCredit
+	}
+	c.noteEarning(a, EarnCheckin, "", earned)
 	return nil
 }
 
 // IsAlreadyCheckin 报告 err 是否表示"今天已签到"（上游幂等拒绝重复签到）。
 // 只认带分类的 *Error（业务 code 或 HTTP 错误）：网络层/解析层错误不得当作幂等成功，
 // 否则停机补签遇到抖动会误记为 already，账号当天实际未签到却被判定正常。
+// 5.12.5 的 1001 表示已领取。旧版 10001、14001 另有其他含义，只认明确的已签文案。
 func IsAlreadyCheckin(err error) bool {
 	var ue *Error
 	if !errors.As(err, &ue) {
 		return false
 	}
-	for _, m := range alreadyCheckinMarkers {
-		if strings.Contains(ue.Msg, m) || strings.Contains(strings.ToLower(ue.Msg), strings.ToLower(m)) {
+	switch ue.Code {
+	case 1001:
+		return true
+	case 0, 10001, 14001:
+		msg := ue.businessMsg
+		if msg == "" {
+			msg = ue.Msg
+		}
+		return isAlreadyCheckinMsg(msg)
+	}
+	return false
+}
+
+// isAlreadyCheckinMsg 识别句首明确的已签文案，兼容上游追加的后续提示（如 "今天已签到，请明天再来"），
+// 仅接受紧跟标点、括号或常见语气词的边界，避免把 "未签到，已签到人数为 0"、"已签到失败"、
+// "已签到 0 人" 或 "already checked in count is 0" 误判为幂等成功。
+func isAlreadyCheckinMsg(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	for _, prefix := range []string{"今天已签到", "今日已签到", "已签到", "already checked in today", "already checked in"} {
+		rest, ok := strings.CutPrefix(lower, prefix)
+		if !ok {
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		if rest == "" {
+			return true
+		}
+		r, _ := utf8.DecodeRuneInString(rest)
+		if strings.ContainsRune(",.;:!~()，。；：！、～（）了啦", r) {
 			return true
 		}
 	}

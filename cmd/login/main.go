@@ -4,7 +4,7 @@
 
 // login.go — WorkBuddy OAuth 登录（设备授权流程，CN realm；--realm=global 供国际版）。
 //
-// 两个子命令，由 login.sh 顺序驱动：
+// login.sh 顺序调用的子命令：
 //
 //	login [--realm=cn|global] url   → POST /v2/plugin/auth/state?platform=<P>（CN workbuddy、
 //	                                  global workbuddy-ai）拿 state+authUrl，state 落
@@ -13,6 +13,8 @@
 //	                                  成功再取账号（CN /v2/plugin/account，global
 //	                                  /v2/plugin/login/account?state=）拿 uid/nickname，
 //	                                  stdout 打印完整 token+account JSON（含 realm 键）
+//
+//	login [--realm=cn|global] checkin → 从标准输入读刚落盘的凭证，按登录域签到。
 //
 // 请求形状由 internal/upstream 统一发（对齐官方桌面端后台服务的登录，见 upstream/login.go）：
 // 两个 realm 分别走 https://www.workbuddy.cn 与 https://www.workbuddy.ai，不带旧 CLI 的
@@ -317,7 +319,7 @@ func main() {
 }
 
 // loginUsage 用法（出错时附在后面）。
-const loginUsage = "usage: login [--realm=cn|global] [--pool=池名] [--proxies=data/proxies.json] [--auths=auths] <url|poll|realm>"
+const loginUsage = "usage: login [--realm=cn|global] [--pool=池名] [--proxies=data/proxies.json] [--auths=auths] <url|poll|checkin|realm>"
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, up *upstream.Client) {
 	realm, rest, err := parseRealmArgs(args)
@@ -342,6 +344,44 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, up *upstream.
 	case "poll":
 		runPoll(realm, stateFile, up, o, stdout, stderr)
 
+	case "checkin":
+		raw, err := io.ReadAll(stdin)
+		if err != nil {
+			fatal(stderr, "读取签到账号失败：%v", err)
+		}
+		a, err := auth2.Parse(raw)
+		if err != nil {
+			fatal(stderr, "解析签到账号失败：%v", err)
+		}
+		if a.RealmStored() != realm || a.Realm() != realm || (realm == realmGlobal && !up.GlobalEnabled) {
+			fatal(stderr, "签到账号与登录域 %q 不匹配", realm)
+		}
+		if a.IsEnterprise() {
+			fmt.Fprintln(stdout, "签到：企业账号不参与签到")
+			return
+		}
+		if !a.ProxyBinding().Empty() || a.TakeProxyURL() != "" {
+			fmt.Fprintln(stdout, "签到：已绑代理，交给网关的定时签到")
+			return
+		}
+		reg := openProxies(o, up, stderr)
+		reg.Track(a, false)
+		if reason := reg.Blocked(a.UID); reason != "" {
+			fmt.Fprintln(stdout, "签到：已跳过，"+reason)
+			return
+		}
+		// 刚登录的凭证只读，不能在这里轮换一次性刷新令牌。
+		a.RefreshToken = ""
+		err = up.DailyCheckin(a)
+		switch {
+		case err == nil:
+			fmt.Fprintln(stdout, "签到：成功")
+		case upstream.IsAlreadyCheckin(err):
+			fmt.Fprintln(stdout, "签到：今日已签到")
+		default:
+			fatal(stderr, "签到失败：%v", err)
+		}
+
 	case "realm":
 		// 交互式选域（login.sh 无 --realm 传参且 stdin 为 tty 时调用）。
 		// 提示打到 stderr，stdout 只输出归一化 realm，供 $( ) 捕获。
@@ -349,6 +389,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, up *upstream.
 		fmt.Fprintln(stdout, r)
 
 	default:
-		fatal(stderr, "unknown subcommand %q (want url|poll|realm)", rest[0])
+		fatal(stderr, "unknown subcommand %q (want url|poll|checkin|realm)", rest[0])
 	}
 }

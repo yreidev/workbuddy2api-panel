@@ -59,7 +59,7 @@ export interface Account {
   realm?: string
   /** 企业版（auth 带 enterpriseId）：没有签到 / 成长任务；credits_total 是分配额度，-1 = 不限量 */
   enterprise?: boolean
-  /** 本地今日已签到（签到成功或上游「今天已签到」都算；国际版没有签到，恒为 false） */
+  /** 本地今日已签到（签到成功或上游「今天已签到」都算；企业版没有签到，恒为 false） */
   checkin_done?: boolean
   disabled: boolean
   disabled_reason?: string

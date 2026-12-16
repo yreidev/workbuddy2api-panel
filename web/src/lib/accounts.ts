@@ -130,6 +130,29 @@ export function creditsText(credits: number | null | undefined, total: number | 
   return total && total > 0 ? credits + ' / ' + total : String(credits)
 }
 
+export interface CheckinResp {
+  checkin_done: boolean
+  checkin_message?: string
+  enterprise?: boolean
+  credits?: number
+  credits_total?: number
+  balance_error?: string
+}
+
+/** 单号签到与余额刷新各有结果，HTTP 200 只表示面板处理完了请求。 */
+export function checkinNotice(r: CheckinResp) {
+  const balanceError = r.balance_error ? `，刷新余额失败：${r.balance_error}` : ''
+  if (r.enterprise) return { level: 'warning', text: (r.checkin_message || '企业账号跳过签到') + balanceError } as const
+  if (!r.checkin_done) {
+    const reason = r.checkin_message ? `：${r.checkin_message}` : ''
+    return { level: 'danger', text: '签到失败' + reason + balanceError } as const
+  }
+  const title = r.checkin_message ? '今日已签到' : '签到成功'
+  if (balanceError) return { level: 'warning', text: title + balanceError } as const
+  const credits = r.credits != null ? '，积分 ' + creditsText(r.credits, r.credits_total) : ''
+  return { level: 'success', text: title + credits } as const
+}
+
 /** 池内合计（统计卡）与最高余额（没有总额的号按它算进度）：已禁用账号不计入；不限量的号单独计数 */
 export function poolCredits(list: Account[]) {
   let remain = 0, total = 0, unlimited = 0, max = 1

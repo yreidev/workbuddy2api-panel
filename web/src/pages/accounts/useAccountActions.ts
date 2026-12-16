@@ -6,7 +6,7 @@
 import { useState } from 'react'
 import { toast } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
-import { accountName, creditsText } from '../../lib/accounts'
+import { accountName, checkinNotice, creditsText, type CheckinResp } from '../../lib/accounts'
 import { acct, post } from '../../lib/api'
 import { toastError } from '../../lib/hooks'
 import { qk } from '../../lib/queries'
@@ -14,8 +14,6 @@ import type { Account } from '../../lib/types'
 import { useConfirm } from '../../components/useConfirm'
 
 export type AccountAction = 'checkin' | 'balance' | 'tasks' | 'liveness' | 'revive' | 'pause' | 'resume' | 'disable' | 'remove'
-
-interface CheckinResp { credits?: number; credits_total?: number; checkin_message?: string; balance_error?: string }
 
 /** openTasks、openLiveness 打开任务弹窗、测活弹窗（两个弹窗由账号页管） */
 export function useAccountActions(openTasks: (uid: string) => void, openLiveness: (uid: string) => void) {
@@ -28,10 +26,10 @@ export function useAccountActions(openTasks: (uid: string) => void, openLiveness
     try {
       if (action === 'checkin') {
         const r = await post<CheckinResp>(acct(uid, 'checkin'))
-        const credits = r.credits != null ? '，积分 ' + creditsText(r.credits, r.credits_total) : ''
-        toast.success('签到完成' + credits + (r.checkin_message ? '（' + r.checkin_message + '）' : ''))
+        const notice = checkinNotice(r)
+        toast[notice.level](notice.text)
       } else if (action === 'balance') {
-        const r = await post<CheckinResp>(acct(uid, 'balance'))
+        const r = await post<Pick<Account, 'credits' | 'credits_total'>>(acct(uid, 'balance'))
         toast.success((enterprise ? '额度已更新：' : '余额已更新：') + creditsText(r.credits, r.credits_total))
       } else if (action === 'revive') {
         await post(acct(uid, 'revive'))

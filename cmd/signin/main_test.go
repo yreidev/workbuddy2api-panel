@@ -130,6 +130,10 @@ func TestSigninAccounts(t *testing.T) {
 	writeSigninAuth(t, dir, "u-ok", "成功号", "at-ok", far)
 	writeSigninAuth(t, dir, "u-already", "已签号", "at-already", far)
 	writeSigninAuth(t, dir, "u-fail", "失败号", "at-fail", far)
+	writeSigninAuth(t, dir, "u-ended", "已结束", "at-ended", far)
+	if err := os.WriteFile(filepath.Join(dir, "workbuddy-enterprise.json"), []byte(`{"accessToken":"test","uid":"enterprise","enterpriseId":"org"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "workbuddy-broken.json"), []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -144,10 +148,12 @@ func TestSigninAccounts(t *testing.T) {
 			switch uid {
 			case "u-ok":
 				return 200, `{"code":0,"data":{}}`
+			case "u-ended":
+				return 200, `{"code":1003,"msg":"checkin event ended"}`
 			case "u-already":
 				return 400, `{"code":10001,"msg":"今天已签到"}`
 			default:
-				return 400, `{"code":500,"msg":"boom"}`
+				return 200, `{"code":1002,"msg":"checkin not eligible"}`
 			}
 		case upstreamtest.FreePath:
 			switch uid {
@@ -177,7 +183,7 @@ func TestSigninAccounts(t *testing.T) {
 		!strings.Contains(text, "| FAIL ") || strings.Count(text, "| LOAD_ERR ") != 2 {
 		t.Fatalf("状态行不对:\n%s", text)
 	}
-	if !strings.Contains(text, "total=5 ok=1 already=1 fail=3") {
+	if !strings.Contains(text, "total=7 ok=1 already=1 fail=4 skip=1") {
 		t.Fatalf("末行计数不对:\n%s", text)
 	}
 	if !strings.Contains(text, "| 42 ") {
@@ -257,16 +263,8 @@ func TestSigninRefresh(t *testing.T) {
 	}
 }
 
-// isAlready 的各判定分支与截断辅助函数。
+// 截断辅助函数。
 func TestSigninHelpers(t *testing.T) {
-	for _, msg := range []string{"今天已签到", "ALREADY checked", "checkin failed", "code=400 x"} {
-		if !isAlready(msg) {
-			t.Fatalf("isAlready(%q) 应为 true", msg)
-		}
-	}
-	if isAlready("boom") {
-		t.Fatal("无关错误不应判已签到")
-	}
 	if got := trunc("0123456789", 4); got != "0123" {
 		t.Fatalf("trunc=%q", got)
 	}

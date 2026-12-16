@@ -187,9 +187,12 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o credit     ./cmd/credit
 ```bash
 ./login.sh
 # 按提示在浏览器打开授权链接 → 回到终端确认 → 凭证落盘 auths/workbuddy-<uid>.json
+./login.sh --realm=global  # 登录国际版
 ./login.sh --pool=国内
 # 用了代理池时：登录请求走池「国内」里分到的代理，新号绑在它上面（不写 --pool = 这个域的默认池，--pool=- = 不绑）
 ```
+
+脚本把登录域写入凭证，再按该域签到。企业号跳过签到，已绑代理的号交给网关定时签到。签到失败不影响登录结果。
 
 账号池启动时会和 `auths/` 目录对齐，新增的凭证文件会被自动发现。多台机器之间迁移账号，复制 `auths/workbuddy-<uid>.json` 即可。
 
@@ -244,7 +247,7 @@ Compose 部署：`git pull && docker compose up -d --build`。
 | 脚本 | 用途 |
 |---|---|
 | `./login.sh` | OAuth 登录 → 凭证落盘 → 重启容器 |
-| `./signin.sh [auths_dir]` | 批量签到（token 过期先刷新） |
+| `./signin.sh [auths_dir]` | 批量签到（国内与国际个人号，企业号跳过，token 临近过期先刷新） |
 | `./credit.sh` / `./credit.sh -json` | 积分日报（美化输出 / 原始 JSON） |
 | `python3 scripts/probe_active.py` | 活跃上报诊断与补跑：probe 只读，report / unlock 为写操作，默认 dry-run，加 `--yes` 才执行 |
 | `python3 scripts/probe_max_tokens.py` | 探测各模型真实输出上限，结果可直接给面板展示（见下节） |

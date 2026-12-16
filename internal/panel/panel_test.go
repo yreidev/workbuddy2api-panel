@@ -517,25 +517,22 @@ func TestPanelAccountCheckin(t *testing.T) {
 		}
 	})
 
-	// 国际版没有签到活动（上游 400「签到活动未开启或已过期」）：不发签到，只刷新余额。
-	t.Run("国际版号跳过签到", func(t *testing.T) {
+	// 国际版个人号 5.12.5 起支持签到：发签到并刷新余额。
+	t.Run("国际版号照常签到", func(t *testing.T) {
 		p, up := newPanelFor(t, Config{Pool: pool.New(""), Upstream: &upstream.Client{
 			BillingBaseCN: "https://" + autoBillingHost, BillingBaseGlobal: "https://" + autoBillingHost, GlobalEnabled: true,
 		}})
 		glb := taskTestAuth("g1", "国际号")
 		glb.Domain = "www.workbuddy.ai"
 		p.cfg.Pool.Add(glb)
+		up.on(http.MethodPost, autoBillingHost, upstreamtest.CheckinPath, "", autoOK(autoEnvelope(`{"credit":25}`)))
 		up.on(http.MethodPost, autoBillingHost, upstreamtest.FreePath, "", autoOK(loginResourceBody(475, 480)))
 		resp := autoDecode(t, postJSON(t, p, "/panel/api/accounts/g1/checkin", ``))
-		if resp["checkin_done"] != false || resp["credits"] != float64(475) {
+		if resp["checkin_done"] != true || resp["credits"] != float64(475) {
 			t.Fatalf("国际版号结果不对: %v", resp)
 		}
-		if msg, _ := resp["checkin_message"].(string); !strings.Contains(msg, "国际版没有签到活动") {
-			t.Fatalf("国际版号应提示跳过签到: %v", resp)
-		}
-		// 两个域现在只有一条签到路径（/v2/billing/meter/daily-checkin），国际版照旧跳过。
-		if got := len(up.requestsTo(http.MethodPost, autoBillingHost, upstreamtest.CheckinPath, "")); got != 0 {
-			t.Fatalf("国际版号不应签到，实际 %d", got)
+		if got := len(up.requestsTo(http.MethodPost, autoBillingHost, upstreamtest.CheckinPath, "")); got != 1 {
+			t.Fatalf("国际版个人号应签到 1 次，实际 %d", got)
 		}
 	})
 

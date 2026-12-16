@@ -30,7 +30,8 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
   run: (a: Account, action: AccountAction) => void
 }) {
   const frozen = isFrozen(health)
-  const canCheckin = !a.enterprise && a.realm !== 'global'
+  const canCheckin = !a.enterprise
+  const canGrowthTasks = !a.enterprise && a.realm !== 'global'
   const balanceLabel = a.enterprise ? '额度' : '余额'
 
   const btn = (
@@ -79,7 +80,7 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
               <Label>刷新{balanceLabel}</Label>
             </Dropdown.Item>
           ) : null}
-          {includeQuick && !a.enterprise ? (
+          {includeQuick && canGrowthTasks ? (
             <Dropdown.Item id="tasks" textValue="成长任务">
               <Label>成长任务</Label>
             </Dropdown.Item>
@@ -121,7 +122,7 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
             ? btn('checkin', '已签', { className: 'text-muted', ariaLabel: '今日已签到，点击重新签到并刷新余额' })
             : btn('checkin', '签到'))}
           {btn('balance', balanceLabel, { ariaLabel: a.enterprise ? '刷新企业版分配额度' : '刷新余额' })}
-          {!a.enterprise && btn('tasks', '任务')}
+          {canGrowthTasks && btn('tasks', '任务')}
           {btn('liveness', '测活', { ariaLabel: '测活：给这个号发一条最短的对话，看它现在能不能用' })}
           {recoveryBtn}
         </div>
@@ -134,7 +135,7 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
     <div className="flex flex-wrap items-center gap-1">
       {canCheckin && (a.checkin_done ? btn('checkin', '已签', { className: 'text-muted', ariaLabel: '今日已签到，点击重新签到并刷新余额' }) : btn('checkin', '签到'))}
       {btn('balance', balanceLabel, { ariaLabel: a.enterprise ? '刷新企业版分配额度' : '刷新余额' })}
-      {!a.enterprise && btn('tasks', '任务')}
+      {canGrowthTasks && btn('tasks', '任务')}
       {btn('liveness', '测活', { ariaLabel: '测活：给这个号发一条最短的对话，看它现在能不能用' })}
       {recoveryBtn ?? (
         <Tooltip delay={300}>

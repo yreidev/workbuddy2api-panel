@@ -442,13 +442,14 @@ func TestLoginPollCNEnterpriseSuccess(t *testing.T) {
 	}
 }
 
-// 国际版成功：落盘 global，走注册激活 + trial，不签到。
+// 国际版成功：落盘 global，走注册激活 + trial + 每日签到（走 global 端点，不碰 CN）。
 func TestLoginPollGlobalSuccess(t *testing.T) {
 	p, up, dir := newLoginPanel(t)
 	loginRouteToken(up, loginGlobalHost, `{"accessToken":"at-glb","refreshToken":"rt-glb","expiresIn":3600,"domain":"www.workbuddy.ai"}`)
 	loginRouteAccount(up, loginGlobalHost, `{"uid":"u-glb","nickname":"国际号"}`)
 	up.on(http.MethodGet, loginGlobalHost, globalRegisterStatus, "", autoOK(`{"code":200}`))
 	up.on(http.MethodPost, loginGlobalHost, globalTrialPath, "web", autoOK(autoEnvelope("{}")))
+	up.on(http.MethodPost, loginGlobalHost, checkinPathCN, "", autoOK(autoEnvelope(`{"credit":25}`)))
 	up.on(http.MethodPost, loginGlobalHost, resourcePathGlobal, "", autoOK(loginResourceBody(88, 100)))
 	seedLogin(p, "st-glb", "global")
 
@@ -459,7 +460,13 @@ func TestLoginPollGlobalSuccess(t *testing.T) {
 		t.Fatalf("国际版登录结果不对: %v", resp)
 	}
 	if got := len(up.requestsTo(http.MethodPost, autoBillingHost, checkinPathCN, "")); got != 0 {
-		t.Fatalf("国际版不应签到，实际 %d 次", got)
+		t.Fatalf("国际版不应打到 CN 签到端点，实际 %d 次", got)
+	}
+	if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, checkinPathCN, "")); got != 1 {
+		t.Fatalf("国际版应签到 1 次，实际 %d 次", got)
+	}
+	if st := mustStatus(t, p, "u-glb"); !st.CheckinDone {
+		t.Fatalf("国际版登录后签到成功应标 CheckinDone=true: %+v", st)
 	}
 	if got := len(up.requestsTo(http.MethodGet, loginGlobalHost, globalRegisterStatus, "")); got != 1 {
 		t.Fatalf("应查注册激活状态一次，实际 %d", got)
@@ -527,6 +534,7 @@ func TestLoginPollAuxFailures(t *testing.T) {
 		loginRouteAccount(up, loginGlobalHost, `{"uid":"u-glb","nickname":"国际号"}`)
 		up.on(http.MethodGet, loginGlobalHost, globalRegisterStatus, "", autoOK(`{"code":1,"msg":"register boom"}`))
 		up.on(http.MethodPost, loginGlobalHost, globalTrialPath, "web", autoFail(400, `{"code":400,"msg":"trial boom"}`))
+		up.on(http.MethodPost, loginGlobalHost, checkinPathCN, "", autoOK(autoEnvelope(`{"credit":25}`)))
 		up.on(http.MethodPost, loginGlobalHost, resourcePathGlobal, "", autoOK(loginResourceBody(88, 100)))
 		seedLogin(p, "st-glb", "global")
 
@@ -541,7 +549,10 @@ func TestLoginPollAuxFailures(t *testing.T) {
 			t.Fatalf("多段失败应用分号连接: %q", msg)
 		}
 		if got := len(up.requestsTo(http.MethodPost, autoBillingHost, checkinPathCN, "")); got != 0 {
-			t.Fatalf("国际版不应签到，实际 %d 次", got)
+			t.Fatalf("国际版不应打到 CN 签到端点，实际 %d 次", got)
+		}
+		if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, checkinPathCN, "")); got != 1 {
+			t.Fatalf("国际版注册/trial 失败后仍应尝试签到 1 次，实际 %d 次", got)
 		}
 	})
 }

@@ -292,8 +292,8 @@ func (a *Auth) IsGlobal() bool { return a.Realm() == "global" }
 //   - GET  /activity/growth/{streak,buddy/info,heatmap,lottery/summary}
 //     与 GET /v2/activity/growth/tasks                    → 403「growth system is only available for personal users」
 //
-// 因此引用处（scheduler 五类任务 + panel 成长任务/签到入口）必须与 IsGlobal 门控
-// 并列跳过，避免每日对注定失败的端点空发请求、面板按钮必然报错。
+// 因此引用处（scheduler 各个人成长任务 + panel 成长任务/签到入口）必须对企业号门控
+// 跳过，避免每日对注定失败的端点空发请求、面板按钮必然报错。
 //
 // 不受影响的能力：选号派发、保活（token 刷新）、额度查询（企业额度改走
 // /v2/billing/meter/get-enterprise-user-usage，见 upstream.enterpriseResource）。

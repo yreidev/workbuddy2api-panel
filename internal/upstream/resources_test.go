@@ -106,8 +106,10 @@ func TestUserResourcesOfficialRequests(t *testing.T) {
 				"TCACA_code_043_6oIkxT7Z0S TCACA_code_009_0XmEQc2xOf TCACA_code_038_OhvqZtiPKr TCACA_code_036_lupO5WgNdG]" {
 				t.Errorf("付费包请求体不对：%v", paid)
 			}
+			gotFreeCodes, _ := free["PackageCodes"].([]any)
 			if free["SlicePeriodStartTime"] != day+" 00:00:00" || free["SlicePeriodEndTime"] != day+" 23:59:59" ||
-				len(free["PackageCodes"].([]any)) != len(freePackageCodes) {
+				len(gotFreeCodes) != len(freePackageCodes) ||
+				!slices.Contains(gotFreeCodes, any("TCACA_code_053_E7ena9i4Ov")) {
 				t.Errorf("免费包请求体不对：%v", free)
 			}
 		})
@@ -127,6 +129,7 @@ func TestUserResourcesSkipPaidForFreeUser(t *testing.T) {
 		global, paid  bool
 	}{
 		{"纯免费号", freeOnly + `}`, false, false},
+		{"纯免费含签到奖励包053", `{"Packages":[{"PackageCode":"TCACA_code_007_nzdH5h4Nl0"},{"PackageCode":"TCACA_code_053_E7ena9i4Ov"}]}`, false, false},
 		{"订阅包是免费包", freeOnly + `,"SubscriptionPackageCode":"TCACA_code_040_mi9rCYg46x"}`, false, false},
 		{"不是付费用户", freeOnly + `,"IsPaidUser":false}`, false, false},
 		{"付费用户是 null", freeOnly + `,"IsPaidUser":null}`, false, false},
@@ -353,6 +356,7 @@ func TestDailyCheckinOfficialFlow(t *testing.T) {
 		{"已签到", `{"code":0,"data":{"active":true,"today_checked_in":true}}`, 200, false, "今天已签到", true},
 		{"活动未开", `{"code":0,"data":{"active":false}}`, 200, false, "签到活动未开启", false},
 		{"状态查不到", `{"code":10001,"msg":"no"}`, 400, true, "", false},
+		{"缺少活动状态", `{"code":0,"data":{}}`, 200, true, "", false},
 		{"状态解析不了", `{"code":0,"data":"oops"}`, 200, true, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -411,5 +415,21 @@ func TestUpstreamTestPathsMatch(t *testing.T) {
 	}
 	if _, _, ok := upstreamtest.Respond("/other"); ok {
 		t.Fatal("别的路径应交给调用方")
+	}
+}
+
+// TestDailyCheckinFallbackDailyBonusCredit 当上游只返回 daily_credit + bonus_credit（无顶层 credit）时照常记入积分获取。
+func TestDailyCheckinFallbackDailyBonusCredit(t *testing.T) {
+	f := newUpFake(t)
+	f.on(http.MethodPost, checkinStatusPath, 200, `{"code":0,"data":{"active":true,"today_checked_in":false}}`)
+	f.on(http.MethodPost, dailyCheckinPath, 200, `{"code":0,"data":{"daily_credit":25,"bonus_credit":50,"cumulative_days":3}}`)
+	c := upClient(f)
+	var got Earning
+	c.OnEarning = func(e Earning) { got = e }
+	if err := c.DailyCheckin(upAuth()); err != nil {
+		t.Fatalf("DailyCheckin err=%v", err)
+	}
+	if got.Credit != 75 || got.Source != EarnCheckin {
+		t.Fatalf("earning = %+v, want credit=75 source=%s", got, EarnCheckin)
 	}
 }

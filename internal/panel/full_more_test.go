@@ -197,6 +197,7 @@ func TestImportGlobalBranches(t *testing.T) {
 	up.on(http.MethodGet, loginGlobalHost, globalRegisterStatus, "", autoOK(`{"code":200}`))
 	// 试用改走官网网页形状（webBase 国际版固定 www.workbuddy.ai，带 X-Client-Platform: web）。
 	up.on(http.MethodPost, loginGlobalHost, globalTrialPath, "web", autoOK(autoEnvelope("{}")))
+	up.on(http.MethodPost, loginGlobalHost, checkinPathCN, "", autoOK(autoEnvelope(`{"credit":25}`)))
 	up.on(http.MethodPost, loginGlobalHost, resourcePathGlobal, "", autoOK(loginResourceBody(5, 10)))
 	item := `{"auth":{"accessToken":"at-imp-g","refreshToken":"rt-imp-g","domain":"www.workbuddy.ai"},` +
 		`"account":{"uid":"u-imp-g","nickname":"国际导入"}}`
@@ -210,6 +211,9 @@ func TestImportGlobalBranches(t *testing.T) {
 	}
 	if !strings.Contains(text, "trial uid=u-imp-g 已领") {
 		t.Fatalf("缺少 trial 已领日志: %q", text)
+	}
+	if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, checkinPathCN, "")); got != 1 {
+		t.Fatalf("国际版导入后应签到 1 次，实际 %d", got)
 	}
 	if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, resourcePathGlobal, "")); got != 1 {
 		t.Fatalf("应查一次余额，实际 %d", got)

@@ -9,7 +9,7 @@ set -e
 cd "$(dirname "$0")"
 
 BIN=./signin_bin
-if [ ! -x "$BIN" ]; then
+if [[ ! -x "$BIN" ]] || { [[ -d cmd/signin ]] && [[ -n "$(find cmd/signin internal -name '*.go' -newer "$BIN" -print -quit 2>/dev/null)" ]]; }; then
     echo "build signin_bin ..."
     go build -o "$BIN" ./cmd/signin
 fi

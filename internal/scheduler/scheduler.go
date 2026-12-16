@@ -776,12 +776,6 @@ func (s *Scheduler) runCheckin(ctx context.Context) {
 		if a == nil || a.RefreshTokenValue() == "" {
 			continue
 		}
-		// D4 门控：realm=global 账号无签到体系，直接跳过（不发起任何上游调用，避免风控）。
-		// 经 auth.Realm() 统一判定：逃生门（global.enabled=false）下 global 账号被降级为 cn、
-		// 按 CN 处理——这是逃生门的刻意语义（纯 CN 部署锁死一切 global），与引用处一致。
-		if a.IsGlobal() {
-			continue
-		}
 		if !first {
 			if !s.sleepAccountGap(ctx, checkinAccountDelay) {
 				return
@@ -792,6 +786,9 @@ func (s *Scheduler) runCheckin(ctx context.Context) {
 		// 400 code 10001「企业账号不支持该操作」。跳过签到，但**不 continue**——
 		// 下方余额查询照常跑（企业额度走 get-enterprise-user-usage 口径，且是
 		// credit_floor 判定与面板额度展示的唯一数据源）。
+		// 国际版个人号自桌面端 5.12.5 起已开放每日签到（productFeatures.DisableCheckin=false），
+		// 与国内版共用 /v2/billing/meter/{checkin-activity-status,daily-checkin}（按域走各自 base）；
+		// 后续的连登兑换 runStreakBonus 因国际版 UserGrowth 仍关闭继续跳过 global。
 		if !a.IsEnterprise() {
 			if err := retryTask(ctx, taskMaxRetries, isSoftRateError, func() error {
 				return s.cfg.Upstream.DailyCheckin(a)
@@ -889,7 +886,7 @@ func (s *Scheduler) runActivity(ctx context.Context) {
 		// 点亮连登）；realmBase 路由/头由 upstream.billingJSON/BillingHeaders 按 realm 切，
 		// 无需改动 upstream。此处曾按「D4 门控：global 无活跃体系」跳过 global，实测该
 		// 判断不成立——国际版 /v2/report 可用，跳过即国际版账号永远点不亮连登（上游
-		// a190252 同口径修复）。checkin/travel 的 global 门控不受影响，仍跳过。
+		// a190252 同口径修复）。国际版个人号也支持签到，旅行仍仅限国内版。
 		if !first {
 			if !s.sleepAccountGap(ctx, activityAccountDelay) {
 				return // 优雅停机：不等限速睡满，剩余账号下轮再报
