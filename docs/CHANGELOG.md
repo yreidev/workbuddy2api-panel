@@ -8,6 +8,43 @@
 
 条目按「新增 / 变更 / 弃用 / 移除 / 修复 / 安全」分组。面板的更新提醒读的就是这份文件，发版规则见[发版与版本号](releasing.md)。
 
+## [1.16.0-rc.1] - 2026-12-16
+
+发布候选版，代码与 `1.16.0-beta.15` 一致，正式进入 `1.16.0` 冻结验收阶段。下述条目汇总自 `1.15.3` 以来的全部用户可见变更（原有账号凭证、密钥与日志数据原样保留，无数据结构迁移）。升级注意：存量 `socks5://` 代理（含代理池与环境变量）自本版起改为由网关本地解析域名（对齐 `curl`），如需保留由代理解析域名的原行为，请改用 `socks5h://`（面板「代理池」支持多选后一键切换并自动重测）。Docker 镜像仅推送完整版本标签 `1.16.0-rc.1`（`linux/amd64` 与 `linux/arm64`），固定下载链接与 `latest` 仍指向最近的正式版；面板将更新通道切至 `prerelease` 后可检测并一键更新本版本。
+
+### 新增
+
+- 开放 WorkBuddy 国际版个人号每日签到：定时签到、面板单号操作、面板登录与导入、`cmd/signin` 及 `login.sh`（落盘后按登录域签到，跳过企业号与已绑代理账号；源码变更时自动重新编译）现均支持国际版个人号每日签到，国际版企业号以及国际版成长任务与连登兑换继续跳过（真实国际版个人免费号已实测，付费号与企业号暂未实测，[#30](https://github.com/yreidev/workbuddy2api-panel/issues/30)），详见[定时任务](tasks.md)与[管理面板](panel.md)。
+- 账号优先级支持负数，范围由 `0～99` 放宽至 `-99～99`（默认仍为 `0`，数字越小越先用），覆盖 WorkBuddy 与多平台账号的单号和批量设置；面板优先级输入新增「置顶 -99」「高优先 -1」「默认 0」「备用 +10」快捷预设，账号表格新增可排序的优先级列，卡片视图下拉支持按优先级排序（[#29](https://github.com/yreidev/workbuddy2api-panel/issues/29)），详见[网关与选号](gateway.md)与[管理面板](panel.md)。
+- 面板大号池分页与分域统计：为 WorkBuddy 账号、多平台账号、平台历史累计用量、到期提醒明细、代理列表、积分构成账号对比、逐包明细与平台额度全面补齐分页（常规列表默认每页 24 项，明细与平台额度默认每页 12 项，每页条数记在浏览器，切换筛选自动回首页，平台额度仅按当前页查询缺少缓存的账号）；多选统一为「全选本页 / 取消本页 → 选择全部 N 个 → 取消全选」且翻页保留勾选；同时存在国内版与国际版账号时，账号池与积分构成页展示两域各自的账号数、可用数与剩余 / 总积分并支持点击切换地区筛选；积分到期分布柱状图超过 12 个活跃账号时自动折叠其余系列（[#31](https://github.com/yreidev/workbuddy2api-panel/issues/31)），详见[管理面板](panel.md)与[按号代理与代理池](proxy.md)。
+- 实验接入「商汤小浣熊 国内（`raccoon:cn`）」上游（官方桌面端 `1.3.2`），支持双运行时指纹模拟、全部三协议入口的流式／非流式文本、思考档位规范化与客户端工具调用、模型目录与积分余额查询；面板支持 Loopback 网页授权、微信扫码登录与官方凭证导入、桌面端登录奖励与手动「领移动分」按钮及 `22:00` 保活续期（受验证码保护的签到与短信登录不自动执行；令牌长期轮换、微信扫码端到端与移动分延迟风控回扣仍待更多反馈，[#25](https://github.com/yreidev/workbuddy2api-panel/issues/25)），详见[多平台上游](multi-platform.md)与[官方客户端对照](official-client.md)。
+- 模型路由（`model_routes`）新增有序多目标候选池（`targets`，兼容单目标 `target`）、单 `*` 前缀捕获映射（如 `trae:*`）与「覆盖目录模型」（`override_catalog`）开关：支持触发 `6004` 模型级限额、套餐无权或渠道满载时在同次请求内自动顺延至下一候选，首包发出或已建计费会话后锁死防重复扣费；不含 `*` 且对当前调用者可见的精确路由名自动透出到 `GET /v1/models`（附 `routed_to`）；面板支持添加、排序备选目标与「试一下」实时预览展开链（[#20](https://github.com/yreidev/workbuddy2api-panel/issues/20)、[#21](https://github.com/yreidev/workbuddy2api-panel/issues/21)、[#24](https://github.com/yreidev/workbuddy2api-panel/issues/24)），详见[配置](configuration.md#模型路由)与[接口说明](api.md#模型路由)。
+- 新增渠道级禁用模型（`models.blocked`）与账号分组级「这组号不接的模型」（`blocked_models`），支持 `*` 通配且保存即生效；`/v1/models` 自动过滤当前密钥范围内全部可用账号均确定性拒接的模型；「模型与档位 → 模型能力」及平台账号详情抽屉新增「显示已屏蔽」筛选开关（默认关闭隐藏），并联动过滤测活、屏蔽与路由候选下拉（[#20](https://github.com/yreidev/workbuddy2api-panel/issues/20)、[#21](https://github.com/yreidev/workbuddy2api-panel/issues/21)），详见[配置](configuration.md#隐藏模型与渠道级禁用)与[管理面板](panel.md)。
+- Qoder / Trae 首包前遇到明确套餐或模型无权错误（如 `MODEL_PAID_CONFIRM_REQUIRED`、`10404`、`100403`）时，自动将该模型记入账号 `auto_blocked_models` 并当场换号（不冷却整号）；Qoder 配额耗尽码（`110`、`112`–`119`、`122`）对齐官方 CLI 按 `429` 冷却换号（[#20](https://github.com/yreidev/workbuddy2api-panel/issues/20)）。
+- 面板「配置 → 定时任务」新增 Token 保活「提前续期窗口」（`schedule.keepalive_renew_before`，默认 `168h`）及「任务间隔与随机抖动」配置（`task_slot_jitter`、`task_kind_stagger`、`task_account_delay`、`task_account_jitter`，保存即生效，设 `0` 可关闭），定时保活默认仅刷新距过期不足 7 天或无到期时间的账号（[#22](https://github.com/yreidev/workbuddy2api-panel/issues/22)），详见[配置](configuration.md)与[定时任务](tasks.md)。
+- 面板「密钥」页新增只读「管理员密钥」用量卡片，按北京时间零点展示今日与累计的请求次数、已知 Token 及按平台单位隔离的扣费积分；管理员与客户端密钥均支持一键跳转至 `#/usage?key=...` 按密钥筛选明细（[#13](https://github.com/yreidev/workbuddy2api-panel/issues/13)），详见[管理面板](panel.md)。
+- Trae 国内版账号（`traework:cn`／`traecode:cn`，同账号双通道只签一次）支持每日自动与手动签到（含「Trae 一键签到」、批量签到、领取后刷新官方额度并解除临时冷却）；Qoder 因官方自 2026-11-19 取消免费号每日领分且受设备风控限制暂不接入（[#14](https://github.com/yreidev/workbuddy2api-panel/issues/14)），详见[多平台上游](multi-platform.md)与[定时任务](tasks.md)。
+- `/v1/models` 补充 `modalities` 与 `supported_reasoning_levels` 字段以兼容 Magpie 等按通用字段识别能力的客户端，原有 `supports_images` 与 `reasoning_supported_efforts` 保持不变（[#15](https://github.com/yreidev/workbuddy2api-panel/issues/15)），详见[接口说明](api.md)。
+
+### 变更
+
+- 区分 `socks5://` 与 `socks5h://` 解析语义：在网关环境变量代理、代理池与出口探测中，`socks5://` 改为网关本地解析域名（IPv4 优先、IPv6 兜底，多 IP 失败自动回退），`socks5h://` 保持由代理解析，隧道内 HTTP `Host`、TLS SNI 与证书校验均沿用原域名；面板「代理池」批量导入新增 `SOCKS5（本地解析）` 与 `SOCKS5H（代理解析）` 默认协议选项，多选后可在底部一键切换（保留原密码并立即重测，与已有代理冲突时整批撤回）；端口实际返回 HTTP 响应时补充中文排查提示（尚未经真实代理连接官方上游实测，[#28](https://github.com/yreidev/workbuddy2api-panel/issues/28)），详见[按号代理与代理池](proxy.md)、[配置](configuration.md)与[部署](deployment.md)。
+- 优化大号池前后端性能：后端代理视图与账号代理映射建立索引，消除随账号与代理数量平方增长的查询开销；账号池与代理页按规模自适应放宽轮询间隔（5 秒 / 15 秒 / 30 秒），仅在存在冷却或限流倒计时时按秒刷新（[#31](https://github.com/yreidev/workbuddy2api-panel/issues/31)）。
+- 同步各平台官方客户端默认请求身份：WorkBuddy 国内版更新至 `5.13.1`（内置 CLI `2.185.0`，对话与联网搜索补齐 `X-Agent-Core: agent-cli`，登录补齐设备身份头，双域对话 `X-Stainless-Package-Version` 升级至 `7.39.0`），WorkBuddy 国际版更新至 `5.12.5`（内置 CLI 保持 `2.181.0`，并将国际版签到下发的一次性免费积分包 `TCACA_code_053_E7ena9i4Ov` 纳入免费／一次性包分类），Trae 国内版更新至 `3.4.36`（构建 `2.3.118016`），Qoder 双域 CLI 与 Linux 原生 UMID 提取包更新至 `1.1.112`，详见[官方客户端对照](official-client.md)。
+- 上游返回模型池使用限额（业务码 `14024`）时，仅冷却该账号对应的单个模型并自动换号，不再把整号按余额耗尽停用，详见[网关与选号](gateway.md#错误分类与账号处置)。
+- 整理管理面板全站 11 个页面的桌面端、移动端及深色模式排版与交互（保留原版浅冷灰画布、浮起卡片质感、柔和彩底徽章与彩色胶囊图表）：压缩账号池首屏、积分到期提醒默认折叠为单行临期摘要、筛选条件与状态筛选同步到地址栏、低频及高危单号操作收进更多菜单、代理池展示正在等待代理的具体账号名；「积分构成」保持按账号分色并在左轴以红／橙突出临期批次，详见[管理面板](panel.md)。
+- 开启跨域负载均衡时，`/v1/models` 中不带前缀的同名模型仅声明各可选域共有的视觉与思考档位能力，避免请求被分到不支持的域；需要某域特有能力时请选带 `cn:`／`global:` 前缀的模型（[#15](https://github.com/yreidev/workbuddy2api-panel/issues/15)）。
+
+### 修复
+
+- 修复单号签到失败在查到余额时被误报为成功、部分非「已签到」业务错误或句中片段被误判为今日已签（兼容国际版重复签到返回的业务码 `10001`「今天已签到，请明天再来」），以及 `login.sh` 国际版登录仍向国内站发起签到的问题，并兼容签到接口返回 `daily_credit` 与 `bonus_credit` 时的积分统计回落（[#30](https://github.com/yreidev/workbuddy2api-panel/issues/30)）。
+- 修复面板积分统计将已禁用账号的缓存余量计入汇总的问题：账号池顶部积分合计、积分到期提醒与「积分构成」（含 `GET /panel/api/packages`）均排除已禁用账号及已停止派发的 Trae／Qoder 账号（存在禁用号时注明「不含已禁用」），账号恢复后自动刷新（[#26](https://github.com/yreidev/workbuddy2api-panel/issues/26)）。
+- 修复一次性刷新令牌因超时／5xx 重发、资料同步失败或并发轮换被重放吊销导致 `12153` 的问题：拿到新令牌后立即落盘保存，仅在请求未发出的连接失败或 `429` 时安全重试，避免高并发前后脚重复轮换（[#22](https://github.com/yreidev/workbuddy2api-panel/issues/22)）。
+- 修复 Trae 国内版签到因沿用网页端协议与 UUIDv4 设备 ID 稳定报 `code=9004`／`9074` 的问题：对齐官方桌面端协议，新授权默认生成 16 位数字 `device_id`，已有旧账号可重登或在「账号池 → 设置」中粘贴本地客户端 `did`（每台设备每日限签 1 个账号，同设备签第 2 个号提示 `code=9095`，[#19](https://github.com/yreidev/workbuddy2api-panel/issues/19)）。
+- 修复孤立 DSML 结束标签透出正文或导致空回复回合静默空转的问题：已有可见正文或工具调用时自动剥离，整条空回复按上游流异常收尾（Responses 返回 `response.failed`、Anthropic 返回 `error`、非流式返回 `502`），不冷却账号并退还密钥次数（[#16](https://github.com/yreidev/workbuddy2api-panel/issues/16)）。
+- 修复跨时区时间写入用量账本时的本地时区对齐问题（如 UTC 环境下写入北京时间样本不再产生 8 小时入桶偏移）。
+- 修复面板导入与扫码登录新增 WorkBuddy 国内个人号时顺带签到未标「今日已签」、幂等提示阻断弹窗关闭与初始余额未同步快过期积分及最早到期批次的问题；同步修复「积分构成 → 积分到期分布」悬停提示卡片被滚动容器裁剪（[#17](https://github.com/yreidev/workbuddy2api-panel/issues/17)）、1440px 宽屏表格右侧裁切、用量均值标签遮挡柱体、移动端导航抽屉与配置标签栏排版、单号改绑代理未回显当前已绑池、详情抽屉误点遮罩丢草稿、整号解冻残留冷却文案及运行日志级别高亮区分大小写等问题。
+
 ## [1.16.0-beta.15] - 2026-12-16
 
 预发布测试版，原有账号凭证、密钥与日志数据原样保留。升级注意：存量 `socks5://` 代理（含代理池与环境变量）自本版起改为由网关本地解析域名（对齐 `curl`），如需保留由代理解析域名的原行为，请改用 `socks5h://`（面板「代理池」支持多选后一键切换并自动重测）。Docker 镜像仅推送完整版本标签 `1.16.0-beta.15`，固定下载链接与 `latest` 仍指向最近的正式版；面板将更新通道切至 `prerelease` 后可检测并一键更新本版本。
