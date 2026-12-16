@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
-import { useMemo, useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import { Ellipsis } from '@gravity-ui/icons'
 import { Button, Chip, Disclosure, Drawer, Dropdown, Label, ProgressBar, Surface, Switch, toast, useMediaQuery } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -13,43 +13,43 @@ import { isProviderAccountModelBlocked, providerCheckinDoneToday, providerChecki
 import { post } from '../../lib/api'
 import { fmtLocalDateTime, formatTokenCount } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
-import { blockedFromConfig, hiddenFromConfig, hiddenModelSet } from '../../lib/models'
 import { quotaNumber } from '../../lib/providerQuota'
-import { qk, useConfig, useProviderQuota } from '../../lib/queries'
+import { qk, useProviderQuota } from '../../lib/queries'
 import { targetName } from '../../lib/targets'
 import type { Group, ProviderAccount, ProviderCheckinStatus, ProxyAccount, RaccoonRewardStatus } from '../../lib/types'
 import { AccountCardLayout } from './AccountCardLayout'
 import { LivenessLine } from './AccountCells'
 
-export function ProviderAccountCard({ account: a, usage, now, groups, proxy, selected, busy, onSelect, onEdit, onTest, onRemove, onRefreshModels }: {
+export const ProviderAccountCard = memo(function ProviderAccountCard({ account: a, usage, now, groups, groupNames, channelBlocked, hidden, proxy, selected, busy, onSelectId, onEditAccount, onTestAccount, onRemoveAccount, onRefreshModels }: {
   account: ProviderAccount
   usage?: ProviderCardUsage
   now: number
   groups: Group[]
+  groupNames: ReadonlyMap<string, string>
+  channelBlocked: readonly string[]
+  hidden: ReadonlySet<string>
   proxy?: ProxyAccount
   selected: boolean
   busy: boolean
-  onSelect: (value: boolean) => void
-  onEdit: () => void
-  onTest: () => void
-  onRemove: () => void
-  onRefreshModels: (target: string) => void
+  onSelectId: (id: string, value: boolean) => void
+  onEditAccount: (account: ProviderAccount) => void
+  onTestAccount: (account: ProviderAccount) => void
+  onRemoveAccount: (account: ProviderAccount) => void
+  onRefreshModels: (accountId: string, target: string) => void
 }) {
   const [open, setOpen] = useState(false)
-  const [showBlockedModels, setShowBlockedModels] = useState(false)
   const [checkingIn, setCheckingIn] = useState(false)
   const [claimingMobileReward, setClaimingMobileReward] = useState(false)
   const qc = useQueryClient()
-  const wide = useMediaQuery('(min-width: 640px)')
-  const config = useConfig()
-  const channelBlocked = useMemo(() => (config.data ? blockedFromConfig(config.data.config) : []), [config.data])
-  const hidden = useMemo(() => hiddenModelSet(config.data ? hiddenFromConfig(config.data.config) : []), [config.data])
+  const onSelect = useCallback((value: boolean) => onSelectId(a.account_id, value), [onSelectId, a.account_id])
+  const onEdit = useCallback(() => onEditAccount(a), [onEditAccount, a])
+  const onTest = useCallback(() => onTestAccount(a), [onTestAccount, a])
+  const onRemove = useCallback(() => onRemoveAccount(a), [onRemoveAccount, a])
   const visibleModels = useMemo(
     () => a.models.filter((m) => !isProviderAccountModelBlocked(m.id, a, { channelBlocked, hidden, groups, includeAuto: true })),
     [a, channelBlocked, hidden, groups],
   )
   const blockedModelCount = a.models.length - visibleModels.length
-  const shownModels = showBlockedModels ? a.models : visibleModels
   const quota = useProviderQuota(a)
   const canCheckin = supportsProviderCheckin(a.targets)
   const doneToday = providerCheckinDoneToday(a.last_checkin, now)
@@ -100,7 +100,7 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
   const requests = usage?.requests ?? 0
   const failed = usage?.failed ?? 0
   const tokens = usage?.tokensKnown ? formatTokenCount(usage.tokens) + ' tok' : 'Token 未知'
-  const groupNames = a.groups.map((id) => groups.find((g) => g.id === id)?.name ?? id).join('、')
+  const groupLabel = a.groups.map((id) => groupNames.get(id) ?? id).join('、')
 
   return <>
     <AccountCardLayout name={a.name} ring={ring} selected={selected} onSelect={onSelect} onOpen={() => setOpen(true)}
@@ -160,7 +160,7 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
       ) : (
         <span className="text-xs text-muted">暂无调用记录</span>
       )}
-      {groupNames && <p className="text-xs text-muted">分组：{groupNames}</p>}
+      {groupLabel && <p className="text-xs text-muted">分组：{groupLabel}</p>}
       {a.proxy_id && <p className="break-all text-xs text-muted">代理：{proxy?.proxy_name || a.proxy_id}</p>}
       <LivenessLine a={a} now={now} />
       {canCheckin && a.last_checkin && (
@@ -175,7 +175,84 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
       )}
     </AccountCardLayout>
 
-    <Drawer.Backdrop isOpen={open} onOpenChange={setOpen}>
+    {open && (
+      <ProviderAccountDrawer
+        account={a}
+        targets={targets}
+        proxy={proxy}
+        cooling={cooling}
+        canCheckin={canCheckin}
+        doneToday={doneToday}
+        checkingIn={checkingIn}
+        runCheckin={runCheckin}
+        canMobileReward={canMobileReward}
+        mobileRewardClaimed={mobileRewardClaimed}
+        claimingMobileReward={claimingMobileReward}
+        runMobileReward={runMobileReward}
+        quota={quota}
+        visibleModels={visibleModels}
+        blockedModelCount={blockedModelCount}
+        channelBlocked={channelBlocked}
+        hidden={hidden}
+        groups={groups}
+        busy={busy}
+        onRefreshModels={(target) => onRefreshModels(a.account_id, target)}
+        onClose={() => setOpen(false)}
+      />
+    )}
+  </>
+})
+
+function ProviderAccountDrawer({
+  account: a,
+  targets,
+  proxy,
+  cooling,
+  canCheckin,
+  doneToday,
+  checkingIn,
+  runCheckin,
+  canMobileReward,
+  mobileRewardClaimed,
+  claimingMobileReward,
+  runMobileReward,
+  quota,
+  visibleModels,
+  blockedModelCount,
+  channelBlocked,
+  hidden,
+  groups,
+  busy,
+  onRefreshModels,
+  onClose,
+}: {
+  account: ProviderAccount
+  targets: string
+  proxy?: ProxyAccount
+  cooling: boolean
+  canCheckin: boolean
+  doneToday: boolean
+  checkingIn: boolean
+  runCheckin: () => Promise<void>
+  canMobileReward: boolean
+  mobileRewardClaimed: boolean
+  claimingMobileReward: boolean
+  runMobileReward: () => Promise<void>
+  quota: ReturnType<typeof useProviderQuota>
+  visibleModels: ProviderAccount['models']
+  blockedModelCount: number
+  channelBlocked: readonly string[]
+  hidden: ReadonlySet<string>
+  groups: Group[]
+  busy: boolean
+  onRefreshModels: (target: string) => void
+  onClose: () => void
+}) {
+  const wide = useMediaQuery('(min-width: 640px)')
+  const [showBlockedModels, setShowBlockedModels] = useState(false)
+  const shownModels = showBlockedModels ? a.models : visibleModels
+  return (
+    <Drawer.Backdrop isOpen onOpenChange={(v) => { if (!v) onClose() }}>
       <Drawer.Content placement={wide ? 'right' : 'bottom'}>
         <Drawer.Dialog className={wide ? 'w-[440px] max-w-full' : 'max-h-[88dvh]'}>
           {wide ? <Drawer.CloseTrigger /> : <Drawer.Handle />}
@@ -250,9 +327,9 @@ export function ProviderAccountCard({ account: a, usage, now, groups, proxy, sel
               </div>
             </section>
           </Drawer.Body>
-          <Drawer.Footer><Button size="sm" variant="secondary" onPress={() => setOpen(false)}>关闭</Button></Drawer.Footer>
+          <Drawer.Footer><Button size="sm" variant="secondary" onPress={onClose}>关闭</Button></Drawer.Footer>
         </Drawer.Dialog>
       </Drawer.Content>
     </Drawer.Backdrop>
-  </>
+  )
 }

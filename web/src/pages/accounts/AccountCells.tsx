@@ -7,7 +7,6 @@ import { Chip, ProgressBar } from '@heroui/react'
 import { activeRateLimits, creditPercent, groupLine, isUnlimited, livenessSummary, rateLimitInfo, type Health } from '../../lib/accounts'
 import { chargeText } from '../../lib/billing'
 import { ago, dateTime, dur, formatLatency, formatRate, formatTokenCount, fmtTok, timeMs, until } from '../../lib/format'
-import { useGroups } from '../../lib/queries'
 import type { Account, ProxyAccount } from '../../lib/types'
 import { Hint } from '../../components/Hint'
 
@@ -58,9 +57,8 @@ export function HealthChip({ health, now }: { health: Health; now: number }) {
 }
 
 /** 号的分组和优先级：「分组 主力、备用 · 优先级 -1」；没分组、优先级是 0 时不显示 */
-export function GroupLine({ a, className = '' }: { a: Account; className?: string }) {
-  const groups = useGroups().data
-  const text = groupLine(a, (id) => groups?.find((g) => g.id === id)?.name)
+export function GroupLine({ a, groupNames, className = '' }: { a: Account; groupNames?: ReadonlyMap<string, string>; className?: string }) {
+  const text = groupLine(a, (id) => groupNames?.get(id))
   return text ? <span className={`truncate text-xs leading-5 text-muted ${className}`}>{text}</span> : null
 }
 

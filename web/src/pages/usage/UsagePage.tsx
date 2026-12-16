@@ -93,7 +93,7 @@ export function UsagePage() {
           <CreditHistory data={d} />
         </>
       )}
-      {providerUsage.length > 0 && <ProviderUsagePanel usage={providerUsage} />}
+      {providerUsage.length > 0 && <ProviderUsagePanel filterKey={JSON.stringify([target, key])} usage={providerUsage} />}
     </>
   )
 }

@@ -56,18 +56,29 @@ export const qk = {
   version: ['version'] as const,
 }
 
-/** 总览（账号池）：账号池页 5 秒一刷，其余页面只给侧栏状态用，30 秒一刷 */
-export function useOverview(intervalMs = 30_000) {
+/** 按号池规模放宽轮询间隔：小号池 5s，50+ 号 15s，200+ 号 30s，避免大号池高频整表刷新导致卡顿 */
+export function adaptivePoolPollMs(count: number, baseMs = 5_000): number {
+  if (count >= 200) return Math.max(baseMs, 30_000)
+  if (count >= 50) return Math.max(baseMs, 15_000)
+  return baseMs
+}
+
+/** 总览（账号池）：账号池页按规模自适应 5–30 秒一刷，其余页面只给侧栏状态用，30 秒一刷 */
+export function useOverview(intervalMs: number | ((data: Overview | undefined) => number) = 30_000) {
   return useQuery({
     queryKey: qk.overview,
     queryFn: () => api<Overview>('overview'),
-    refetchInterval: intervalMs,
+    refetchInterval: typeof intervalMs === 'function' ? (q) => intervalMs(q.state.data) : intervalMs,
   })
 }
 
 /** 新平台账号、缓存目录与用量；只读网关状态，不触发上游请求。 */
-export function useProviders(intervalMs = 30_000) {
-  return useQuery({ queryKey: qk.providers, queryFn: () => api<ProvidersResp>('providers'), refetchInterval: intervalMs })
+export function useProviders(intervalMs: number | ((data: ProvidersResp | undefined) => number) = 30_000) {
+  return useQuery({
+    queryKey: qk.providers,
+    queryFn: () => api<ProvidersResp>('providers'),
+    refetchInterval: typeof intervalMs === 'function' ? (q) => intervalMs(q.state.data) : intervalMs,
+  })
 }
 
 /** 纯 WorkBuddy 面板沿用原布局；已移除的新平台账号仍可有历史用量。 */
@@ -275,14 +286,14 @@ export function useGroups() {
  * 代理池（只读网关内存）：代理页 5 秒一刷（健康检查、出口 IP 在后台变）；绑定、登录选池的弹窗打开时查一次。
  * 没装代理池（501）时返回 null，弹窗里就不显示选池。
  */
-export function useProxies(intervalMs: number | false = false, enabled = true) {
+export function useProxies(intervalMs: number | false | ((data: ProxiesResp | null | undefined) => number | false) = false, enabled = true) {
   return useQuery({
     queryKey: qk.proxies,
     queryFn: () => api<ProxiesResp>('proxies').catch((e: unknown) => {
       if (e instanceof ApiError && e.status === 501) return null
       throw e
     }),
-    refetchInterval: intervalMs,
+    refetchInterval: typeof intervalMs === 'function' ? (q) => intervalMs(q.state.data) : intervalMs,
     enabled,
   })
 }

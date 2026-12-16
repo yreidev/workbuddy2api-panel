@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
-import { useState, type ReactNode } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import { Confirm } from './Feedback'
 
 interface Ask {
@@ -21,9 +21,9 @@ export function useConfirm() {
   const [open, setOpen] = useState(false)
   const [req, setReq] = useState<Ask>({ title: '', body: '', onConfirm: () => {} })
   const el = <Confirm open={open} onClose={() => setOpen(false)} {...req} />
-  const ask = (r: Ask) => {
+  const ask = useCallback((r: Ask) => {
     setReq(r)
     setOpen(true)
-  }
+  }, [])
   return [el, ask] as const
 }

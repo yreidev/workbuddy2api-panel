@@ -302,17 +302,40 @@ func unavailableSince(px *Proxy, now time.Time) time.Time {
 // gateLocked 号现在为什么不能出站，能出站返回 ""。面板按原因开头的几个字分类（「没绑代理」「等代理」
 // 「代理「…」已到期」「代理「…」连不上」，见 web/src/lib/accounts.ts 的 blockedLabel），改文案要一起改。
 func (r *Registry) gateLocked(acc *account, now time.Time) string {
-	b := acc.b
+	var px *Proxy
+	var pl *Pool
+	if acc.b.ID != "" {
+		px = r.proxyLocked(acc.b.ID)
+	}
+	if px == nil && acc.b.Pool != "" {
+		pl = r.poolLocked(acc.b.Pool)
+	}
+	return r.gateReasonLocked(acc.b, px, pl, now)
+}
+
+// 批量生成视图或重算出站状态时只建一次索引，不给单号请求增加开销。
+func (r *Registry) bindingIndexLocked() (map[string]*Proxy, map[string]*Pool) {
+	pxs := make(map[string]*Proxy, len(r.proxies))
+	for _, px := range r.proxies {
+		pxs[px.ID] = px
+	}
+	pools := make(map[string]*Pool, len(r.pools))
+	for _, pl := range r.pools {
+		pools[pl.ID] = pl
+	}
+	return pxs, pools
+}
+
+func (r *Registry) gateReasonLocked(b auth.ProxyBinding, px *Proxy, pl *Pool, now time.Time) string {
 	if b.Empty() {
 		if r.settings.RequireBound {
 			return "没绑代理（开着「只许走号的代理」）"
 		}
 		return ""
 	}
-	px := r.proxyLocked(b.ID)
 	if px == nil {
 		name := b.Pool
-		if pl := r.poolLocked(b.Pool); pl != nil {
+		if pl != nil {
 			name = pl.Name
 		}
 		return fmt.Sprintf("等代理：池「%s」里没有可用的空位", name)
@@ -332,8 +355,9 @@ type gateChange struct{ uid, reason string }
 func (r *Registry) diffGatesLocked() []gateChange {
 	now := r.now()
 	var out []gateChange
+	pxs, pools := r.bindingIndexLocked()
 	for _, acc := range r.sortedAccountsLocked() {
-		g := r.gateLocked(acc, now)
+		g := r.gateReasonLocked(acc.b, pxs[acc.b.ID], pools[acc.b.Pool], now)
 		if r.gates[acc.uid] != g {
 			out = append(out, gateChange{acc.uid, g})
 			if g == "" {

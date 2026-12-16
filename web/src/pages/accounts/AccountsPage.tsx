@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 import { Button, Card, Label, SearchField } from '@heroui/react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
-import { accountHealth, NO_GROUP, type StatusFilter } from '../../lib/accounts'
+import { NO_GROUP, summarizeAccountStates, summarizeWorkBuddyByRealm, type StatusFilter } from '../../lib/accounts'
 import { filterAccountPool, matchesPoolTarget } from '../../lib/accountPool'
-import { hasProviderData, useGroups, useOverview, useProviders } from '../../lib/queries'
+import { adaptivePoolPollMs, hasProviderData, useGroups, useOverview, useProviders } from '../../lib/queries'
 import type { Group, Overview, ProvidersResp } from '../../lib/types'
 import { Empty, Loaded } from '../../components/Feedback'
 import { TargetSelect } from '../../components/TargetSelect'
@@ -23,17 +23,17 @@ const PRODUCTS = [
 const REGIONS = [{ id: 'all', name: '全部地区' }, { id: 'cn', name: '国内' }, { id: 'global', name: '国际' }]
 
 export function AccountsPage() {
-  const overview = useOverview(5000)
-  const providers = useProviders(5000)
+  const overview = useOverview((d) => adaptivePoolPollMs(d?.total ?? 0, 5000))
+  const providers = useProviders((d) => adaptivePoolPollMs(d?.accounts.length ?? 0, 5000))
   const groups = useGroups()
   return <Loaded query={overview} rows={6}>{(data) => (
     <Loaded query={providers}>{(platforms) => (
-      <Loaded query={groups}>{(g) => <AccountPool data={data} platforms={platforms} groups={g} fetchedAt={overview.dataUpdatedAt} />}</Loaded>
+      <Loaded query={groups}>{(g) => <AccountPool data={data} platforms={platforms} groups={g} fetchedAt={overview.dataUpdatedAt} providersFetchedAt={providers.dataUpdatedAt} />}</Loaded>
     )}</Loaded>
   )}</Loaded>
 }
 
-function AccountPool({ data, platforms, groups, fetchedAt }: { data: Overview; platforms: ProvidersResp; groups: Group[]; fetchedAt: number }) {
+function AccountPool({ data, platforms, groups, fetchedAt, providersFetchedAt }: { data: Overview; platforms: ProvidersResp; groups: Group[]; fetchedAt: number; providersFetchedAt: number }) {
   const navigate = useNavigate({ from: '/accounts' })
   const search = useSearch({ from: '/accounts' })
   const product = search.product ?? 'all'
@@ -67,12 +67,15 @@ function AccountPool({ data, platforms, groups, fetchedAt }: { data: Overview; p
 
   const group = groupPick === NO_GROUP || groups.some((g) => g.id === groupPick) ? groupPick : ''
   const workBuddyOnly = !hasProviderData(platforms)
-  const filter = { product: workBuddyOnly ? 'all' : product, region, query, group }
-  const allWorkBuddy = data.accounts ?? []
-  const shown = filterAccountPool(allWorkBuddy, platforms.accounts, filter)
+  const filter = useMemo(() => ({ product: workBuddyOnly ? 'all' : product, region, query, group }), [workBuddyOnly, product, region, query, group])
+  const allWorkBuddy = useMemo(() => data.accounts ?? [], [data.accounts])
+  const shown = useMemo(() => filterAccountPool(allWorkBuddy, platforms.accounts, filter), [allWorkBuddy, platforms.accounts, filter])
+  const mixed = useMemo(() => allWorkBuddy.some((a) => a.realm === 'global') && allWorkBuddy.some((a) => a.realm !== 'global'), [allWorkBuddy])
+  const realmSummary = useMemo(() => mixed ? summarizeWorkBuddyByRealm(shown.acrossRegions, fetchedAt) : undefined, [mixed, shown.acrossRegions, fetchedAt])
+  const filterKey = JSON.stringify(filter)
   const clear = () => setSearchPatch({ product: 'all', region: 'all', q: '', group: '', status: 'all' })
   const hasAnyFilter = !!(query.trim() || product !== 'all' || region !== 'all' || group || status !== 'all')
-  const showRegion = !workBuddyOnly || region !== 'all' || new Set(allWorkBuddy.map((a) => a.realm || 'cn')).size > 1
+  const showRegion = !workBuddyOnly || region !== 'all' || mixed
   const showGroup = !workBuddyOnly || groups.length > 0 || group !== ''
   const filters = <>
     <SearchField className="w-full sm:w-64" value={query} onChange={setQuery}>
@@ -89,22 +92,31 @@ function AccountPool({ data, platforms, groups, fetchedAt }: { data: Overview; p
   if (workBuddyOnly) {
     return (
       <WorkBuddyAccounts
+        filterKey={filterKey}
         data={data}
         fetchedAt={fetchedAt}
         status={status}
         onStatusChange={setStatus}
+        region={region}
+        onRegionChange={setRegion}
+        realmSummary={realmSummary}
         workBuddyOnly={{ filters, accounts: shown.workbuddy, clear, groupPanel }}
       />
     )
   }
   const total = allWorkBuddy.length + platforms.accounts.length
   const visible = shown.workbuddy.length + shown.providers.length
-  const health = shown.workbuddy.map((a) => accountHealth(a, fetchedAt).state)
+  const showWorkBuddy = shown.workbuddy.length > 0 || (mixed && (product === 'workbuddy' || (product === 'all' && shown.acrossRegions.length > 0)))
+  const wbCounts = summarizeAccountStates(shown.workbuddy, fetchedAt)
   const wb: Overview = {
-    ...data, accounts: shown.workbuddy, total: shown.workbuddy.length,
-    healthy: health.filter((s) => s === 'ok').length, cooling: health.filter((s) => s === 'cooling').length,
-    disabled: health.filter((s) => s === 'disabled').length, paused: health.filter((s) => s === 'paused').length,
-    proxy_blocked: health.filter((s) => s === 'blocked').length,
+    ...data,
+    accounts: shown.workbuddy,
+    total: wbCounts.total,
+    healthy: wbCounts.healthy,
+    cooling: wbCounts.cooling,
+    disabled: wbCounts.disabled,
+    paused: wbCounts.paused,
+    proxy_blocked: wbCounts.blocked,
   }
   const traeCount = platforms.accounts.filter((a) => a.targets.some((t) => t.startsWith('trae'))).length
   const qoderCount = platforms.accounts.filter((a) => a.targets.some((t) => t.startsWith('qoder:'))).length
@@ -139,17 +151,21 @@ function AccountPool({ data, platforms, groups, fetchedAt }: { data: Overview; p
     </Card>
 
     {!total ? <Empty title="账号池是空的">点击右上角「添加账号」，选择产品与地区后完成授权或导入。</Empty>
-      : !visible && <Empty title="没有符合条件的账号" action={<Button size="sm" variant="secondary" onPress={clear}>清除筛选</Button>} />}
-    {shown.workbuddy.length > 0 && (
+      : !visible && !showWorkBuddy && <Empty title="没有符合条件的账号" action={<Button size="sm" variant="secondary" onPress={clear}>清除筛选</Button>} />}
+    {showWorkBuddy && (
       <WorkBuddyAccounts
+        filterKey={filterKey}
         data={wb}
         fetchedAt={fetchedAt}
         status={status}
         onStatusChange={setStatus}
+        region={region}
+        onRegionChange={setRegion}
+        realmSummary={realmSummary}
       />
     )}
-    <ProviderAccounts accounts={shown.providers} usage={usage} />
-    {usage.length > 0 && <ProviderUsagePanel usage={usage} />}
+    <ProviderAccounts accounts={shown.providers} usage={usage} fetchedAt={providersFetchedAt} filterKey={filterKey} />
+    {usage.length > 0 && <ProviderUsagePanel usage={usage} filterKey={filterKey} />}
     {groupPanel}
   </>
 }

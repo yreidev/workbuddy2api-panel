@@ -3,7 +3,7 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 // 单个账号的运维动作（签到 / 刷新余额 / 查看任务 / 测活 / 解冻 / 暂停与恢复选号 / 禁用 / 移除），账号表、手机卡片、详情抽屉共用。
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { toast } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { accountName, checkinNotice, creditsText, type CheckinResp } from '../../lib/accounts'
@@ -21,7 +21,7 @@ export function useAccountActions(openTasks: (uid: string) => void, openLiveness
   const [busy, setBusy] = useState<string | null>(null)
   const [confirmEl, ask] = useConfirm()
 
-  const exec = async (uid: string, action: Exclude<AccountAction, 'tasks' | 'liveness'>, enterprise = false) => {
+  const exec = useCallback(async (uid: string, action: Exclude<AccountAction, 'tasks' | 'liveness'>, enterprise = false) => {
     setBusy(uid + ':' + action)
     try {
       if (action === 'checkin') {
@@ -54,9 +54,9 @@ export function useAccountActions(openTasks: (uid: string) => void, openLiveness
       void qc.invalidateQueries({ queryKey: qk.overview })
       if (action === 'revive') void qc.invalidateQueries({ queryKey: qk.packages, refetchType: 'none' })
     }
-  }
+  }, [qc])
 
-  const run = (a: Account, action: AccountAction) => {
+  const run = useCallback((a: Account, action: AccountAction) => {
     if (action === 'tasks') return openTasks(a.uid)
     if (action === 'liveness') return openLiveness(a.uid)
     if (action === 'remove') {
@@ -76,7 +76,7 @@ export function useAccountActions(openTasks: (uid: string) => void, openLiveness
       })
     }
     void exec(a.uid, action, !!a.enterprise)
-  }
+  }, [ask, exec, openTasks, openLiveness])
 
   return { busy, run, confirmEl }
 }

@@ -4,20 +4,23 @@
 
 // WorkBuddy 账号池：紧凑状态与积分条（点击状态直接筛选，并在列表区显式展示当前筛选标记）+ 提醒条 +
 // 账号卡片/表格（1440px 表格无裁切）+ 批量任务 + 账号分组 + 模型锁池。
-import { useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, CreditCard, Pulse, Xmark } from '@gravity-ui/icons'
 import {
   Button, Card, Checkbox, Chip, Dropdown, Label, ListBox, Select, Table, ToggleButton, ToggleButtonGroup, useMediaQuery, type Selection, type SortDescriptor,
 } from '@heroui/react'
 import {
-  accountHealth, accountName, CARD_SORT_OPTIONS, cardSortKey, filterAccounts, parseCardSort, poolCredits, sortAccounts, type AccountSortKey, type StatusFilter,
+  accountHealth, accountName, activeRateLimits, CARD_SORT_OPTIONS, cardSortKey, filterAccounts, parseCardSort, poolCredits, sortAccounts,
+  summarizeAccountStates, type AccountSortKey, type RealmSummary, type StatusFilter,
 } from '../../lib/accounts'
 import { post } from '../../lib/api'
-import { ago } from '../../lib/format'
-import { toastError, useNow, useStartedToast, useStoredChoice } from '../../lib/hooks'
+import { ago, fmtTok } from '../../lib/format'
+import { toastError, useNow, usePagedList, useStartedToast, useStoredChoice } from '../../lib/hooks'
+import { useGroups } from '../../lib/queries'
 import type { Account, Overview, ProxyAccount } from '../../lib/types'
 import { Empty } from '../../components/Feedback'
 import { FloatingActionBar } from '../../components/FloatingActionBar'
+import { Pagination } from '../../components/Pagination'
 import { Panel } from '../../components/Panel'
 import { AccountButtons } from './AccountButtons'
 import { AccountCard } from './AccountCard'
@@ -54,15 +57,20 @@ const MORE_BATCH: { path: string; label: string; done: string }[] = [
   { path: 'keepalive_all', label: '全部保活', done: '全部保活已开始' },
 ]
 
-export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, onStatusChange, workBuddyOnly }: {
+export function WorkBuddyAccounts({ filterKey, data, fetchedAt, status: controlledStatus, onStatusChange, region = 'all', onRegionChange, realmSummary, workBuddyOnly }: {
+  filterKey: string
   data: Overview
   fetchedAt: number
   status?: StatusFilter
   onStatusChange?: (next: StatusFilter) => void
+  region?: string
+  onRegionChange?: (next: string) => void
+  realmSummary?: { cn: RealmSummary; global: RealmSummary }
   workBuddyOnly?: { filters: ReactNode; accounts: Account[]; clear: () => void; groupPanel: ReactNode }
 }) {
-  const now = useNow()
   const isDesktop = useMediaQuery('(min-width: 1024px)')
+  const groupsData = useGroups().data
+  const groupNames = useMemo(() => new Map((groupsData ?? []).map((g) => [g.id, g.name])), [groupsData])
   const [localStatus, setLocalStatus] = useState<StatusFilter>('all')
   const status = controlledStatus ?? localStatus
   const setStatus = onStatusChange ?? setLocalStatus
@@ -77,49 +85,100 @@ export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, o
 
   const px = data.proxies
   const proxiesInUse = !!px && (px.pools > 0 || px.proxies > 0 || px.require_bound)
-  const proxyOf = (uid: string): ProxyAccount | undefined => px?.accounts?.[uid]
+  const proxyOf = useCallback((uid: string): ProxyAccount | undefined => px?.accounts?.[uid], [px])
   const onBind = proxiesInUse ? (uids: string[]) => setBindUids(uids) : undefined
 
-  const accounts = useMemo(() => data.accounts || [], [data])
-  const pool = useMemo(() => poolCredits(accounts), [accounts])
-  const disabledCount = useMemo(() => accounts.filter((a) => a.disabled).length, [accounts])
-  const poolMax = pool.max
+  const accounts = useMemo(() => data.accounts || [], [data.accounts])
+  const accountByUid = useMemo(() => new Map(accounts.map((a) => [a.uid, a])), [accounts])
   const visibleAccounts = workBuddyOnly?.accounts ?? accounts
+  const summaryAccounts = workBuddyOnly ? visibleAccounts : accounts
+  const summaryCounts = useMemo(() => {
+    if (!workBuddyOnly || visibleAccounts === accounts) {
+      return {
+        total: data.total,
+        healthy: data.healthy,
+        cooling: data.cooling,
+        disabled: data.disabled,
+        paused: data.paused,
+        blocked: data.proxy_blocked ?? 0,
+      }
+    }
+    return summarizeAccountStates(visibleAccounts, fetchedAt)
+  }, [workBuddyOnly, visibleAccounts, accounts, data, fetchedAt])
+  const pool = useMemo(() => poolCredits(summaryAccounts), [summaryAccounts])
+  const disabledCount = summaryCounts.disabled
+  const poolMax = pool.max
   const rows = useMemo(
     () => sortAccounts(filterAccounts(visibleAccounts, fetchedAt, status, ''), (sort?.column as AccountSortKey) ?? null, sort?.direction === 'descending'),
     [visibleAccounts, fetchedAt, status, sort],
   )
+  const paged = usePagedList(rows, 'wb2api.accountsPageSize', JSON.stringify([filterKey, status, sort]))
+  const pageRows = paged.items
+  const pageHealth = useMemo(() => pageRows.map((a) => accountHealth(a, fetchedAt)), [pageRows, fetchedAt])
 
-  const [selection, setSelection] = useState<Selection>(new Set())
+  const detailAcct = detail ? accountByUid.get(detail) ?? null : null
+  const detailHealth = useMemo(() => (detailAcct ? accountHealth(detailAcct, fetchedAt) : null), [detailAcct, fetchedAt])
+  const needsSecondTick = useMemo(() => {
+    if ((data.model_locks?.length ?? 0) > 0) return true
+    if (detailHealth?.coolEnd != null || (detailAcct && activeRateLimits(detailAcct).some((m) => m.kind !== 'model_unavailable'))) return true
+    for (let i = 0; i < pageRows.length; i++) {
+      if (pageHealth[i].coolEnd != null) return true
+      if (activeRateLimits(pageRows[i]).some((m) => m.kind !== 'model_unavailable')) return true
+    }
+    return false
+  }, [data.model_locks, detailHealth, detailAcct, pageRows, pageHealth])
+  const now = useNow(needsSecondTick ? 1000 : 30_000)
+
+  // 多选：仅作用于当前筛选后的账号，分页下跨页保留已选项，避免每次切页丢失勾选
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const selected = useMemo(
-    () => (selection === 'all' ? rows : rows.filter((a) => selection.has(a.uid))).map((a) => a.uid),
-    [selection, rows],
+    () => rows.filter((a) => selectedIds.has(a.uid)).map((a) => a.uid),
+    [rows, selectedIds],
   )
-  const toggle = (uid: string, on: boolean) => {
-    const next = new Set(selection === 'all' ? rows.map((a) => a.uid) : selection)
-    if (on) next.add(uid)
-    else next.delete(uid)
-    setSelection(next)
-  }
-  const clearSelection = () => setSelection(new Set())
-  const byUid = (uid: string | null) => accounts.find((a) => a.uid === uid) ?? null
-  const nameOf = (uid: string) => {
-    const a = byUid(uid)
+  const pageSelection = useMemo<Selection>(
+    () => new Set(pageRows.filter((a) => selectedIds.has(a.uid)).map((a) => a.uid)),
+    [pageRows, selectedIds],
+  )
+  const pageSelectedCount = pageSelection instanceof Set ? pageSelection.size : pageRows.length
+  const toggleUid = useCallback((uid: string, on: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (on) next.add(uid)
+      else next.delete(uid)
+      return next
+    })
+  }, [])
+  const onTableSelect = useCallback((keys: Selection) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (keys === 'all') {
+        for (const a of pageRows) next.add(a.uid)
+      } else {
+        for (const a of pageRows) {
+          if (keys.has(a.uid)) next.add(a.uid)
+          else next.delete(a.uid)
+        }
+      }
+      return next
+    })
+  }, [pageRows])
+  const clearSelection = useCallback(() => setSelectedIds(new Set()), [])
+  const nameOf = useCallback((uid: string) => {
+    const a = accountByUid.get(uid)
     return a ? accountName(a) : uid.slice(0, 8)
-  }
-  const detailAcct = byUid(detail)
-  const tasksAcct = byUid(tasksOf)
-  const livenessAcct = byUid(livenessOf)
+  }, [accountByUid])
+  const tasksAcct = tasksOf ? accountByUid.get(tasksOf) ?? null : null
+  const livenessAcct = livenessOf ? accountByUid.get(livenessOf) ?? null : null
 
   const tiles: { id: StatusFilter; label: string; value: number; color?: string }[] = [
-    { id: 'all', label: workBuddyOnly ? '全部账号' : '全部', value: data.total },
-    { id: 'ok', label: '可用', value: data.healthy, color: 'text-success' },
-    { id: 'cooling', label: '冷却中', value: data.cooling, color: data.cooling > 0 ? 'text-warning' : 'text-muted' },
-    { id: 'disabled', label: '已禁用', value: data.disabled, color: data.disabled > 0 ? 'text-danger' : 'text-muted' },
-    { id: 'paused', label: '暂停选号', value: data.paused },
+    { id: 'all', label: workBuddyOnly ? '全部账号' : '全部', value: summaryCounts.total },
+    { id: 'ok', label: '可用', value: summaryCounts.healthy, color: 'text-success' },
+    { id: 'cooling', label: '冷却中', value: summaryCounts.cooling, color: summaryCounts.cooling > 0 ? 'text-warning' : 'text-muted' },
+    { id: 'disabled', label: '已禁用', value: summaryCounts.disabled, color: summaryCounts.disabled > 0 ? 'text-danger' : 'text-muted' },
+    { id: 'paused', label: '暂停选号', value: summaryCounts.paused },
   ]
-  if (proxiesInUse || data.proxy_blocked) {
-    tiles.push({ id: 'blocked', label: '因代理暂停', value: data.proxy_blocked ?? 0, color: (data.proxy_blocked ?? 0) > 0 ? 'text-warning' : 'text-muted' })
+  if (proxiesInUse || summaryCounts.blocked) {
+    tiles.push({ id: 'blocked', label: '因代理暂停', value: summaryCounts.blocked, color: summaryCounts.blocked > 0 ? 'text-warning' : 'text-muted' })
   }
   const creditSum = pool.total > 0 ? `${pool.remain} / ${pool.total}` : pool.remain
   const creditNotes = [
@@ -132,8 +191,8 @@ export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, o
 
   return (
     <>
-      {/* 紧凑状态与积分摘要条：沿用 HeroUI 浮起白卡 + 柔灰/淡蓝筛选瓦片 */}
-      <Card aria-label="WorkBuddy 状态与积分" className="px-4 py-2.5">
+      {/* 紧凑状态与积分摘要条：沿用 HeroUI 浮起白卡 + 柔灰/淡蓝筛选瓦片；国内外混池时附分域统计 */}
+      <Card aria-label="WorkBuddy 状态与积分" className="gap-2.5 px-4 py-2.5">
         <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按状态筛选">
             {tiles.map((t) => {
@@ -143,7 +202,7 @@ export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, o
                   key={t.id}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => setStatus(t.id)}
+                  onClick={() => { setStatus(t.id) }}
                   className={`inline-flex cursor-pointer items-baseline gap-1.5 rounded-xl px-2.5 py-1.5 text-left transition-colors ${
                     active
                       ? 'bg-accent-soft text-accent-soft-foreground'
@@ -177,10 +236,50 @@ export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, o
             </div>
           </div>
         </div>
+
+        {realmSummary && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-separator/70 pt-2 text-xs" role="group" aria-label="国内版与国际版分开统计">
+            <span className="text-muted">分域统计</span>
+            {([
+              { id: 'cn' as const, label: '国内版', stat: realmSummary.cn },
+              { id: 'global' as const, label: '国际版', stat: realmSummary.global },
+            ]).map(({ id, label, stat }) => {
+              const active = region === id
+              const quota = stat.creditsTotal > 0 ? `${fmtTok(stat.remain)} / ${fmtTok(stat.creditsTotal)}` : fmtTok(stat.remain)
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => { onRegionChange?.(active ? 'all' : id) }}
+                  className={`inline-flex cursor-pointer flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-xl px-2.5 py-1 text-left transition-colors tabular-nums ${
+                    active
+                      ? 'bg-accent-soft text-accent-soft-foreground'
+                      : 'bg-surface-secondary text-foreground hover:bg-default'
+                  }`}
+                >
+                  <span className="font-medium">{label}</span>
+                  <span className={active ? 'text-accent-soft-foreground/85' : 'text-muted'}>
+                    可用 <span className={active ? 'font-semibold text-accent-soft-foreground' : 'font-semibold text-success'}>{stat.healthy}</span>/{stat.total}
+                  </span>
+                  <span className={active ? 'text-accent-soft-foreground/85' : 'text-muted'}>
+                    积分 <span className={`font-mono font-semibold ${active ? 'text-accent-soft-foreground' : 'text-foreground'}`}>{quota}</span>
+                    {stat.unlimited > 0 && ` (+${stat.unlimited} 不限)`}
+                  </span>
+                </button>
+              )
+            })}
+            {region !== 'all' && onRegionChange && (
+              <Button size="sm" variant="ghost" className="h-6 min-w-0 px-2 text-xs text-muted" onPress={() => { onRegionChange('all') }}>
+                查看全部地区
+              </Button>
+            )}
+          </div>
+        )}
       </Card>
 
       <ProxyReminder warnings={px?.warnings} />
-      <ExpiryReminder accounts={accounts} />
+      <ExpiryReminder filterKey={filterKey} accounts={summaryAccounts} />
 
       <Panel
         title={
@@ -207,7 +306,7 @@ export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, o
                   variant="ghost"
                   aria-label="清除状态筛选"
                   className="size-6 min-w-6 text-muted"
-                  onPress={() => setStatus('all')}
+                  onPress={() => { setStatus('all') }}
                 >
                   <Xmark className="size-3.5" />
                 </Button>
@@ -217,16 +316,30 @@ export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, o
           <div className="flex flex-wrap items-center gap-2.5">
             {cards && rows.length > 0 && (
               <SelectionCheckbox
-                label="全选"
-                isSelected={selected.length === rows.length}
-                isIndeterminate={selected.length > 0 && selected.length < rows.length}
-                onChange={(v) => setSelection(v ? new Set(rows.map((a) => a.uid)) : new Set())}
+                label={paged.totalPages > 1 ? '全选本页' : '全选'}
+                isSelected={pageRows.length > 0 && pageSelectedCount === pageRows.length}
+                isIndeterminate={pageSelectedCount > 0 && pageSelectedCount < pageRows.length}
+                onChange={(v) => {
+                  setSelectedIds((prev) => {
+                    const next = new Set(prev)
+                    for (const a of pageRows) {
+                      if (v) next.add(a.uid)
+                      else next.delete(a.uid)
+                    }
+                    return next
+                  })
+                }}
               >
-                <span className="text-sm">全选</span>
+                <span className="text-sm">{paged.totalPages > 1 ? '全选本页' : '全选'}</span>
               </SelectionCheckbox>
             )}
+            {paged.totalPages > 1 && pageSelectedCount === pageRows.length && selected.length < rows.length && (
+              <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-accent" onPress={() => setSelectedIds(new Set(rows.map((a) => a.uid)))}>
+                选择全部 {rows.length} 个
+              </Button>
+            )}
             {cards && (
-              <Select aria-label="排序" value={cardSortKey(sort)} onChange={(k) => k != null && setSort(parseCardSort(String(k)))} className="w-36">
+              <Select aria-label="排序" value={cardSortKey(sort)} onChange={(k) => { if (k != null) { setSort(parseCardSort(String(k))) } }} className="w-36">
                 <Label className="sr-only">排序</Label>
                 <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
                 <Select.Popover>
@@ -251,34 +364,38 @@ export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, o
             )}
           </div>
         </div>
-        {accounts.length === 0 ? (
+        {accounts.length === 0 && !realmSummary ? (
           <Empty title="账号池是空的">点击右上角「添加账号」，选择产品与地区后完成授权或导入。</Empty>
+        ) : accounts.length === 0 ? (
+          <Empty title="当前筛选下没有 WorkBuddy 账号" />
         ) : rows.length === 0 ? (
           <Empty title="没有符合条件的账号" action={<Button size="sm" variant="secondary" onPress={() => { setStatus('all'); workBuddyOnly?.clear() }}>{workBuddyOnly ? '清除筛选' : '清除状态筛选'}</Button>} />
         ) : !cards ? (
           <AccountTable
-            rows={rows} fetchedAt={fetchedAt} now={now} poolMax={poolMax} sort={sort} onSort={setSort} selection={selection} onSelect={setSelection}
+            rows={pageRows} healths={pageHealth} groupNames={groupNames} now={now} poolMax={poolMax} sort={sort} onSort={(s) => { setSort(s) }} selection={pageSelection} onSelect={onTableSelect}
             busy={busy} run={run} onOpen={setDetail} proxyOf={proxyOf}
           />
         ) : (
           <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))]">
-            {rows.map((a) => (
+            {pageRows.map((a, i) => (
               <AccountCard
                 key={a.uid}
                 a={a}
-                health={accountHealth(a, fetchedAt)}
+                health={pageHealth[i]}
                 proxy={proxyOf(a.uid)}
+                groupNames={groupNames}
                 now={now}
                 poolMax={poolMax}
-                selected={selected.includes(a.uid)}
-                onSelect={(v) => toggle(a.uid, v)}
-                onOpen={() => setDetail(a.uid)}
-                busy={busy}
+                selected={selectedIds.has(a.uid)}
+                onSelectUid={toggleUid}
+                onOpenUid={setDetail}
+                busy={busy?.startsWith(a.uid + ':') ? busy : null}
                 run={run}
               />
             ))}
           </div>
         )}
+        <Pagination {...paged.controls} label="个账号" />
         <FloatingActionBar open={selected.length > 0} ariaLabel="账号批量操作">
           <ExportActions selected={selected} onClear={clearSelection} onBind={onBind && (() => onBind(selected))} nameOf={nameOf} />
         </FloatingActionBar>
@@ -289,7 +406,7 @@ export function WorkBuddyAccounts({ data, fetchedAt, status: controlledStatus, o
 
       <AccountDrawer
         account={detailAcct}
-        health={detailAcct ? accountHealth(detailAcct, fetchedAt) : null}
+        health={detailHealth}
         proxy={detailAcct ? proxyOf(detailAcct.uid) : undefined}
         now={now}
         busy={busy}
@@ -315,9 +432,10 @@ const SelectBox = ({ label }: { label: string }) => (
   </Checkbox>
 )
 
-function AccountTable({ rows, fetchedAt, now, poolMax, sort, onSort, selection, onSelect, busy, run, onOpen, proxyOf }: {
+function AccountTable({ rows, healths, groupNames, now, poolMax, sort, onSort, selection, onSelect, busy, run, onOpen, proxyOf }: {
   rows: Account[]
-  fetchedAt: number
+  healths: ReturnType<typeof accountHealth>[]
+  groupNames: ReadonlyMap<string, string>
   now: number
   poolMax: number
   sort: SortDescriptor | undefined
@@ -361,13 +479,13 @@ function AccountTable({ rows, fetchedAt, now, poolMax, sort, onSort, selection, 
             <Table.Column id="actions" className="w-32 text-right">操作</Table.Column>
           </Table.Header>
           <Table.Body>
-            {rows.map((a) => {
-              const health = accountHealth(a, fetchedAt)
+            {rows.map((a, i) => {
+              const health = healths[i]
               const prio = a.priority ?? 0
               return (
                 <Table.Row key={a.uid} id={a.uid} className="cursor-pointer">
                   <Table.Cell className="pe-0"><SelectBox label={'选择 ' + accountName(a)} /></Table.Cell>
-                  <Table.Cell><div className="flex max-w-52 flex-col"><AccountName a={a} /><GroupLine a={a} /></div></Table.Cell>
+                  <Table.Cell><div className="flex max-w-52 flex-col"><AccountName a={a} /><GroupLine a={a} groupNames={groupNames} /></div></Table.Cell>
                   <Table.Cell><StatusCell a={a} health={health} now={now} proxy={proxyOf(a.uid)} /></Table.Cell>
                   <Table.Cell className="whitespace-nowrap font-mono text-xs tabular-nums">
                     <span className={prio < 0 ? 'font-semibold text-accent' : prio > 0 ? 'text-muted' : 'text-foreground'}>{prio}</span>
@@ -381,7 +499,7 @@ function AccountTable({ rows, fetchedAt, now, poolMax, sort, onSort, selection, 
                   </Table.Cell>
                   <Table.Cell><div className="max-w-44"><UsageChips a={a} inline /></div></Table.Cell>
                   <Table.Cell className="whitespace-nowrap text-xs text-muted">{ago(a.last_success, now)}</Table.Cell>
-                  <Table.Cell><AccountButtons a={a} health={health} busy={busy} run={run} nowrap /></Table.Cell>
+                  <Table.Cell><AccountButtons a={a} health={health} busy={busy?.startsWith(a.uid + ':') ? busy : null} run={run} nowrap /></Table.Cell>
                 </Table.Row>
               )
             })}

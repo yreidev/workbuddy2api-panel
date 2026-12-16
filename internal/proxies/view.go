@@ -96,40 +96,56 @@ func (r *Registry) View() View {
 	}
 	load := r.loadLocked(now)
 	byIP := map[string][]string{}
+	proxiesByPool := make(map[string]int, len(r.pools))
+	usableByPool := make(map[string]int, len(r.pools))
 	for _, px := range r.proxies {
 		if e := px.Health.Exit; e != nil && e.IP != "" {
 			byIP[e.IP] = append(byIP[e.IP], px.Name)
 		}
+		proxiesByPool[px.Pool]++
+		if r.usableLocked(px, now) {
+			usableByPool[px.Pool]++
+		}
 	}
+	accountsByPool := make(map[string]int, len(r.pools))
+	waitingByPool := make(map[string]int, len(r.pools))
+	boundByProxy := make(map[string][]string, len(r.proxies))
+	for uid, acc := range r.accounts {
+		if acc.b.Pool != "" {
+			accountsByPool[acc.b.Pool]++
+			if acc.b.ID == "" {
+				waitingByPool[acc.b.Pool]++
+			}
+		}
+		if acc.b.ID != "" {
+			boundByProxy[acc.b.ID] = append(boundByProxy[acc.b.ID], uid)
+		}
+	}
+	for _, uids := range boundByProxy {
+		slices.Sort(uids)
+	}
+	poolByID := make(map[string]*Pool, len(r.pools))
 	for _, pl := range r.pools {
-		pv := PoolView{Pool: *pl}
+		poolByID[pl.ID] = pl
+		pv := PoolView{
+			Pool:     *pl,
+			Proxies:  proxiesByPool[pl.ID],
+			Usable:   usableByPool[pl.ID],
+			Accounts: accountsByPool[pl.ID],
+			Waiting:  waitingByPool[pl.ID],
+		}
 		pv.DefaultFor = slices.Clone(pl.DefaultFor)
-		for _, px := range r.proxies {
-			if px.Pool == pl.ID {
-				pv.Proxies++
-				if r.usableLocked(px, now) {
-					pv.Usable++
-				}
-			}
-		}
-		for _, acc := range r.accounts {
-			if acc.b.Pool == pl.ID {
-				pv.Accounts++
-				if acc.b.ID == "" {
-					pv.Waiting++
-				}
-			}
-		}
 		v.Pools = append(v.Pools, pv)
 		v.Warnings.Waiting += pv.Waiting
 	}
 	warn := time.Duration(s.ExpiryWarnDays) * 24 * time.Hour
 	for _, px := range r.proxies {
-		pv := ProxyView{ID: px.ID, Name: px.Name, URL: Masked(px.URL), Pool: px.Pool, CreatedAt: px.CreatedAt,
-			Health: px.Health, Accounts: r.boundLocked(px.ID), Usable: r.usableLocked(px, now), Expired: expired(px, now)}
-		if pv.Accounts == nil {
-			pv.Accounts = []string{}
+		bound := boundByProxy[px.ID]
+		if bound == nil {
+			bound = []string{}
 		}
+		pv := ProxyView{ID: px.ID, Name: px.Name, URL: Masked(px.URL), Pool: px.Pool, CreatedAt: px.CreatedAt,
+			Health: px.Health, Accounts: bound, Usable: r.usableLocked(px, now), Expired: expired(px, now)}
 		if u, err := url.Parse(px.URL); err == nil {
 			pv.Scheme, pv.Host = u.Scheme, u.Host
 		}
@@ -149,7 +165,7 @@ func (r *Registry) View() View {
 			pv.Expiring = !pv.Expired && e.Sub(now) <= warn
 		}
 		pv.ExitChanged = !px.Health.ExitChangedAt.IsZero() && now.Sub(px.Health.ExitChangedAt) < exitChangedRecent
-		if pl := r.poolLocked(px.Pool); pl != nil && pl.MaxPerProxy > 0 {
+		if pl := poolByID[px.Pool]; pl != nil && pl.MaxPerProxy > 0 {
 			pv.Full = load[px.ID] >= pl.MaxPerProxy
 			pv.Over = len(pv.Accounts) > pl.MaxPerProxy
 		}
@@ -173,13 +189,15 @@ func (r *Registry) AccountViews() map[string]AccountView {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
-	out := map[string]AccountView{}
+	pxs, pools := r.bindingIndexLocked()
+	out := make(map[string]AccountView, len(r.accounts))
 	for uid, acc := range r.accounts {
-		v := AccountView{Pool: acc.b.Pool, Proxy: acc.b.ID, Manual: acc.b.Manual, Blocked: r.gateLocked(acc, now)}
-		if pl := r.poolLocked(acc.b.Pool); pl != nil {
+		px, pl := pxs[acc.b.ID], pools[acc.b.Pool]
+		v := AccountView{Pool: acc.b.Pool, Proxy: acc.b.ID, Manual: acc.b.Manual, Blocked: r.gateReasonLocked(acc.b, px, pl, now)}
+		if pl != nil {
 			v.PoolName = pl.Name
 		}
-		if px := r.proxyLocked(acc.b.ID); px != nil {
+		if px != nil {
 			v.ProxyName = px.Name
 			if e := px.Health.Exit; e != nil {
 				v.ExitIP, v.ExitGeo = e.IP, e.Geo()

@@ -35,8 +35,13 @@ export function filterAccountPool(workbuddy: Account[], providers: ProviderAccou
     (!filter.group || (filter.group === NO_GROUP ? !groups.length : groups.includes(filter.group))) &&
     (!q || names.some((name) => name.toLocaleLowerCase().includes(q)))
   )
+  // 分域对比与列表共享搜索和分组，切地区时仍能看到另一域的匹配数。
+  const acrossRegions = filter.product === 'all' || filter.product === 'workbuddy'
+    ? workbuddy.filter((a) => matches(a.groups ?? [], [a.uid, a.nickname ?? '', a.note ?? '']))
+    : []
   return {
-    workbuddy: workbuddy.filter((a) => matchesPoolTarget(`workbuddy:${a.realm || 'cn'}`, filter) && matches(a.groups ?? [], [a.uid, a.nickname ?? '', a.note ?? ''])),
+    acrossRegions,
+    workbuddy: filter.region === 'all' ? acrossRegions : acrossRegions.filter((a) => (a.realm || 'cn') === filter.region),
     providers: providers.filter((a) => a.targets.some((t) => matchesPoolTarget(t, filter)) && matches(a.groups, [a.account_id, a.name])),
   }
 }

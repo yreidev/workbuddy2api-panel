@@ -6,8 +6,11 @@ package proxies
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 	"time"
+
+	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 )
 
 // TestView 「代理」页的统计和各种标记：打码地址、绑满、超上限、出口重复、和服务器出口一样、出口最近变过、
@@ -94,5 +97,50 @@ func TestView(t *testing.T) {
 	}
 	if u4 := av["u4"]; !u4.Waiting || u4.PoolName != "一" || u4.Proxy != "" || u4.Blocked != "等代理：池「一」里没有可用的空位" {
 		t.Fatalf("u4 = %+v", u4)
+	}
+}
+
+func TestAccountViewsGateConsistency(t *testing.T) {
+	r := newRegistry("")
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	r.pools = []*Pool{{ID: "p", Name: "测试池"}}
+	r.proxies = []*Proxy{
+		{ID: "ok", Name: "可用", Pool: "p"},
+		{ID: "expired", Name: "到期", Pool: "p", ExpiresAt: &now},
+		{ID: "down", Name: "离线", Pool: "p", Health: Health{State: "down", DownSince: now}},
+	}
+	for _, id := range []string{"ok", "expired", "down", "gone", ""} {
+		r.accounts[id] = &account{uid: id, b: auth.ProxyBinding{Pool: "p", ID: id}}
+	}
+	r.accounts["free"] = &account{uid: "free"}
+	for _, required := range []bool{false, true} {
+		r.settings.RequireBound = required
+		views := r.AccountViews()
+		for uid, acc := range r.accounts {
+			if v := views[uid]; v.Blocked != r.Blocked(uid) || (acc.b.Pool != "" && v.PoolName != "测试池") {
+				t.Errorf("require_bound=%v, uid=%q, view=%+v, gate=%q", required, uid, v, r.Blocked(uid))
+			}
+		}
+		if _, ok := views["free"]; ok != required || !views[""].Waiting {
+			t.Fatalf("未绑定或等待状态不符：%+v", views)
+		}
+	}
+}
+
+func BenchmarkAccountViews(b *testing.B) {
+	for _, n := range []int{500, 1000, 2000, 4000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			r := newRegistry("")
+			r.pools = []*Pool{{ID: "pool", Name: "测试池"}}
+			for i := range n {
+				id := strconv.Itoa(i)
+				r.proxies = append(r.proxies, &Proxy{ID: id, Pool: "pool", Name: id})
+				r.accounts[id] = &account{uid: id, b: auth.ProxyBinding{Pool: "pool", ID: id}}
+			}
+			for b.Loop() {
+				r.AccountViews()
+			}
+		})
 	}
 }

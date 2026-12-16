@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { toast } from '@heroui/react'
 import { errorMessage } from './api'
 import type { LogChannel } from './logs'
+import { DEFAULT_PAGE_SIZES, paginate } from './pagination'
 
 /** 记在 localStorage 里的选项（跨会话记住）；存的值不在可选范围内（选项改过）时回落默认 */
 export function useStoredChoice<T extends string>(key: string, choices: readonly T[], fallback: T) {
@@ -30,6 +31,22 @@ export function useStoredChoice<T extends string>(key: string, choices: readonly
     })
   }, [key])
   return [value, set] as const
+}
+
+/** 筛选条件变化时同步回首页。轮询只更新数据，不重置页码和勾选。 */
+export function usePagedList<T>(list: readonly T[], storageKey: string, filterKey: string, pageSizes: readonly number[] = DEFAULT_PAGE_SIZES) {
+  const [state, setState] = useState({ filterKey, page: 1 })
+  if (state.filterKey !== filterKey) setState({ filterKey, page: 1 })
+  const [size, setSize] = useStoredChoice(storageKey, pageSizes.map(String), String(pageSizes[0]))
+  const pageSize = Number(size)
+  const page = state.filterKey === filterKey ? state.page : 1
+  const slice = useMemo(() => paginate(list, page, pageSize), [list, page, pageSize])
+  const controls = {
+    total: list.length, page: slice.page, pageSize, pageSizes,
+    onPageChange: (page: number) => setState({ filterKey, page }),
+    onPageSizeChange: (n: number) => setSize(String(n)),
+  }
+  return { ...slice, controls }
 }
 
 /** 弹窗关闭时留住上一次的内容，退场动画里标题不会变空或变成别的 */

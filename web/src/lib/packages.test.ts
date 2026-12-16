@@ -5,7 +5,7 @@
 // 从 Go 端 internal/panel/frontend_test.go 平移过来的两个用例（断言值原样保留）。
 import { describe, expect, it } from 'vitest'
 import {
-  activePackageAccounts, expiryBatches, expiryReminder, mergeExpiryAccounts, missingActivePackageUids, pkAccountColorMap, pkDetailGroups, pkDetailLimit, snapshotPackageAccounts, sortExpiryRows, summarizeCreditDays,
+  activePackageAccounts, expiryBatches, expiryReminder, mergeExpiryAccounts, missingActivePackageUids, pkAccountColorMap, pkDetailGroups, pkDetailLimit, snapshotPackageAccounts, sortExpiryRows, summarizeCreditDays, summarizePackagesByRealm,
 } from './packages'
 import type { Account, PackageAccount } from './types'
 
@@ -230,5 +230,18 @@ describe('mergeExpiryAccounts 与 missingActivePackageUids', () => {
     expect(missingActivePackageUids([], overview)).toEqual(['u1', 'u2'])
     expect(missingActivePackageUids([{ uid: 'u1' } as PackageAccount], overview)).toEqual(['u2'])
     expect(missingActivePackageUids([{ uid: 'u1' } as PackageAccount, { uid: 'u2' } as PackageAccount], overview)).toEqual([])
+  })
+
+  it('按国内版与国际版分开统计积分构成页账号与额度（跳过报错账号）', () => {
+    const res = summarizePackagesByRealm([
+      { uid: 'c1', realm: 'cn', remain: 120, size: 300 },
+      { uid: 'c2', realm: 'cn', remain: 999, size: 999, error: 'timeout' },
+      { uid: 'g1', realm: 'global', remain: 45, size: 100 },
+      { uid: 'g2', realm: 'global', remain: 30, size: 50 },
+    ] as PackageAccount[])
+    expect(res.hasBoth).toBe(true)
+    expect(res.cn).toEqual({ realm: 'cn', accounts: 2, okAccounts: 1, remain: 120, size: 300 })
+    expect(res.global).toEqual({ realm: 'global', accounts: 2, okAccounts: 2, remain: 75, size: 150 })
+    expect(summarizePackagesByRealm([{ uid: 'c1', realm: 'cn', remain: 10, size: 20 }] as PackageAccount[]).hasBoth).toBe(false)
   })
 })

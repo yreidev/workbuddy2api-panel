@@ -68,18 +68,17 @@ func (p *Panel) proxyAccountsAndView() (proxies.View, map[string]proxies.Account
 	for _, pl := range view.Pools {
 		poolNames[pl.ID] = pl.Name
 	}
+	proxyByID := make(map[string]*proxies.ProxyView, len(view.Proxies))
+	for i := range view.Proxies {
+		proxyByID[view.Proxies[i].ID] = &view.Proxies[i]
+	}
 	for _, a := range p.cfg.Providers.List() {
 		account := proxies.AccountView{Proxy: a.ProxyID, Manual: a.ProxyID != ""}
 		if a.ProxyID == "" && view.Settings.RequireBound {
 			account.Blocked = "只允许使用已绑定代理的账号"
 		}
 		if a.ProxyID != "" {
-			account.Blocked = "绑定的代理已不存在，请重新绑定"
-			for i := range view.Proxies {
-				px := &view.Proxies[i]
-				if px.ID != a.ProxyID {
-					continue
-				}
+			if px, ok := proxyByID[a.ProxyID]; ok {
 				px.PlatformAccounts = append(px.PlatformAccounts, a.ID)
 				account.ProxyName = px.Name
 				account.Pool = px.Pool
@@ -87,11 +86,11 @@ func (p *Panel) proxyAccountsAndView() (proxies.View, map[string]proxies.Account
 				if e := px.Health.Exit; e != nil {
 					account.ExitIP, account.ExitGeo = e.IP, e.Geo()
 				}
-				account.Blocked = ""
 				if !px.Usable {
 					account.Blocked = "绑定的代理不可用或已到期"
 				}
-				break
+			} else {
+				account.Blocked = "绑定的代理已不存在，请重新绑定"
 			}
 		}
 		if account.Blocked != "" {

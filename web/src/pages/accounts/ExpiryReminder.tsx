@@ -9,18 +9,20 @@ import { ChevronDown, ChevronUp } from '@gravity-ui/icons'
 import { Button, Card } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { fmtTok } from '../../lib/format'
-import { useNow } from '../../lib/hooks'
+import { useNow, usePagedList } from '../../lib/hooks'
 import { expiryTone, mergeExpiryAccounts, sortExpiryRows } from '../../lib/packages'
 import { qk, useAccountNames, usePackages } from '../../lib/queries'
-import type { Account, PackageAccount } from '../../lib/types'
+import type { Account } from '../../lib/types'
 import { BusyButton, Loaded } from '../../components/Feedback'
+import { DETAIL_PAGE_SIZES } from '../../lib/pagination'
+import { Pagination } from '../../components/Pagination'
 import { InfoTip } from '../../components/Panel'
 
 const DOT = { danger: 'bg-danger', warning: 'bg-warning', success: 'bg-success' } as const
 const TONE_TEXT = { danger: 'text-danger', warning: 'text-warning', success: 'text-muted' } as const
 const dayWord = (days: number) => (days === 0 ? '今天到期' : days === 1 ? '明天到期' : days + ' 天后到期')
 
-export function ExpiryReminder({ accounts }: { accounts: Account[] | null | undefined }) {
+export function ExpiryReminder({ accounts, filterKey }: { filterKey: string; accounts: Account[] | null | undefined }) {
   const qc = useQueryClient()
   const query = usePackages(false)
   const now = useNow(60_000)
@@ -38,6 +40,8 @@ export function ExpiryReminder({ accounts }: { accounts: Account[] | null | unde
   const urgent = activeRows.find(({ r }) => !!r)
   const urgentTone = urgent?.r ? expiryTone(urgent.r.first.days) : 'success'
 
+  const details = <Rows shown={showNoExpiry ? rows : activeRows} filterKey={JSON.stringify([filterKey, showNoExpiry])}
+    showNoExpiry={showNoExpiry} idleCount={idleCount} onToggleIdle={() => setShowNoExpiry((v) => !v)} />
   return (
     <Card
       aria-label="积分到期提醒"
@@ -89,10 +93,10 @@ export function ExpiryReminder({ accounts }: { accounts: Account[] | null | unde
       {expanded && (
         <div className="mt-2.5 border-t border-separator pt-2">
           {query.data === undefined && !query.error ? (
-            <Rows list={list} now={now} showNoExpiry={showNoExpiry} idleCount={idleCount} onToggleIdle={() => setShowNoExpiry((v) => !v)} />
+            details
           ) : (
             <Loaded query={query} rows={2}>
-              {() => <Rows list={list} now={now} showNoExpiry={showNoExpiry} idleCount={idleCount} onToggleIdle={() => setShowNoExpiry((v) => !v)} />}
+              {() => details}
             </Loaded>
           )}
         </div>
@@ -101,21 +105,20 @@ export function ExpiryReminder({ accounts }: { accounts: Account[] | null | unde
   )
 }
 
-function Rows({ list, now, showNoExpiry, idleCount, onToggleIdle }: {
-  list: PackageAccount[]
-  now: number
+function Rows({ shown, filterKey, showNoExpiry, idleCount, onToggleIdle }: {
+  shown: ReturnType<typeof sortExpiryRows>
+  filterKey: string
   showNoExpiry: boolean
   idleCount: number
   onToggleIdle: () => void
 }) {
   const names = useAccountNames()
-  const rows = useMemo(() => sortExpiryRows(list, now), [list, now])
-  const shown = showNoExpiry ? rows : rows.filter(({ a, r }) => !!a.error || !!r)
+  const paged = usePagedList(shown, 'wb2api.expiryPageSize', filterKey, DETAIL_PAGE_SIZES)
   return (
     <div className="flex flex-col gap-1.5">
       {shown.length > 0 && (
-        <div className="max-h-64 divide-y divide-separator/70 overflow-y-auto overscroll-contain">
-          {shown.map(({ a, r }) => (
+        <div key={paged.page} className="max-h-64 divide-y divide-separator/70 overflow-y-auto overscroll-contain">
+          {paged.items.map(({ a, r }) => (
             <div key={a.uid} className="flex items-start gap-2.5 py-2 text-sm">
               <span className={`mt-1.5 size-2 shrink-0 rounded-full ${a.error ? 'bg-muted' : DOT[r ? expiryTone(r.first.days) : 'success']}`} />
               <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:gap-3">
@@ -145,6 +148,7 @@ function Rows({ list, now, showNoExpiry, idleCount, onToggleIdle }: {
           ))}
         </div>
       )}
+      <Pagination {...paged.controls} label="个账号" />
       {idleCount > 0 && (
         <div className="flex items-center justify-between pt-0.5 text-xs text-muted">
           <span>另有 {idleCount} 个账号暂无近期到期积分</span>

@@ -380,3 +380,32 @@ export function missingActivePackageUids(
 
 /** 危险度：3 天内（不抓紧就真没了）、7 天内、更远 */
 export const expiryTone = (days: number) => (days <= 3 ? 'danger' : days <= 7 ? 'warning' : 'success')
+
+export interface PackageRealmSummary {
+  realm: 'cn' | 'global'
+  accounts: number
+  okAccounts: number
+  remain: number
+  size: number
+}
+
+/** 按国内版 / 国际版分开统计积分构成页的账号数、剩余积分与总额（已跳过查询失败的账号额度） */
+export function summarizePackagesByRealm(list: readonly PackageAccount[]): {
+  cn: PackageRealmSummary
+  global: PackageRealmSummary
+  hasBoth: boolean
+} {
+  const cn: PackageRealmSummary = { realm: 'cn', accounts: 0, okAccounts: 0, remain: 0, size: 0 }
+  const global: PackageRealmSummary = { realm: 'global', accounts: 0, okAccounts: 0, remain: 0, size: 0 }
+  for (const a of list) {
+    const bucket = a.realm === 'global' ? global : cn
+    bucket.accounts++
+    if (a.error) continue
+    bucket.okAccounts++
+    const remain = Number(a.remain)
+    const size = Number(a.size)
+    if (Number.isFinite(remain) && remain > 0) bucket.remain += remain
+    if (Number.isFinite(size) && size > 0) bucket.size += size
+  }
+  return { cn, global, hasBoth: cn.accounts > 0 && global.accounts > 0 }
+}

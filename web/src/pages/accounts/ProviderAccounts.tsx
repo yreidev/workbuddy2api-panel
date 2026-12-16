@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Button, Checkbox, CheckboxGroup, Description, Input, Label, Modal, Table, Tag, TagGroup, TextField, toast } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { post } from '../../lib/api'
 import { batchSummary, isProviderAccountModelBlocked, normalizeTraeDeviceIdInput, supportsProviderCheckin, type BatchResp } from '../../lib/accounts'
-import { toastError, useNow } from '../../lib/hooks'
+import { toastError, useNow, usePagedList } from '../../lib/hooks'
 import { providerCardUsage } from '../../lib/accountPool'
 import { providerChargeText } from '../../lib/billing'
 import { USAGE_KEY_ADMIN, USAGE_KEY_NONE } from '../../lib/keys'
@@ -15,6 +15,7 @@ import { blockedFromConfig, hiddenFromConfig, hiddenModelSet } from '../../lib/m
 import { qk, useAccountNames, useConfig, useGroups, useKeys, useProxies } from '../../lib/queries'
 import type { ProviderAccount, ProviderUsage } from '../../lib/types'
 import { BusyButton, Confirm } from '../../components/Feedback'
+import { Pagination } from '../../components/Pagination'
 import { Panel } from '../../components/Panel'
 import { TargetSelect } from '../../components/TargetSelect'
 import { ProviderAccountCard } from './ProviderAccountCard'
@@ -24,10 +25,14 @@ import { download, stamp } from '../../lib/credentials'
 import { ModelPatternInput } from '../../components/ModelPatternInput'
 import { ModelComboBox } from '../../components/ModelComboBox'
 
-export function ProviderAccounts({ accounts, usage }: { accounts: ProviderAccount[]; usage: ProviderUsage[] }) {
+export function ProviderAccounts({ accounts, usage, fetchedAt, filterKey }: { filterKey: string; accounts: ProviderAccount[]; usage: ProviderUsage[]; fetchedAt: number }) {
   const qc = useQueryClient()
-  const now = useNow()
-  const groups = useGroups().data ?? []
+  const groupsData = useGroups().data
+  const groups = useMemo(() => groupsData ?? [], [groupsData])
+  const groupNames = useMemo(() => new Map(groups.map((g) => [g.id, g.name])), [groups])
+  const config = useConfig()
+  const channelBlocked = useMemo(() => (config.data ? blockedFromConfig(config.data.config) : []), [config.data])
+  const hidden = useMemo(() => hiddenModelSet(config.data ? hiddenFromConfig(config.data.config) : []), [config.data])
   const proxyAccounts = useProxies().data?.accounts ?? {}
   const usageByAccount = useMemo(() => providerCardUsage(usage), [usage])
   const [busy, setBusy] = useState(false)
@@ -36,19 +41,48 @@ export function ProviderAccounts({ accounts, usage }: { accounts: ProviderAccoun
   const [editing, setEditing] = useState<ProviderAccount | null>(null)
   const [removing, setRemoving] = useState<ProviderAccount | null>(null)
   const [testing, setTesting] = useState<ProviderAccount | null>(null)
+  const paged = usePagedList(accounts, 'wb2api.providerPageSize', filterKey)
+  const hasCooling = useMemo(
+    () => paged.items.some((a) => !!a.cool_until && Date.parse(a.cool_until) > fetchedAt),
+    [paged.items, fetchedAt],
+  )
+  const now = useNow(hasCooling ? 1000 : 30_000)
+
   const [selection, setSelection] = useState<string[]>([])
-  const selected = selection.filter((id) => accounts.some((a) => a.account_id === id))
+  const accountById = useMemo(() => new Map(accounts.map((a) => [a.account_id, a])), [accounts])
+  const selected = useMemo(() => selection.filter((id) => accountById.has(id)), [selection, accountById])
+  const selectedSet = useMemo(() => new Set(selected), [selected])
+  const pageSelectedCount = useMemo(
+    () => paged.items.filter((a) => selectedSet.has(a.account_id)).length,
+    [paged.items, selectedSet],
+  )
+  const allSelected = accounts.length > 0 && selected.length === accounts.length
+  const allPageSelected = paged.items.length > 0 && pageSelectedCount === paged.items.length
+  const togglePageSelection = () => {
+    if (allSelected) {
+      setSelection([])
+      return
+    }
+    setSelection((prev) => {
+      const next = new Set(prev)
+      for (const a of paged.items) {
+        if (allPageSelected) next.delete(a.account_id)
+        else next.add(a.account_id)
+      }
+      return [...next]
+    })
+  }
   const checkinIds = useMemo(
     () => accounts.filter((a) => supportsProviderCheckin(a.targets) && !a.disabled).map((a) => a.account_id),
     [accounts],
   )
-  const nameOf = (id: string) => accounts.find((a) => a.account_id === id)?.name ?? id
-  const refresh = () => {
+  const nameOf = useCallback((id: string) => accountById.get(id)?.name ?? id, [accountById])
+  const refresh = useCallback(() => {
     void qc.invalidateQueries({ queryKey: qk.providers })
     void qc.invalidateQueries({ queryKey: qk.groups })
     void qc.invalidateQueries({ queryKey: qk.models })
     void qc.invalidateQueries({ queryKey: qk.proxies })
-  }
+  }, [qc])
   const checkinAll = async () => {
     if (!checkinIds.length) return
     setCheckingInAll(true)
@@ -65,10 +99,17 @@ export function ProviderAccounts({ accounts, usage }: { accounts: ProviderAccoun
       for (const id of checkinIds) void qc.invalidateQueries({ queryKey: qk.providerQuota(id) })
     }
   }
-  const action = async (fn: () => Promise<unknown>) => {
+  const action = useCallback(async (fn: () => Promise<unknown>) => {
     setBusy(true)
     try { await fn(); refresh() } catch (e) { toastError(e) } finally { setBusy(false) }
-  }
+  }, [refresh])
+  const handleSelectId = useCallback((id: string, value: boolean) => {
+    setSelection((prev) => (value ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id)))
+  }, [])
+  const handleRefreshModels = useCallback(
+    (accountId: string, target: string) => void action(() => post(`providers/accounts/${accountId}/models`, { target })),
+    [action],
+  )
   const exportSelected = async () => {
     setExporting(true)
     try {
@@ -79,15 +120,25 @@ export function ProviderAccounts({ accounts, usage }: { accounts: ProviderAccoun
   return <>
     {accounts.length > 0 && <Panel title="Trae / Qoder / 商汤小浣熊 账号" actions={<>
       {checkinIds.length > 0 && <BusyButton size="sm" variant="secondary" busy={checkingInAll} onPress={() => void checkinAll()}>Trae 一键签到</BusyButton>}
-      <Button size="sm" variant="ghost" onPress={() => setSelection(selected.length === accounts.length ? [] : accounts.map((a) => a.account_id))}>{selected.length === accounts.length ? '取消全选' : '全选'}</Button>
+      <Button size="sm" variant="ghost" onPress={togglePageSelection}>
+        {allSelected ? '取消全选' : allPageSelected ? '取消本页' : paged.totalPages > 1 ? '全选本页' : '全选'}
+      </Button>
+      {paged.totalPages > 1 && allPageSelected && !allSelected && (
+        <Button size="sm" variant="ghost" className="text-accent" onPress={() => setSelection(accounts.map((a) => a.account_id))}>
+          选择全部 {accounts.length} 个
+        </Button>
+      )}
       {selected.length > 0 && <><span className="text-sm text-muted">已选 {selected.length} 个</span><BatchMenu provider selected={selected} nameOf={nameOf} onRemoved={() => setSelection([])} />
       <BusyButton size="sm" variant="secondary" busy={exporting} onPress={() => void exportSelected()}>导出凭证</BusyButton></>}
-    </>} contentClassName="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))]">
-      {accounts.map((a) => <ProviderAccountCard key={a.account_id} account={a} now={now} usage={usageByAccount.get(a.account_id)}
-        proxy={proxyAccounts[a.account_id]} groups={groups} busy={busy} selected={selected.includes(a.account_id)}
-        onSelect={(v) => setSelection(v ? [...selected, a.account_id] : selected.filter((id) => id !== a.account_id))}
-        onEdit={() => setEditing(a)} onTest={() => setTesting(a)} onRemove={() => setRemoving(a)}
-        onRefreshModels={(target) => void action(() => post(`providers/accounts/${a.account_id}/models`, { target }))} />)}
+    </>} contentClassName="flex flex-col gap-3">
+      <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))]">
+        {paged.items.map((a) => <ProviderAccountCard key={a.account_id} account={a} now={now} usage={usageByAccount.get(a.account_id)}
+          proxy={proxyAccounts[a.account_id]} groups={groups} groupNames={groupNames} channelBlocked={channelBlocked} hidden={hidden} busy={busy} selected={selectedSet.has(a.account_id)}
+          onSelectId={handleSelectId}
+          onEditAccount={setEditing} onTestAccount={setTesting} onRemoveAccount={setRemoving}
+          onRefreshModels={handleRefreshModels} />)}
+      </div>
+      <Pagination {...paged.controls} label="个平台账号" />
     </Panel>}
     <AccountEditor account={editing} onClose={() => setEditing(null)} onSaved={refresh} />
     <ProviderLivenessModal account={testing} onClose={() => setTesting(null)} />
@@ -102,7 +153,8 @@ export function ProviderAccounts({ accounts, usage }: { accounts: ProviderAccoun
   </>
 }
 
-export function ProviderUsagePanel({ usage }: { usage: ProviderUsage[] }) {
+export function ProviderUsagePanel({ usage, filterKey }: { usage: ProviderUsage[]; filterKey: string }) {
+  const paged = usePagedList(usage, 'wb2api.providerUsagePageSize', filterKey)
   const names = useAccountNames()
   const keys = useKeys().data?.keys
   const keyMap = useMemo(() => new Map((keys ?? []).map((k) => [k.id, k.name])), [keys])
@@ -126,7 +178,7 @@ export function ProviderUsagePanel({ usage }: { usage: ProviderUsage[] }) {
             <Table.Column className="text-right">费用</Table.Column>
           </Table.Header>
           <Table.Body>
-            {usage.map((u) => {
+            {paged.items.map((u) => {
               const id = JSON.stringify([u.target, u.account_id, u.model, u.key_id ?? '', u.unit ?? ''])
               const accName = names.name(u.account_id)
               return <Table.Row key={id} id={id}>
@@ -147,6 +199,7 @@ export function ProviderUsagePanel({ usage }: { usage: ProviderUsage[] }) {
         </Table.Content>
       </Table.ScrollContainer>
     </Table>
+    <Pagination {...paged.controls} label="条历史记录" />
   </Panel>
 }
 

@@ -54,7 +54,14 @@ describe('统一账号池筛选', () => {
   })
   it('只有新平台账号时不依赖 WorkBuddy 池，空池返回明确空集合', () => {
     expect(filterAccountPool([], providers, all).providers).toHaveLength(3)
-    expect(filterAccountPool([], [], all)).toEqual({ workbuddy: [], providers: [] })
+    expect(filterAccountPool([], [], all)).toEqual({ acrossRegions: [], workbuddy: [], providers: [] })
+  })
+  it('分域对比保留搜索和分组条件，当前地区没有匹配也能切换', () => {
+    const result = filterAccountPool(wb, providers, { ...all, query: '国际', region: 'cn', group: NO_GROUP })
+    expect(result.workbuddy).toEqual([])
+    expect(result.acrossRegions.map((a) => a.uid)).toEqual(['wb-global'])
+    expect(filterAccountPool(wb, providers, { ...all, group: 'team' }).acrossRegions).toEqual([wb[0]])
+    expect(filterAccountPool(wb, providers, { ...all, product: 'qoder' }).acrossRegions).toEqual([])
   })
 })
 

@@ -154,7 +154,7 @@ export function checkinNotice(r: CheckinResp) {
 }
 
 /** 池内合计（统计卡）与最高余额（没有总额的号按它算进度）：已禁用账号不计入；不限量的号单独计数 */
-export function poolCredits(list: Account[]) {
+export function poolCredits(list: readonly Account[]) {
   let remain = 0, total = 0, unlimited = 0, max = 1
   for (const a of list) {
     if (a.disabled) continue
@@ -166,6 +166,67 @@ export function poolCredits(list: Account[]) {
     max = Math.max(max, c)
   }
   return { remain, total, unlimited, max }
+}
+
+export interface AccountStateCounts {
+  total: number
+  healthy: number
+  cooling: number
+  disabled: number
+  paused: number
+  blocked: number
+}
+
+/** 统计一组 WorkBuddy 账号各健康状态数量，口径与后端总览一致 */
+export function summarizeAccountStates(list: readonly Account[], fetchedAt: number): AccountStateCounts {
+  const out: AccountStateCounts = { total: list.length, healthy: 0, cooling: 0, disabled: 0, paused: 0, blocked: 0 }
+  for (const a of list) {
+    switch (accountHealth(a, fetchedAt).state) {
+      case 'ok': out.healthy++; break
+      case 'cooling': out.cooling++; break
+      case 'disabled': out.disabled++; break
+      case 'paused': out.paused++; break
+      case 'blocked': out.blocked++; break
+    }
+  }
+  return out
+}
+
+export interface RealmSummary extends AccountStateCounts {
+  realm: 'cn' | 'global'
+  remain: number
+  creditsTotal: number
+  unlimited: number
+}
+
+/** 按国内版（cn）与国际版（global）分开统计 WorkBuddy 账号数、可用数与剩余/总积分（排除已禁用账号） */
+export function summarizeWorkBuddyByRealm(list: readonly Account[], fetchedAt: number): {
+  cn: RealmSummary
+  global: RealmSummary
+  hasBoth: boolean
+} {
+  const cnList: Account[] = []
+  const globalList: Account[] = []
+  for (const a of list) {
+    if (a.realm === 'global') globalList.push(a)
+    else cnList.push(a)
+  }
+  const build = (realm: 'cn' | 'global', items: Account[]): RealmSummary => {
+    const counts = summarizeAccountStates(items, fetchedAt)
+    const credits = poolCredits(items)
+    return {
+      realm,
+      ...counts,
+      remain: credits.remain,
+      creditsTotal: credits.total,
+      unlimited: credits.unlimited,
+    }
+  }
+  return {
+    cn: build('cn', cnList),
+    global: build('global', globalList),
+    hasBoth: cnList.length > 0 && globalList.length > 0,
+  }
 }
 
 /** 积分进度百分比：不限量为满；有总额按 剩余/总额；旧数据没有总额时按池内最高 = 100% */

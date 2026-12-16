@@ -5,35 +5,41 @@
 // 积分构成：积分到期分布（按剩余天数、账号分色）、账号对比卡片、单账号逐包明细。
 // 数据逐账号实时查上游（慢），与账号池页的到期提醒共用一份缓存：第一次进来自动查，之后切回来直接用缓存
 // 并标出数据年龄，点「刷新」才实时查（同上游 8391a05）。
-import { memo, useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
-import { Accordion, Chip, Label, ListBox, Select, Surface, Table } from '@heroui/react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { Accordion, Button, Card, Chip, Label, ListBox, Select, Surface, Table } from '@heroui/react'
 import { useReducedMotion } from 'motion/react'
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { ChevronDown } from '@gravity-ui/icons'
 import { accountName } from '../../lib/accounts'
 import { fmtTok } from '../../lib/format'
-import { useNow, useStoredChoice } from '../../lib/hooks'
+import { useNow, usePagedList, useStoredChoice } from '../../lib/hooks'
 import type { TipProps } from '../../lib/chart'
 import {
   activePackageAccounts, expiryTone, missingActivePackageUids, pkAccountColorMap, pkAccountSegments, pkBySource, pkColor, pkDetailGroups, pkDetailLimit,
-  pkDetailLimitValue, pkExpiryDateTime, pkExpiryText, pkSourceKey, PK_SORT_OPTIONS, summarizeCreditDays, VIZ_OTHER, type CreditDayRow,
+  pkDetailLimitValue, pkExpiryDateTime, pkExpiryText, pkSourceKey, PK_SORT_OPTIONS, summarizeCreditDays, summarizePackagesByRealm, VIZ_OTHER, type CreditDayRow,
   type PkSortMode,
 } from '../../lib/packages'
 import { useAccountNames, useConfig, useOverview, usePackages, useProviders } from '../../lib/queries'
+import { DETAIL_PAGE_SIZES } from '../../lib/pagination'
 import { targetName } from '../../lib/targets'
 import type { CreditPackage, PackageAccount } from '../../lib/types'
 import { ChartTooltipCard, ChartTooltipPortal, ChartTooltipRow } from '../../components/ChartTooltip'
 import { BusyButton, Empty, Loaded } from '../../components/Feedback'
 import { Hint } from '../../components/Hint'
+import { Pagination } from '../../components/Pagination'
 import { Panel } from '../../components/Panel'
 import { ProviderQuota } from '../../components/ProviderQuota'
+
+const OTHER_SERIES_KEY = '__other__'
+const CHART_MAX_INDIVIDUAL_SERIES = 12
+
+type PackageRealmFilter = 'all' | 'cn' | 'global'
 
 export function PackagesPage() {
   const query = usePackages()
   const providers = useProviders()
   const overview = useOverview()
   const providersFirst = overview.data?.total === 0
-  const disabledCount = overview.data?.disabled ?? 0
   const cfg = useConfig()
   const limit = pkDetailLimit(cfg.data?.config)
   const names = useAccountNames()
@@ -42,6 +48,22 @@ export function PackagesPage() {
     () => activePackageAccounts(query.data?.accounts, overview.data?.accounts).map((a) => ({ ...a, note: names.note(a.uid) })),
     [query.data, overview.data?.accounts, names],
   )
+  const realmStats = useMemo(() => summarizePackagesByRealm(list), [list])
+  const [realmFilter, setRealmFilter] = useState<PackageRealmFilter>('all')
+  const activeRealm: PackageRealmFilter = realmStats.hasBoth ? realmFilter : 'all'
+  const filteredList = useMemo(
+    () => (activeRealm === 'all' ? list : list.filter((a) => (a.realm === 'global' ? 'global' : 'cn') === activeRealm)),
+    [list, activeRealm],
+  )
+  const disabledCount = useMemo(() => {
+    const accounts = overview.data?.accounts
+    if (!accounts) return overview.data?.disabled ?? 0
+    return accounts.filter((a) => a.disabled && (activeRealm === 'all' || (a.realm === 'global' ? 'global' : 'cn') === activeRealm)).length
+  }, [overview.data?.accounts, overview.data?.disabled, activeRealm])
+
+  const detailList = useMemo(() => filteredList.filter((a) => !a.error), [filteredList])
+  const pagedDetails = usePagedList(detailList, 'wb2api.packagesDetailPageSize', activeRealm, DETAIL_PAGE_SIZES)
+
   // 异步恢复（批量/定时测活、外部接口、热加载加号）使实时总览多出缓存里没有的未禁用账号时，自动补刷一次
   const missingKey = useMemo(
     () => missingActivePackageUids(query.data?.accounts, overview.data?.accounts).join(','),
@@ -58,27 +80,25 @@ export function PackagesPage() {
     autoRefetchedKey.current = missingKey
     void refetchPackages()
   }, [missingKey, query.data, query.isFetching, query.isError, refetchPackages])
-  const colorOf = useMemo(() => sourceColors(list), [list])
+  const colorOf = useMemo(() => sourceColors(filteredList), [filteredList])
   const [sortMode, setSortMode] = useStoredChoice<PkSortMode>('wb2api.pkSort', PK_SORT_OPTIONS.map((o) => o.id), 'end_asc')
-  const providerDisabled = useMemo(
-    () => (providers.data?.accounts || []).filter((a) => a.disabled).length,
-    [providers.data],
-  )
+  const activeProviders = useMemo(() => (providers.data?.accounts ?? []).filter((a) => !a.disabled), [providers.data])
+  const providerDisabled = (providers.data?.accounts.length ?? 0) - activeProviders.length
+  const quotas = usePagedList(activeProviders, 'wb2api.providerQuotaPageSize', '', DETAIL_PAGE_SIZES)
   const quotaPanel = providers.data?.accounts.length || providers.isError ? (
     <Panel
       title="Trae / Qoder / 商汤小浣熊 账号额度"
       desc={
         '各账号独立展示官方余额、已用额度与原单位；仅展示未停止派发的账号' +
         (providerDisabled > 0 ? `（不含 ${providerDisabled} 个已停止派发）` : '') +
-        '，首次查看自动查询，之后点「刷新额度」更新。'
+        '，首次查看每页时自动查询该页额度，之后点「刷新额度」更新。'
       }
     >
-      <Loaded query={providers} rows={2}>{({ accounts }) => {
-        const active = accounts.filter((a) => !a.disabled)
-        if (!active.length) return <Empty title={providerDisabled > 0 ? '没有未停止派发的账号' : '没有账号'} />
-        return (
+      <Loaded query={providers} rows={2}>{() => {
+        if (!activeProviders.length) return <Empty title={providerDisabled > 0 ? '没有未停止派发的账号' : '没有账号'} />
+        return (<>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {active.map((a) => <Surface key={a.account_id} variant="secondary" className="flex flex-col gap-2 rounded-2xl p-3.5">
+            {quotas.items.map((a) => <Surface key={a.account_id} variant="secondary" className="flex flex-col gap-2 rounded-2xl p-3.5">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-sm font-medium">{a.name}</span>
                 {a.targets.map((t) => <Chip key={t} size="sm" variant="soft">{targetName(t)}</Chip>)}
@@ -86,19 +106,59 @@ export function PackagesPage() {
               <ProviderQuota account={a} />
             </Surface>)}
           </div>
-        )
+          <Pagination {...quotas.controls} label="个平台账号" />
+        </>)
       }}</Loaded>
     </Panel>
   ) : null
   return (
     <>
       {providersFirst && quotaPanel}
+      {query.data && realmStats.hasBoth && (
+        <Card aria-label="国内版与国际版额度分开统计" className="px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="按地区筛选积分构成">
+              <span className="text-muted">WorkBuddy 分域额度</span>
+              {([
+                { id: 'cn' as const, label: '国内版', stat: realmStats.cn },
+                { id: 'global' as const, label: '国际版', stat: realmStats.global },
+              ]).map(({ id, label, stat }) => {
+                const active = activeRealm === id
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => { setRealmFilter(active ? 'all' : id) }}
+                    className={`inline-flex cursor-pointer flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-xl px-2.5 py-1 text-left transition-colors tabular-nums ${
+                      active
+                        ? 'bg-accent-soft text-accent-soft-foreground'
+                        : 'bg-surface-secondary text-foreground hover:bg-default'
+                    }`}
+                  >
+                    <span className="font-medium">{label}</span>
+                    <span className={active ? 'text-accent-soft-foreground/85' : 'text-muted'}>{stat.accounts} 个账号</span>
+                    <span className={active ? 'text-accent-soft-foreground/85' : 'text-muted'}>
+                      剩余 <span className={`font-mono font-semibold ${active ? 'text-accent-soft-foreground' : 'text-foreground'}`}>{fmtTok(stat.remain)}</span> / 共 {fmtTok(stat.size)}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            {activeRealm !== 'all' && (
+              <Button size="sm" variant="ghost" className="h-6 min-w-0 px-2 text-xs text-muted" onPress={() => { setRealmFilter('all') }}>
+                查看全部地区
+              </Button>
+            )}
+          </div>
+        </Card>
+      )}
       <Panel title={providers.data?.accounts.length ? 'WorkBuddy 积分到期分布' : '积分到期分布'} desc="按批次到期日聚合，颜色区分账号（仅统计未禁用账号；左轴标红 ≤3 天、标橙 4–7 天）">
-        <Loaded query={query} rows={4}>{() => <ExpiryDistribution list={list} disabledCount={disabledCount} now={query.dataUpdatedAt} />}</Loaded>
+        <Loaded query={query} rows={4}>{() => <ExpiryDistribution list={filteredList} disabledCount={disabledCount} now={query.dataUpdatedAt} />}</Loaded>
       </Panel>
       <Panel
         title="账号对比"
-        desc={query.data ? <CompareAgeDesc count={list.length} disabledCount={disabledCount} updatedAt={query.dataUpdatedAt} /> : '逐账号向上游实时查询'}
+        desc={query.data ? <CompareAgeDesc count={filteredList.length} disabledCount={disabledCount} updatedAt={query.dataUpdatedAt} /> : '逐账号向上游实时查询'}
         actions={
           <>
             <Select aria-label="逐包明细排序" value={sortMode} onChange={(k) => k != null && setSortMode(k as PkSortMode)} className="w-32">
@@ -124,10 +184,19 @@ export function PackagesPage() {
           </>
         }
       >
-        <Loaded query={query} rows={3}>{() => <Compare list={list} disabledCount={disabledCount} now={query.dataUpdatedAt} />}</Loaded>
+        <Loaded query={query} rows={3}>{() => <Compare realm={activeRealm} list={filteredList} disabledCount={disabledCount} now={query.dataUpdatedAt} />}</Loaded>
       </Panel>
       {!providersFirst && quotaPanel}
-      {query.data && list.filter((a) => !a.error).map((a) => <Detail key={a.uid} a={a} limit={limit} sortMode={sortMode} colorOf={colorOf} />)}
+      {query.data && detailList.length > 0 && (
+        <>
+          {pagedDetails.items.map((a) => <Detail key={a.uid} a={a} limit={limit} sortMode={sortMode} colorOf={colorOf} />)}
+          {detailList.length > DETAIL_PAGE_SIZES[0] && (
+            <Card aria-label="逐包明细分页" className="px-4 py-2.5">
+              <Pagination {...pagedDetails.controls} borderless label="个账号明细" />
+            </Card>
+          )}
+        </>
+      )}
     </>
   )
 }
@@ -186,24 +255,42 @@ const ExpiryDistribution = memo(function ExpiryDistribution({ list, disabledCoun
   const chartRef = useRef<HTMLDivElement>(null)
   const summary = useMemo(() => summarizeCreditDays(list, now), [list, now])
   const colors = useMemo(() => pkAccountColorMap(list), [list])
-  const uids = useMemo(
-    () => [...colors.keys()].filter((uid) => summary.rows.some((r) => r.segments.some((s) => s.uid === uid))),
-    [colors, summary],
-  )
+  const activeUidSet = useMemo(() => {
+    const s = new Set<string>()
+    for (const r of summary.rows) for (const seg of r.segments) s.add(seg.uid)
+    return s
+  }, [summary])
+  const uids = useMemo(() => [...colors.keys()].filter((uid) => activeUidSet.has(uid)), [colors, activeUidSet])
+  // 大号池（>12 个活跃账号）把共享 VIZ_OTHER 灰色的其余账号合并成单条堆叠柱，避免 Recharts 渲染上百个 SVG <Bar> 系列导致卡顿
+  const foldOther = uids.length > CHART_MAX_INDIVIDUAL_SERIES
+  const { seriesKeys, foldedCount } = useMemo(() => {
+    if (!foldOther) return { seriesKeys: uids, foldedCount: 0 }
+    const primary = uids.filter((uid) => colors.get(uid) !== VIZ_OTHER)
+    const restCount = uids.length - primary.length
+    return { seriesKeys: restCount > 0 ? [...primary, OTHER_SERIES_KEY] : primary, foldedCount: restCount }
+  }, [foldOther, uids, colors])
   const data = useMemo<ExpiryRow[]>(() => summary.rows.map((row) => {
     const d: ExpiryRow = { label: row.days === 0 ? '已到期' : row.days + ' 天', total: fmtTok(row.credits), days: row.days, row }
-    for (const s of row.segments) d[s.uid] = ((d[s.uid] as number | undefined) ?? 0) + s.amount
+    for (const s of row.segments) {
+      const key = foldOther && (colors.get(s.uid) ?? VIZ_OTHER) === VIZ_OTHER ? OTHER_SERIES_KEY : s.uid
+      d[key] = ((d[key] as number | undefined) ?? 0) + s.amount
+    }
     return d
-  }), [summary])
+  }), [summary, foldOther, colors])
   const renderTip = useCallback(
     (props: TipProps) => <ExpiryTip {...props} colors={colors} chartRef={chartRef} scrollRef={scrollRef} />,
     [colors],
   )
   const dayTones = useMemo(() => new Map(data.map((r) => [r.label, expiryTone(r.days)])), [data])
-  const legend = useMemo(
-    () => list.filter((a) => uids.includes(a.uid)).map((a) => ({ uid: a.uid, name: accountName(a), color: colors.get(a.uid) ?? VIZ_OTHER })),
-    [list, uids, colors],
-  )
+  const legend = useMemo(() => {
+    const items = list
+      .filter((a) => activeUidSet.has(a.uid) && (!foldOther || colors.get(a.uid) !== VIZ_OTHER))
+      .map((a) => ({ uid: a.uid, name: accountName(a), color: colors.get(a.uid) ?? VIZ_OTHER }))
+    if (foldedCount > 0) {
+      items.push({ uid: OTHER_SERIES_KEY, name: `其余 ${foldedCount} 个账号`, color: VIZ_OTHER })
+    }
+    return items
+  }, [list, activeUidSet, foldOther, foldedCount, colors])
   const foot = summary.accountCount + ' 个账号' +
     (disabledCount > 0 ? `（不含 ${disabledCount} 个已禁用）` : '') +
     (summary.unavailable ? ' · ' + summary.unavailable + ' 个未获取余额' : '')
@@ -232,8 +319,8 @@ const ExpiryDistribution = memo(function ExpiryDistribution({ list, disabledCoun
               />
               <YAxis yAxisId="total" type="category" dataKey="total" orientation="right" width={64} tick={{ ...tick, fontFamily: 'ui-monospace, monospace' }} tickLine={false} axisLine={false} />
               <Tooltip axisId="days" content={renderTip} cursor={{ fill: 'var(--surface-secondary)' }} wrapperStyle={{ display: 'none' }} isAnimationActive={false} />
-              {uids.map((uid) => (
-                <Bar key={uid} yAxisId="days" dataKey={uid} stackId="c" fill={colors.get(uid) ?? VIZ_OTHER} stroke="var(--surface)" strokeWidth={1.5} radius={[3, 3, 3, 3]} isAnimationActive={!reducedMotion} animationDuration={420} />
+              {seriesKeys.map((key) => (
+                <Bar key={key} yAxisId="days" dataKey={key} stackId="c" fill={key === OTHER_SERIES_KEY ? VIZ_OTHER : (colors.get(key) ?? VIZ_OTHER)} stroke="var(--surface)" strokeWidth={1.5} radius={[3, 3, 3, 3]} isAnimationActive={!reducedMotion} animationDuration={420} />
               ))}
             </BarChart>
           </ResponsiveContainer>
@@ -283,14 +370,19 @@ function MiniBar({ parts, label }: { parts: { key: string; width: number; color:
   )
 }
 
-function Compare({ list, disabledCount, now }: { list: PackageAccount[]; disabledCount: number; now: number }) {
+function Compare({ list, disabledCount, now, realm }: { realm: PackageRealmFilter; list: PackageAccount[]; disabledCount: number; now: number }) {
   const colorOf = useMemo(() => sourceColors(list), [list])
   const accountColors = useMemo(() => pkAccountColorMap(list), [list])
+  const paged = usePagedList(list, 'wb2api.packagesComparePageSize', realm)
   if (!list.length) return <Empty title={disabledCount > 0 ? '没有未禁用的账号' : '没有账号'} />
-  const maxRemain = Math.max(1, ...list.map((a) => Number(a.remain || 0)))
+  const maxRemain = list.reduce((m, a) => {
+    const v = Number(a.remain)
+    return Number.isFinite(v) && v > m ? v : m
+  }, 1)
   return (
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-      {list.map((a) => {
+    <div className="flex flex-col gap-3">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {paged.items.map((a) => {
         const name = accountName(a)
         if (a.error) {
           return (
@@ -344,6 +436,8 @@ function Compare({ list, disabledCount, now }: { list: PackageAccount[]; disable
           </Surface>
         )
       })}
+      </div>
+      <Pagination {...paged.controls} label="个账号" />
     </div>
   )
 }
