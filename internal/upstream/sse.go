@@ -7,6 +7,7 @@ package upstream
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +36,23 @@ var errOrphanMarkupStream = errors.New("upstream stream contained only orphan na
 
 // IsOrphanMarkupError 报告错误是否为「仅含孤立 DSML 闭合标记的残缺流」。
 func IsOrphanMarkupError(err error) bool { return errors.Is(err, errOrphanMarkupStream) }
+
+// StreamInterruptedError 上游 SSE 流中途读失败（不是写客户端失败）：空闲看门狗
+// 到点掐流（读错误链里带 ErrIdleWatchdog）、上游连接被对端重置等。此时客户端
+// 请求 ctx 仍然完好（客户端还在等），不能当成「客户端断开」处理。
+//
+// StreamHint 在客户端还在且已写出过帧时补发截断终态（finish_reason=length +
+// [DONE]，TerminalWritten=true）；还没写出任何字节时 Wrote=false，调用方仍可
+// 回普通 JSON 错误；客户端已走（请求 ctx 已取消）不补终态。
+type StreamInterruptedError struct {
+	Err             error // 底层读错误（空闲看门狗触发时 errors.Is(err, ErrIdleWatchdog) 为真）
+	Frames          int   // 中断前已成功透传的有效帧数
+	Wrote           bool  // 中断前是否已向客户端写出过任何字节
+	TerminalWritten bool  // 是否已补发截断终态（finish_reason=length + [DONE]）
+}
+
+func (e *StreamInterruptedError) Error() string { return e.Err.Error() }
+func (e *StreamInterruptedError) Unwrap() error { return e.Err }
 
 // Aggregate 读取完整 SSE 流，聚合 delta.content 为单个 OpenAI chat.completion 响应。
 // 分片/半行由 bufio.Reader.ReadString 处理；遇到 "data: [DONE]" 结束。
@@ -487,6 +505,13 @@ type streamOptions struct {
 	onErrorFrame func(payload string)
 	onToolCallID func(id string)
 	markup       *MarkupRepair
+	requestCtx   context.Context // 客户端请求 ctx：读失败时据此判断客户端是否还在
+}
+
+// WithRequestContext 传入客户端请求的 ctx（r.Context()）。上游读失败时用它判断
+// 客户端是否还在：已取消（客户端走了 / 请求被取消）就不补发截断终态，没取消就补。
+func WithRequestContext(ctx context.Context) StreamOption {
+	return func(o *streamOptions) { o.requestCtx = ctx }
 }
 
 // WithMarkupRepair 注册「模型原生工具调用标记」修复器（见 dsml.go）。
@@ -555,11 +580,21 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 	toolFinishSent := false
 	var deferredTail []map[string]any
 
+	// wrote 是否已向客户端写出过任何字节：读失败时据此判断响应是否已提交（没写过
+	// 还能回普通 JSON 错误；写过只能补发 SSE 截断终态）。
+	// finishSent 是否已写出过带 finish_reason 的收尾帧；lastModel/lastCreated 取自
+	// 最近一帧，供补发的收尾帧沿用同一 model/created。
+	wrote := false
+	finishSent := false
+	sawErrorFrame := false // 上游已以 error 帧报错：它本身就是终态，断流时不再补 length
+	var lastModel, lastCreated any
+
 	// writeSSE 原样写出一帧并 flush。
 	writeSSE := func(payload string) error {
 		if _, werr := io.WriteString(w, "data: "+payload+"\n\n"); werr != nil {
 			return werr
 		}
+		wrote = true
 		if fl != nil {
 			fl.Flush()
 		}
@@ -629,9 +664,23 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 		}
 		raw, err := json.Marshal(normalizeFrame(obj))
 		if err != nil {
-			return writeSSE(fallback)
+			if werr := writeSSE(fallback); werr != nil {
+				return werr
+			}
+		} else if werr := writeSSE(string(raw)); werr != nil {
+			return werr
 		}
-		return writeSSE(string(raw))
+		// 写出成功后再记收尾状态：finish_reason 已送达客户端 → 读失败时不再补 length。
+		if hasFinishReason(obj) {
+			finishSent = true
+		}
+		if v, ok := obj["model"]; ok && v != nil {
+			lastModel = v
+		}
+		if v, ok := obj["created"]; ok && v != nil {
+			lastCreated = v
+		}
+		return nil
 	}
 
 	// repairFrame 在透传前跑标记修复，并把一帧展开成「可能多帧」：正文帧（标记被摘掉
@@ -736,6 +785,7 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 		// 计入有效帧（避免误判空流补写 "empty upstream stream"）。
 		if _, hasErr := obj["error"]; hasErr {
 			// 旁路通知（账号处置用）：原始 payload 交给观察者，透传字节不变。
+			sawErrorFrame = true
 			if o.onErrorFrame != nil {
 				o.onErrorFrame(payload)
 			}
@@ -750,6 +800,54 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 			}
 		}
 		return 1, nil
+	}
+
+	// finishInterrupted 上游读失败（非 EOF）的收尾。上游断流不是客户端断开：
+	// 客户端还在（请求 ctx 未取消）且已经写出过帧时，补一帧 finish_reason=length
+	// 与 [DONE]，让客户端知道回答被截断、而不是流正常结束或继续干等；还没写出过
+	// 任何字节就不补（调用方还能回普通 JSON 错误）；客户端已走（请求 ctx 已取消）
+	// 也不补——人已走，补了也没人看。
+	finishInterrupted := func(readErr error, frames int) error {
+		se := &StreamInterruptedError{Err: readErr, Frames: frames, Wrote: wrote}
+		if !wrote || (o.requestCtx != nil && o.requestCtx.Err() != nil) {
+			return se
+		}
+		// 标记修复暂存的尾巴先原样回吐（与 EOF 收尾同口径，绝不吞字节）。
+		if repair != nil && repair.Enabled() {
+			if tail := repair.Flush(); tail != "" {
+				_ = writeChunk(map[string]any{
+					"object": "chat.completion.chunk",
+					"choices": []any{map[string]any{
+						"index": 0,
+						"delta": map[string]any{"content": tail},
+					}},
+				}, "")
+			}
+		}
+		if !finishSent && !sawErrorFrame {
+			src := map[string]any{}
+			if lastModel != nil {
+				src["model"] = lastModel
+			}
+			if lastCreated != nil {
+				src["created"] = lastCreated
+			}
+			terminal := finishOnlyFrame(src, "length")
+			if firstID != "" {
+				terminal["id"] = firstID
+			}
+			if werr := writeChunk(terminal, ""); werr != nil {
+				return se
+			}
+		}
+		if _, werr := io.WriteString(w, "data: [DONE]\n\n"); werr != nil {
+			return se
+		}
+		if fl != nil {
+			fl.Flush()
+		}
+		se.TerminalWritten = true
+		return se
 	}
 
 	br := bufio.NewReaderSize(r, 64*1024)
@@ -774,6 +872,7 @@ readLoop:
 			if _, werr := io.WriteString(w, line); werr != nil {
 				return werr
 			}
+			wrote = true
 			if fl != nil {
 				fl.Flush()
 			}
@@ -783,7 +882,7 @@ readLoop:
 			if err == io.EOF {
 				break
 			}
-			return err
+			return finishInterrupted(err, validFrames)
 		}
 	}
 	// 标记修复的尾部收尾：流结束时仍未判定的字节一律原文回吐（绝不吞字节，未闭合
@@ -888,6 +987,19 @@ func takeFinishReason(obj map[string]any) string {
 		delete(c, "finish_reason")
 	}
 	return fr
+}
+
+// hasFinishReason 报告 chunk 的 choices 里有没有非空 finish_reason。
+func hasFinishReason(obj map[string]any) bool {
+	chs, _ := obj["choices"].([]any)
+	for _, ci := range chs {
+		if c, ok := ci.(map[string]any); ok {
+			if fr, ok := c["finish_reason"].(string); ok && strings.TrimSpace(fr) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // rewriteFinishReason 把 choice 上「已有且为 stop」的 finish_reason 改写成 want。

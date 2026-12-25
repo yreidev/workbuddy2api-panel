@@ -6,6 +6,7 @@ package upstream
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -20,6 +21,26 @@ func TestMonitorBodyIdleCutoff(t *testing.T) {
 	defer body.Close()
 	if _, err := body.Read(make([]byte, 16)); err == nil {
 		t.Fatal("expect read error after idle cutoff")
+	}
+}
+
+// TestMonitorBodyIdleCutoffMarksIdleWatchdog 看门狗掐流后的读错误要带 ErrIdleWatchdog
+// 标记（上层据此区分「上游停滞」与「客户端断开」），同时 errors.Is(err, context.Canceled)
+// 仍然成立（上层现有的超时判定沿用它）。
+func TestMonitorBodyIdleCutoffMarksIdleWatchdog(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	body := monitorBody(&ctxBoundReader{ctx: ctx}, 30*time.Millisecond, cancel)
+	defer body.Close()
+	_, err := body.Read(make([]byte, 16))
+	if err == nil {
+		t.Fatal("expect read error after idle cutoff")
+	}
+	if !IsIdleWatchdog(err) {
+		t.Fatalf("err=%v 应带 ErrIdleWatchdog 标记", err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v 应仍然 errors.Is(context.Canceled)", err)
 	}
 }
 

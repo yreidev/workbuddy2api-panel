@@ -221,6 +221,7 @@ WARN: [server] stream ...: stripped K orphan native tool call closing tag(s) ...
 
 - SSE 帧按 OpenAI 规范**白名单重建**：保留 `reasoning_content`，工具调用按 index 合并，剥离未知字段。
 - 保证恰好一个 `data: [DONE]`：上游漏发时补写；空流先写一帧 `error` 再补 `[DONE]`。
+- 上游**中途断流**（空闲看门狗按 `upstream.idle_timeout_seconds` 掐流，或连接被对端重置）而客户端请求还没取消时：已透传的帧原样保留，流尾补一帧 `finish_reason: "length"` 的收尾与 `[DONE]`，让客户端知道回答被截断而不是正常结束或继续干等；请求记录记 `stream_error`，不把这几号记成功。一帧都还没写出时改回普通 JSON 错误（看门狗掐流回 `503 upstream_timeout`，其余断流回 `502 upstream_parse`）；非流式请求的聚合中途被看门狗掐流同样回 `503 upstream_timeout`。客户端自己断开（请求 ctx 已取消）仍记 `interrupted`，不补收尾。
 - 非流式请求由本地聚合为一个 `chat.completion` 响应，包含 `reasoning_content` 与 `tool_calls`。
 - 还原工具调用时，一帧会拆成「正文帧 + N 个调用帧 + 收尾帧」，`finish_reason` 从 `stop` 改写为 `tool_calls`。
 - 每个响应都带 `X-Request-Id`，可在面板请求记录里按它查找。

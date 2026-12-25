@@ -1656,7 +1656,8 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 				return h.hintContext(bareModel, reqHasImage)
 			}), upstream.WithErrorFrameObserver(func(payload string) { errFrame = payload }),
 				upstream.WithMarkupRepair(repair),
-				upstream.WithToolCallIDObserver(func(id string) { replyCallIDs = append(replyCallIDs, id) }))
+				upstream.WithToolCallIDObserver(func(id string) { replyCallIDs = append(replyCallIDs, id) }),
+				upstream.WithRequestContext(r.Context()))
 			if rememberTurn {
 				h.turns.Remember(sessKey, turn, chatMeta.ConversationRequestID, replyCallIDs)
 			}
@@ -1695,14 +1696,46 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 				log.Printf("WARN: [server] stream acct=%s model=%s: upstream error frame kind=%s payload=%s",
 					logfmt.Label(acct.UID, acct.Nickname), bareModel, kind, logfmt.Truncate(errFrame, 200))
 			case sErr != nil:
-				// 客户端写失败（断连）：上游帧无恙，账号健康——账号侧照常记成功
-				// （与 default 同语义），请求日志归为 Interrupted（人已走，未完成）。
-				st.outcome = reqlog.OutcomeInterrupted
-				h.harness.Commit(chatMeta.ConversationRequestID, chatMeta.MessageID)
-				h.cfg.Pool.NoteSuccess(acct.UID)
-				h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
-				if sessKey != "" && h.cfg.Session != nil {
-					h.cfg.Session.Bind(sessKey, acct.UID)
+				var interrupted *upstream.StreamInterruptedError
+				if errors.As(sErr, &interrupted) && r.Context().Err() == nil {
+					// 客户端还在等，流却断了：上游断流（空闲看门狗到点取消派生的上游
+					// ctx → Read 返回 context canceled，或上游连接被对端重置），不是
+					// 客户端断开——不能当成「人已走」记成功：不 NoteSuccess、不 Commit、
+					// 不绑粘性。看门狗取消的只是派生的上游 ctx，r.Context() 仍然完好。
+					log.Printf("WARN: [server] stream acct=%s model=%s: upstream stream interrupted: %s (client_ctx=%v idle_watchdog=%t frames=%d wrote=%t terminal_written=%t)",
+						logfmt.Label(acct.UID, acct.Nickname), bareModel, sErr.Error(), r.Context().Err(),
+						upstream.IsIdleWatchdog(sErr), interrupted.Frames, interrupted.Wrote, interrupted.TerminalWritten)
+					st.errMsg = sErr.Error()
+					if interrupted.Wrote {
+						// 已经向客户端写出过帧：StreamHint 补了截断终态（finish_reason=length +
+						// [DONE]），HTTP 头早已是 200，请求日志按流中途出错记。
+						st.status = http.StatusBadGateway
+						st.outcome = reqlog.OutcomeStreamError
+					} else {
+						// 还没写出任何字节（响应头未提交）：回普通 JSON 错误，别给客户端
+						// 留一个空的 200。空闲看门狗掐流按上游超时报，其余断流按解析失败报。
+						hdr := w.Header()
+						hdr.Del("Cache-Control")
+						hdr.Del("Connection")
+						hdr.Del("X-Accel-Buffering")
+						status, code, msg := http.StatusBadGateway, "upstream_parse", sErr.Error()
+						if isUpstreamTimeout(sErr, false) {
+							status, code, msg = http.StatusServiceUnavailable, "upstream_timeout", upstreamTimeoutMessage
+						}
+						writeOpenAIError(w, status, code, msg)
+						st.status = status
+						st.outcome = reqlog.OutcomeHTTPError
+					}
+				} else {
+					// 客户端写失败（断连）或请求 ctx 已取消：上游帧无恙，账号健康——账号侧
+					// 照常记成功（与 default 同语义），请求日志归为 Interrupted（人已走，未完成）。
+					st.outcome = reqlog.OutcomeInterrupted
+					h.harness.Commit(chatMeta.ConversationRequestID, chatMeta.MessageID)
+					h.cfg.Pool.NoteSuccess(acct.UID)
+					h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
+					if sessKey != "" && h.cfg.Session != nil {
+						h.cfg.Session.Bind(sessKey, acct.UID)
+					}
 				}
 			default:
 				// 真成功：这一跳读完且上游没有报错，才记成功并让粘性跟上。
@@ -1763,6 +1796,26 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 		rc.Close()
 		if err != nil {
 			recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
+			if r.Context().Err() != nil {
+				// 客户端断开 / 请求被取消：聚合失败只是请求 ctx 取消的连带结果（读错误
+				// 是 context canceled），人已走，不记成上游解析错误、不写响应。
+				// 499 = 客户端关闭请求（与多平台路径口径一致）。
+				st.status = 499
+				st.errMsg = r.Context().Err().Error()
+				st.outcome = reqlog.OutcomeInterrupted
+				return
+			}
+			if isUpstreamTimeout(err, false) {
+				// 上游停滞（空闲看门狗掐流 → 读错误 context canceled，或超时）：不是
+				// 解析失败，按上游超时回 503，别混成 502 upstream_parse。
+				log.Printf("WARN: [server] non-stream acct=%s model=%s: upstream stream interrupted: %s (idle_watchdog=%t)",
+					logfmt.Label(acct.UID, acct.Nickname), bareModel, err.Error(), upstream.IsIdleWatchdog(err))
+				writeOpenAIError(w, http.StatusServiceUnavailable, "upstream_timeout", upstreamTimeoutMessage)
+				st.status = http.StatusServiceUnavailable
+				st.outcome = reqlog.OutcomeHTTPError
+				st.errMsg = err.Error()
+				return
+			}
 			// 上游流解析失败：客户端还没看到任何输出，回 502 并告知原因。
 			writeOpenAIError(w, http.StatusBadGateway, "upstream_parse", err.Error())
 			st.status = http.StatusBadGateway
@@ -1849,7 +1902,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	// 的文案，别混进"没有可用账号"——两者的排查方向完全不同。
 	if errors.Is(lastErr, errUpstreamTimeout) {
 		code = "upstream_timeout"
-		msg = "upstream timed out: rotation stopped (another account would hit the same slow upstream), please retry later"
+		msg = upstreamTimeoutMessage
 	}
 	// 最后一个号的代理连不上（或号被代理池拦着）：客户端只知道是代理的问题，请求记录（含测活结果）写上
 	// 是哪个代理、为什么。
@@ -2142,6 +2195,9 @@ func rotateBackoff(i int, ctx context.Context) bool {
 
 // errUpstreamTimeout 上游超时的哨兵：末端出口据此给出与「没号可用」可区分的文案。
 var errUpstreamTimeout = errors.New("upstream timeout")
+
+// upstreamTimeoutMessage 上游超时 / 停滞时给客户端的统一文案（轮转止损与流中断共用）。
+const upstreamTimeoutMessage = "upstream timed out: rotation stopped (another account would hit the same slow upstream), please retry later"
 
 // isUpstreamTimeout 判断这一跳的失败是否属于「上游超时 / 停滞」。超时不是账号的
 // 问题，换号注定白换（同一份请求撞同一个慢上游），必须止损：不轮转、不罚号。
