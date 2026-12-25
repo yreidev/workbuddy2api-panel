@@ -4,6 +4,7 @@
   "auth_dir": "./auths",
   "state_file": "./data/state.json",
   "dns_servers": [],
+  "debug": false,
   "server": {
     "read_timeout": "300s"
   },

@@ -36,6 +36,11 @@ type Config struct {
 	// 用在没有 /etc/resolv.conf 的环境（Android、精简容器）。WB2A_DNS（逗号分隔）覆盖。需重启。
 	DNSServers []string `json:"dns_servers,omitempty"`
 
+	// Debug 调试模式：额外输出排查用诊断日志（带 "DEBUG: " 前缀：选号、上游响应头耗时、
+	// 流首帧/结束、空闲看门狗掐流、取消来源等）。只打时序、计数、状态与取消来源，绝不
+	// 打印提示词、响应正文、请求头或令牌。默认 false；WB2A_DEBUG=1 覆盖。需重启。
+	Debug bool `json:"debug"`
+
 	// ModelRoutes 模型路由：按顺序匹配规则（只认 * 通配，不区分大小写），映射到单个 target 或按顺序兜底的 targets 候选池。
 	// 默认仅改写上游目录里没有的名字，开启 override_catalog 后目录已有同名模型也按本条调度；显式渠道前缀请求仅在规则 match 也显式写了前缀时才匹配。缺省为空（不路由），热生效。
 	ModelRoutes []livecfg.ModelRoute `json:"model_routes"`
@@ -536,6 +541,11 @@ func applyEnv(c *Config) {
 	}
 	if v := os.Getenv("WB2A_DNS"); v != "" {
 		c.DNSServers = strings.Split(v, ",")
+	}
+	if v := os.Getenv("WB2A_DEBUG"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.Debug = b
+		}
 	}
 	if v := os.Getenv("WB2A_SOFT_RATE"); v != "" {
 		c.Cooldown.SoftRate = v

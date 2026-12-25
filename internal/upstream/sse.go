@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/yreidev/workbuddy2api-panel/internal/debuglog"
 )
 
 // errEmptyStream 上游返回 200 但没有有效 SSE 数据帧（空流/只有注释/[DONE]）。
@@ -546,7 +548,8 @@ func WithToolCallIDObserver(fn func(id string)) StreamOption {
 // 空流兜底 error 帧（"empty upstream stream"）不带 hint（网关本地故障形态
 // 未覆盖，不编造）。
 // opts：旁路观测开关（见 WithErrorFrameObserver），不改变任何透传字节。
-func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, opts ...StreamOption) error {
+func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, opts ...StreamOption) (retErr error) {
+	start := time.Now()
 	var o streamOptions
 	for _, f := range opts {
 		if f != nil {
@@ -871,6 +874,13 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 
 	br := bufio.NewReaderSize(r, 64*1024)
 	validFrames := 0
+	// firstFrame 首个有效帧写出时的耗时（TTFB 观测）；调试模式在流结束时汇总输出，
+	// 用来区分「首帧前等待（预填充 / 排队）」与「首帧后生成慢」。
+	var firstFrame time.Duration
+	defer func() {
+		debuglog.Printf("[stream] done frames=%d first_frame=%s finish_seen=%t wrote=%t elapsed=%s err=%v",
+			validFrames, firstFrame.Round(time.Millisecond), finishSent, wrote, time.Since(start).Round(time.Millisecond), retErr)
+	}()
 readLoop:
 	for {
 		line, err := br.ReadString('\n')
@@ -883,6 +893,9 @@ readLoop:
 		case strings.HasPrefix(trimmed, "data: "):
 			n, werr := writeFrame(strings.TrimPrefix(trimmed, "data: "))
 			validFrames += n
+			if firstFrame == 0 && validFrames > 0 {
+				firstFrame = time.Since(start)
+			}
 			if werr != nil {
 				return werr
 			}

@@ -27,6 +27,7 @@ import (
 
 	"github.com/yreidev/workbuddy2api-panel/internal/apikeys"
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
+	"github.com/yreidev/workbuddy2api-panel/internal/debuglog"
 	"github.com/yreidev/workbuddy2api-panel/internal/httpauth"
 	"github.com/yreidev/workbuddy2api-panel/internal/livecfg"
 	"github.com/yreidev/workbuddy2api-panel/internal/logfmt"
@@ -961,7 +962,9 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 		statStart = exec.reqStart
 	}
 	st := newChatStat(statStart, body, peek.Stream)
+	rid := ""
 	if tr := requestTraceFrom(r); tr != nil {
+		rid = tr.id
 		if exec == nil || !exec.holdStat {
 			tr.stat = st
 		}
@@ -969,6 +972,12 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 		// 让 stdout 流水行与归档事件共用同一份来源值，两处不会漂移。
 		st.clientIP, st.userAgent = tr.clientIP, tr.userAgent
 	}
+	// 调试模式（debug / WB2A_DEBUG）：请求首尾各一行，带 rid 方便与其它 DEBUG 行串起来。
+	debuglog.Printf("[chat] rid=%s start model=%s stream=%t body=%dB", rid, peek.Model, peek.Stream, len(body))
+	defer func() {
+		debuglog.Printf("[chat] rid=%s end model=%s stream=%t outcome=%s status=%d attempts=%d elapsed=%s",
+			rid, peek.Model, peek.Stream, st.outcome, st.status, st.attempts, time.Since(statStart).Round(time.Millisecond))
+	}()
 	if exec != nil && exec.holdStat {
 		defer func() { exec.lastStat = st }()
 	} else {
@@ -1383,6 +1392,8 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 			continue // 最后一个名额被并发抢走 → 换号
 		}
 		heldUID = acct.UID
+		debuglog.Printf("[chat] rid=%s try=%d acct=%s model=%s realm=%s sticky=%t",
+			rid, i+1, logfmt.Label(acct.UID, acct.Nickname), bareModel, realm, acct.UID == stickyUID)
 		if !slot.since.IsZero() && !slot.logged {
 			slot.logged = true
 			log.Printf("INFO: [server] in-flight full: model=%s 等了 %.1fs 等到空位 acct=%s",
@@ -1429,6 +1440,8 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 		if isQueueWaiting(attempt.err) {
 			attempt = h.capacityQueue(r.Context(), acct, body, clientIP, chatMeta, bareModel, attempt)
 		}
+		debuglog.Printf("[chat] rid=%s dispatch acct=%s elapsed=%s status=%d err=%v",
+			rid, logfmt.Label(acct.UID, acct.Nickname), time.Since(attempt.started).Round(time.Millisecond), attempt.status, attempt.err)
 		if errors.Is(attempt.err, errDispatchDenied) {
 			st.status, st.outcome = http.StatusForbidden, reqlog.OutcomeHTTPError
 			writeOpenAIError(w, st.status, "target_not_allowed", errDispatchDenied.Error())
@@ -1481,6 +1494,8 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 			status = uerr.Status
 		}
 		if uerr == nil && terr != nil {
+			debuglog.Printf("[chat] rid=%s transport error acct=%s elapsed=%s err=%v client_ctx_err=%v",
+				rid, logfmt.Label(acct.UID, acct.Nickname), time.Since(attemptStarted).Round(time.Millisecond), terr, r.Context().Err())
 			if cerr := r.Context().Err(); cerr != nil && errors.Is(terr, cerr) {
 				// 客户端（或前端反代）在等上游响应头期间先取消了请求，导致出站直接返回
 				// context canceled：不是上游故障也不是账号问题——不喂 NoteFailures、
@@ -1719,6 +1734,8 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 			if acctMeta.rememberTurn {
 				h.turns.Remember(acctMeta.turnScope, turn, chatMeta.ConversationRequestID, replyCallIDs)
 			}
+			debuglog.Printf("[chat] rid=%s stream end acct=%s elapsed=%s ttfb=%s sErr=%v err_frame=%t",
+				rid, logfmt.Label(acct.UID, acct.Nickname), time.Since(statStart).Round(time.Millisecond), stats.TTFB().Round(time.Millisecond), sErr, errFrame != "")
 			switch {
 			case upstream.IsEmptyStreamError(sErr):
 				// 上游 200 但空流（0 有效帧）：StreamHint 已写 error 帧 + [DONE]
@@ -1860,6 +1877,8 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 		}
 		resp, err := upstream.Aggregate(rc)
 		rc.Close()
+		debuglog.Printf("[chat] rid=%s aggregate acct=%s elapsed=%s err=%v",
+			rid, logfmt.Label(acct.UID, acct.Nickname), time.Since(statStart).Round(time.Millisecond), err)
 		if err != nil {
 			recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
 			if r.Context().Err() != nil {
@@ -2255,6 +2274,7 @@ func rotateBackoff(i int, ctx context.Context) bool {
 	}
 	if !sleepCtx(ctx, d) {
 		log.Printf("WARN: [server] rotate backoff aborted: ctx cancelled")
+		debuglog.Printf("[server] rotate backoff aborted: i=%d wait=%s ctx_err=%v", i, d, ctx.Err())
 		return false
 	}
 	return true

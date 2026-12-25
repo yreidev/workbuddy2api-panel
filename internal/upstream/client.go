@@ -29,6 +29,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
+	"github.com/yreidev/workbuddy2api-panel/internal/debuglog"
 	"github.com/yreidev/workbuddy2api-panel/internal/logfmt"
 	"github.com/yreidev/workbuddy2api-panel/internal/session"
 )
@@ -2035,9 +2036,12 @@ func (c *Client) chatStreamOnce(ctx context.Context, a *auth.Auth, origin string
 		cp.Transport = rt
 		hc = &cp
 	}
+	start := time.Now()
 	resp, err := doDecoded(hc, req)
 	if err != nil {
 		cancel()
+		debuglog.Printf("[upstream] chat_stream acct=%s: transport error after %s: %v",
+			logfmt.Label(a.UID, a.Nickname), time.Since(start).Round(time.Millisecond), err)
 		if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
 			// 调用方（客户端或前端反代）已取消请求，并非上游连接故障：不按 ERR 误报，
 			// 也不清空共享空闲连接池（避免连累其他并发请求）。
@@ -2051,6 +2055,8 @@ func (c *Client) chatStreamOnce(ctx context.Context, a *auth.Auth, origin string
 		roundTripCloseIdle(hc.Transport)
 		return chatOnceResult{err: err}
 	}
+	debuglog.Printf("[upstream] chat_stream acct=%s: response headers in %s status=%d (idle_timeout=%s)",
+		logfmt.Label(a.UID, a.Nickname), time.Since(start).Round(time.Millisecond), resp.StatusCode, c.IdleTimeout)
 	if resp.StatusCode >= 400 {
 		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()

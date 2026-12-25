@@ -1159,3 +1159,35 @@ func TestCrossRealmModes(t *testing.T) {
 		t.Errorf("序列化结果=%s，应含 \"cross_realm\":\"merge\"", b)
 	}
 }
+
+// TestDebugConfigAndEnv 调试模式：配置 debug=true 生效，WB2A_DEBUG 环境变量覆盖配置。
+func TestDebugConfigAndEnv(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "c.json")
+	if err := os.WriteFile(fp, []byte(`{"debug":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Debug {
+		t.Fatalf("debug=true 应生效")
+	}
+	t.Setenv("WB2A_DEBUG", "0")
+	c2, err := Load(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2.Debug {
+		t.Fatalf("WB2A_DEBUG=0 应覆盖配置里的 debug=true")
+	}
+	t.Setenv("WB2A_DEBUG", "1")
+	c3, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c3.Debug {
+		t.Fatalf("WB2A_DEBUG=1 应打开调试模式")
+	}
+}

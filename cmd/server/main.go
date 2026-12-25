@@ -27,6 +27,7 @@ import (
 	wb2api "github.com/yreidev/workbuddy2api-panel"
 	"github.com/yreidev/workbuddy2api-panel/internal/apikeys"
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
+	"github.com/yreidev/workbuddy2api-panel/internal/debuglog"
 	"github.com/yreidev/workbuddy2api-panel/internal/livecfg"
 	"github.com/yreidev/workbuddy2api-panel/internal/logarchive"
 	"github.com/yreidev/workbuddy2api-panel/internal/logfmt"
@@ -90,6 +91,12 @@ func main() {
 	cfg, err := loadOrInitConfig(*cfgPath)
 	if err != nil {
 		fatalf("load config: %v", err)
+	}
+	// 调试模式：打开后额外输出 DEBUG: 诊断日志（见 internal/debuglog）。只打时序、计数、
+	// 状态与取消来源，不打印提示词、响应正文、请求头与令牌。
+	debuglog.Set(cfg.Debug)
+	if cfg.Debug {
+		log.Printf("调试模式已开启（debug / WB2A_DEBUG）：额外输出 DEBUG: 诊断日志（不含提示词、响应正文与令牌）")
 	}
 	// 出站 DNS：没有 /etc/resolv.conf 的环境里 Go 的解析器会退回问本机 53 端口，查什么都失败。
 	// 配了 dns_servers / WB2A_DNS 就让整个进程只问它们；发出任何请求之前换。
