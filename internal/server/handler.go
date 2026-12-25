@@ -1504,10 +1504,25 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 				if !errors.As(terr, &rerr) || !rerr.Blocked {
 					recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
 				}
+				releaseHeld()
 				st.status = 499
 				st.errMsg = cerr.Error()
 				st.outcome = reqlog.OutcomeInterrupted
 				return
+			}
+			// 兜底：r.Context() 已取消但传输层错误未包装该 ctx 错误（例如自定义拨号/代理或
+			// 竞态返回纯字符串错误）：同样不是号的线路或上游故障——不喂连败、不解绑粘性、
+			// 不触发退避，只释放本次在途槽位并跳到末端出口（由末端统一记为 interrupted）。
+			if r.Context().Err() != nil {
+				var rerr *upstream.RouteError
+				if !errors.As(terr, &rerr) || !rerr.Blocked {
+					recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
+				}
+				releaseHeld()
+				st.status = http.StatusServiceUnavailable
+				lastErr = terr
+				st.errMsg = terr.Error()
+				break
 			}
 			// 号的线路出了问题（号的代理连不上，或号此刻被代理池拦着，见 upstream/route.go）：不是这个号的
 			// 问题，也不是上游的问题——不罚号、不喂连败，换个号再试。连不上的代理已经标成不通，绑在上面的号
@@ -1535,7 +1550,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 			// 判定三态：net.Error.Timeout()（ResponseHeaderTimeout / Client.Timeout）、
 			// 显式 deadline（DeadlineExceeded / os.ErrDeadlineExceeded）、以及
 			// **客户端仍在但 ctx 被取消**——那只能是我们自己的空闲看门狗掐的流，
-			// 也就是上游停滞。客户端主动断连时 r.Context() 已取消，走下面的抖动分支。
+			// 也就是上游停滞。客户端主动断连时 r.Context() 已取消，走上面的取消分支直接返回。
 			if isUpstreamTimeout(terr, r.Context().Err() != nil) {
 				recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
 				st.status = http.StatusServiceUnavailable
@@ -2086,6 +2101,12 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	writeOpenAIErrorHint(w, status, code, msg, hint)
 	st.status = status
 	st.outcome = reqlog.OutcomeHTTPError
+	// 请求 ctx 已取消（客户端在轮转退避或排队等位期间断开）：前面各分支可能已经记了
+	// 账号处置或进入末端兜底，但这次请求最终是「客户端走了」——归 interrupted，不按
+	// 网关 http_error 统计。
+	if r.Context().Err() != nil {
+		st.outcome = reqlog.OutcomeInterrupted
+	}
 }
 
 // slotPoll 等空位时多久重看一次：冷却到期、恢复选号、调大在途上限都不会叫醒在等的请求，靠它兜底。
