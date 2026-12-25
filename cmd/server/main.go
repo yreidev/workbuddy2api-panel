@@ -827,6 +827,7 @@ var renameConfig = os.Rename
 //
 // 热生效范围（设计取舍）：
 //   - api_key / cooldown.soft_rate / features.sanitize_blacklist_fingerprints / pool.cross_realm / panel.update_check / panel.update_channel / model_routes / models.hidden → livecfg 快照
+//   - debug → debuglog.Set（调试模式开关，保存即生效）
 //   - features.sanitize_blacklist_fingerprints / upstream.model_optimization → upstream.Client 的 atomic 开关
 //   - pool.* → pool.SetBreaker/SetMaxInFlight/SetMaxRPM/SetMaxTPM/SetSoftRateMax/SetWeights/SetCostExploreInterval/SetPreferExpiring/SetCreditFloor/SetRestrictionWave
 //   - schedule.* → scheduler.Reconfigure/SetBalanceInterval/SetExpiringSoonWindow
@@ -891,6 +892,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		HiddenModels:         livecfg.NormalizeHiddenModels(runtimeCfg.Models.Hidden),
 		ChannelBlocked:       livecfg.NormalizeChannelBlocked(runtimeCfg.Models.Blocked),
 	})
+	// 调试模式热生效：面板「配置 → 服务 → 调试模式」保存即开关（见 internal/debuglog）。
+	debuglog.Set(runtimeCfg.Debug)
 	up.SanitizeFingerprints.Store(runtimeCfg.Features.SanitizeBlacklistFingerprints)
 	up.ModelOptimization.Store(runtimeCfg.Upstream.ModelOptimization)
 	upstream.SetTLSMimic(runtimeCfg.Upstream.TLSFingerprint) // TLS 指纹伪装开关（atomic，新建连接起用）

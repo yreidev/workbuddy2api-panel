@@ -164,4 +164,15 @@ describe('配置表单', () => {
       task_account_jitter: '5s',
     })
   })
+
+  it('调试模式在服务标签页：开关、热生效、回填与提交', () => {
+    expect(tabOfField('debug')).toBe('service')
+    expect(field('debug').path).toEqual(['debug'])
+    expect(field('debug').kind).toBe('switch')
+    expect(field('debug').restart).toBeFalsy()
+    const form = toForm({ debug: true })
+    expect(form.debug).toBe(true)
+    expect((fromForm(form) as { debug?: boolean }).debug).toBe(true)
+    expect((fromForm(toForm({})) as { debug?: boolean }).debug).toBe(false)
+  })
 })

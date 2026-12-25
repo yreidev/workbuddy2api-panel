@@ -8,10 +8,11 @@
 // 归档开着时按时间范围与条数从 JSONL 归档读；关键字与结果筛选只在已读到的条目上做，不发新请求。
 import { useMemo, useState } from 'react'
 import { Chip, Label, ListBox, SearchField, Select, Table, useMediaQuery } from '@heroui/react'
-import { dayClock, fmtMs, fmtTok } from '../../lib/format'
+import { dayClock, fmtMs, fmtRate, fmtTok } from '../../lib/format'
 import { useAccountNames, useRequestMetrics } from '../../lib/queries'
 import {
-  OUTCOME_LABEL, cacheRateText, matchRequest, outcomeLevel, requestCredit, requestCreditCell, requestLogText, requestTokens,
+  OUTCOME_LABEL, cacheRateText, matchRequest, outcomeLevel, requestCredit, requestCreditCell, requestLogText, requestSpeed,
+  requestTokens, requestTTFB,
 } from '../../lib/requests'
 import { retentionText, storageProblem, storageSummary } from '../../lib/storage'
 import { initialRange } from '../../lib/timerange'
@@ -56,6 +57,19 @@ function Tokens({ e }: { e: RequestEvent }) {
     <span className="inline-flex flex-col items-end">
       {requestTokens(e) == null ? '未知' : fmtTok(requestTokens(e))}
       {cache !== '—' && <span className="whitespace-nowrap text-xs text-muted">命中 {cache}</span>}
+    </span>
+  )
+}
+
+/** 耗时列：总耗时，下面附首字耗时（TTFB，有观测时）与吐字速率（tok/s） */
+function Duration({ e }: { e: RequestEvent }) {
+  const ttfb = requestTTFB(e)
+  const speed = requestSpeed(e)
+  return (
+    <span className="inline-flex flex-col items-end">
+      <span>{fmtMs(e.duration_ms)}</span>
+      {ttfb != null && <span className="text-[11px] text-muted">首字 {fmtMs(ttfb)}</span>}
+      {speed != null && <span className="text-[11px] text-muted">{fmtRate(speed)}</span>}
     </span>
   )
 }
@@ -183,7 +197,7 @@ export function RequestMetrics() {
                           </div>
                         )}
                       </Table.Cell>
-                      <Table.Cell className="whitespace-nowrap text-right font-mono text-xs tabular-nums">{fmtMs(e.duration_ms)}</Table.Cell>
+                      <Table.Cell className="whitespace-nowrap text-right font-mono text-xs tabular-nums"><Duration e={e} /></Table.Cell>
                       <Table.Cell className="whitespace-nowrap text-right font-mono text-xs tabular-nums"><Tokens e={e} /></Table.Cell>
                       <Table.Cell className="whitespace-nowrap text-right font-mono text-xs tabular-nums">{requestCreditCell(e)}</Table.Cell>
                     </Table.Row>
@@ -209,6 +223,8 @@ export function RequestMetrics() {
                 </div>
                 <div className="flex flex-wrap gap-x-3 text-xs text-muted tabular-nums">
                   <span>{fmtMs(e.duration_ms)}</span>
+                  {requestTTFB(e) != null && <span>首字 {fmtMs(requestTTFB(e))}</span>}
+                  {requestSpeed(e) != null && <span>{fmtRate(requestSpeed(e))}</span>}
                   <span>{requestTokens(e) == null ? 'token 未知' : fmtTok(requestTokens(e)) + ' tok'}</span>
                   {cacheRateText(e.cache_hit_tokens, e.cache_miss_tokens) !== '—' && <span>命中 {cacheRateText(e.cache_hit_tokens, e.cache_miss_tokens)}</span>}
                   <span>{requestCredit(e)}</span>

@@ -35,7 +35,7 @@
 | `state_file` | `./data/state.json` | 账号池状态文件；用量统计、请求归档、模型探测结果、客户端密钥（`api_keys.json`）、新平台账号与账本（`providers.json`、`providers.json.activity.json`、`providers.json.attempts.json`）、会话记录（`sessions.json`）都放在同一目录 |
 | `dns_servers` | 空 | 出站解析只问这几台 DNS 服务器，按顺序试，前一台连不上换下一台；每项是 IP 或 `IP:端口`（没写端口用 53），写域名会在启动时报错。空 = 用系统解析器。用在没有 `/etc/resolv.conf` 的环境（Android、精简容器），那时 Go 的解析器会退回问本机 53 端口，查什么都失败。换的是整个进程的解析器：对话、积分、网页请求，更新检查、Redis 镜像都跟着换；国内版的 HTTPDNS 和钉 IP 的连接本来就直接连 IP，不受影响。需重启 |
 | `server.read_timeout` | `300s` | 读取一个入站请求（含上传请求体）的总时长上限。大上下文请求经反代转发超时会报 400 `read body: i/o timeout`，可调大；`0` = 不限制 |
-| `debug` | `false` | 调试模式：额外输出带 `DEBUG: ` 前缀的诊断日志（选号、上游响应头耗时、流首帧/结束与有效帧数、空闲看门狗掐流、取消来源等），排查完关掉。只打时序、计数、状态与取消来源，**不打印提示词、响应正文、请求头或令牌**；`WB2A_DEBUG=1` 覆盖。需重启 |
+| `debug` | `false` | 调试模式：额外输出带 `DEBUG: ` 前缀的诊断日志（选号、上游响应头耗时、流首帧/结束与有效帧数、空闲看门狗掐流、取消来源等），排查完关掉。只打时序、计数、状态与取消来源，**不打印提示词、响应正文、请求头或令牌**。面板「配置 → 服务 → 调试模式」保存即生效（热生效）；`WB2A_DEBUG=1` 环境变量覆盖 |
 | `panel.package_detail_limit` | `5` | 积分构成页单个账号默认展开的最早到期积分包数，其余折叠 |
 | `panel.update_check` | `true` | 每 6 小时从 GitHub 读取一次更新日志，有新版本时面板提醒，并可[一键更新](panel.md#一键更新)；`false` = 不联网检查，也不出现一键更新按钮。见[更新提醒](panel.md#更新提醒) |
 | `panel.update_channel` | `stable` | 更新通道（热生效）：`stable` 仅追踪正式版；`prerelease` 同时追踪正式版与预发布版（`alpha` / `beta` / `rc`）。需开启 `panel.update_check`；在「配置 → 服务」或侧栏「版本信息」弹窗均可切换 |

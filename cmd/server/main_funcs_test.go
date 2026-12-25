@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
+	"github.com/yreidev/workbuddy2api-panel/internal/debuglog"
 	"github.com/yreidev/workbuddy2api-panel/internal/livecfg"
 	"github.com/yreidev/workbuddy2api-panel/internal/logarchive"
 	"github.com/yreidev/workbuddy2api-panel/internal/pool"
@@ -265,6 +266,23 @@ func TestSaveConfig(t *testing.T) {
 		var m map[string]any
 		if err := json.Unmarshal(raw, &m); err != nil || m["api_key"] != "k2" {
 			t.Fatalf("落盘文件应可解析: %s err=%v", raw, err)
+		}
+	})
+
+	t.Run("调试模式保存即生效", func(t *testing.T) {
+		path, live, p, up, sch := newRig(t, base)
+		t.Cleanup(func() { debuglog.Set(false) })
+		if _, err := saveConfig([]byte(`{"debug":true}`), path, live, p, up, sch, logStores{}); err != nil {
+			t.Fatal(err)
+		}
+		if !debuglog.Enabled() {
+			t.Fatal("debug=true 保存后调试模式应立刻打开")
+		}
+		if _, err := saveConfig([]byte(`{"debug":false}`), path, live, p, up, sch, logStores{}); err != nil {
+			t.Fatal(err)
+		}
+		if debuglog.Enabled() {
+			t.Fatal("debug=false 保存后调试模式应立刻关闭")
 		}
 	})
 

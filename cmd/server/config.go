@@ -38,7 +38,7 @@ type Config struct {
 
 	// Debug 调试模式：额外输出排查用诊断日志（带 "DEBUG: " 前缀：选号、上游响应头耗时、
 	// 流首帧/结束、空闲看门狗掐流、取消来源等）。只打时序、计数、状态与取消来源，绝不
-	// 打印提示词、响应正文、请求头或令牌。默认 false；WB2A_DEBUG=1 覆盖。需重启。
+	// 打印提示词、响应正文、请求头或令牌。默认 false；WB2A_DEBUG=1 覆盖。热生效。
 	Debug bool `json:"debug"`
 
 	// ModelRoutes 模型路由：按顺序匹配规则（只认 * 通配，不区分大小写），映射到单个 target 或按顺序兜底的 targets 候选池。

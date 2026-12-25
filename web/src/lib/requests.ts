@@ -3,7 +3,7 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 // 请求指标（/panel/api/request_metrics、request_logs）的展示口径，与上游旧面板一致（见 requests.test.ts）。
-import { fmtMs, fmtTok } from './format'
+import { fmtMs, fmtRate, fmtTok } from './format'
 import type { RequestEvent } from './types'
 import { chargeText } from './billing'
 
@@ -54,6 +54,26 @@ export function cacheLevel(rate: number): 'ok' | 'warn' | 'error' {
   return rate >= 90 ? 'ok' : rate >= 80 ? 'warn' : 'error'
 }
 
+/** 首字耗时（TTFB，毫秒）：只对流式请求首帧到达时观测得到；没有观测返回 undefined */
+export function requestTTFB(e: RequestEvent): number | undefined {
+  const v = Number(e.ttfb_ms || 0)
+  return v > 0 ? v : undefined
+}
+
+/**
+ * 吐字速率（tok/s），与网关流水行 / 用量页的 tokensPerSecond 同口径：
+ * completion_tokens ÷ 生成耗时；生成耗时 = 总耗时 − 首字耗时（首字有观测且剩余 ≥ 200ms 时），
+ * 其余退回端到端耗时。缺 token 或缺耗时返回 undefined。
+ */
+export function requestSpeed(e: RequestEvent): number | undefined {
+  const tokens = Number(e.completion_tokens || 0)
+  const total = Number(e.duration_ms || 0)
+  if (tokens <= 0 || total <= 0) return undefined
+  const ttfb = Number(e.ttfb_ms || 0)
+  const gen = ttfb > 0 && total - ttfb >= 200 ? total - ttfb : total
+  return tokens / (gen / 1000)
+}
+
 /** 一行文字摘要（屏幕阅读器与悬停提示用；表格按列展示同样的内容） */
 export function requestLogText(e: RequestEvent): string {
   const when = e.time ? new Date(e.time).toLocaleTimeString('zh-CN', { hour12: false }) : '—'
@@ -69,6 +89,8 @@ export function requestLogText(e: RequestEvent): string {
     e.client_ip || '—',
     e.user_agent || '—',
     fmtMs(e.duration_ms),
+    requestTTFB(e) == null ? '' : '首字 ' + fmtMs(requestTTFB(e)),
+    requestSpeed(e) == null ? '' : fmtRate(requestSpeed(e)),
     requestTokens(e) == null ? 'token 未知' : fmtTok(requestTokens(e)) + ' tok',
     requestCredit(e),
     cache === '—' ? '' : '命中 ' + cache,

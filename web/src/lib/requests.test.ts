@@ -4,7 +4,7 @@
 
 // 从上游 internal/panel/frontend_test.go 的 TestAppJSRequestLogFormatting / TestAppJSRequestMatch 平移（期望值原样保留）。
 import { describe, expect, it } from 'vitest'
-import { cacheLevel, cacheRateText, matchRequest, outcomeLevel, requestCredit, requestCreditCell, requestLogText, requestTokens, type RequestFilter } from './requests'
+import { cacheLevel, cacheRateText, matchRequest, outcomeLevel, requestCredit, requestCreditCell, requestLogText, requestSpeed, requestTokens, requestTTFB, type RequestFilter } from './requests'
 import type { RequestEvent } from './types'
 
 describe('请求指标', () => {
@@ -79,5 +79,29 @@ describe('请求指标', () => {
     const providerEvent = { ...base, account: '', account_id: 'qoder-cn-42', target: 'qoder:cn' } as RequestEvent
     expect(requestLogText(providerEvent)).toContain('| qoder-cn-42 |')
     expect(matchRequest(providerEvent, { q: 'qoder-cn-42', outcome: '' })).toBe(true)
+  })
+
+  it('首字耗时（TTFB）与吐字速率（tok/s）：按网关 tokensPerSecond 同口径计算并带进摘要行', () => {
+    const e: RequestEvent = {
+      time: '', request_id: 'req-9', path: '/v1/chat/completions', status: 200, ok: true, outcome: 'success',
+      duration_ms: 1250, ttfb_ms: 250, completion_tokens: 100, credit_known: false,
+    }
+    expect(requestTTFB(e)).toBe(250)
+    expect(requestTTFB({ ...e, ttfb_ms: undefined })).toBeUndefined()
+    // 生成耗时 = 1250 − 250 = 1000ms → 100 tok/s
+    expect(requestSpeed(e)).toBeCloseTo(100)
+    // 首字占比过大（扣除后不足 200ms）→ 退回端到端耗时：100 / 1.25s = 80 tok/s
+    expect(requestSpeed({ ...e, ttfb_ms: 1100 })).toBeCloseTo(80)
+    // 没观测到 TTFB → 端到端：100 / 1.25s
+    expect(requestSpeed({ ...e, ttfb_ms: undefined })).toBeCloseTo(80)
+    // 缺 completion_tokens 或缺耗时 → 不出速率
+    expect(requestSpeed({ ...e, completion_tokens: 0 })).toBeUndefined()
+    expect(requestSpeed({ ...e, duration_ms: 0 })).toBeUndefined()
+    expect(requestLogText(e)).toContain('| 1.25s | 首字 250ms | 100.0 tok/s | 100 tok |')
+    // 没有 ttfb/tok/s 的旧记录摘要保持原样（不出现空段）
+    const plain = requestLogText({ ...e, ttfb_ms: undefined, completion_tokens: 0, total_tokens: 2000 })
+    expect(plain).toContain('| 1.25s | 2.0k tok |')
+    expect(plain).not.toContain('首字')
+    expect(plain).not.toContain('tok/s')
   })
 })
