@@ -1036,9 +1036,12 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	// 会话粘性：从请求体提取会话键并解析绑定号（找不到/无效则 stickyUID 为空，走普通轮换）。
 	// ExtractKey 与粘性开关解耦（issue #35 侧）：关闭粘性时会话头族的聚合主键仍按
 	// 会话级（RequestIDForKey(sessKey)），不悄悄退化成轮级——提取本身与粘性无关。
-	sessKey, convID := session.ExtractKeyAndConversationID(body)
+	// 选号前的会话分析（粘性键 / conversationId / 对话摘要 / 对话轮 / 带图判定）：
+	// 长上下文 body 几十 MB，原来五个函数各自整包解 JSON 多扫四五遍；合并成一次解码。
+	sa := session.AnalyzeRequest(body)
+	sessKey, convID := sa.Key, sa.ConversationID
 	// 认对话用的摘要在提示词改写之前取：降级开关切换会换系统提示词，不能让出站会话 id 跟着变。
-	conv := session.ParseConversation(body)
+	conv := sa.Conv
 	if pinned != "" {
 		// 测活不碰会话粘性和出站会话 id 的记录：一句「hi」不能和以「hi」开头的真实对话串到一起。
 		sessKey, conv = "", session.Conversation{}
@@ -1060,7 +1063,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	// 清空重生成），故不再限 sessKey=="" 才计算；sessKey 由下方派生处以复合键方式
 	// 入键（防不同会话同轮文本互撞）。
 	// 必须在下方 prompt.Rewrite 之前取——改写会动 messages 内容，之后取会让键漂移。
-	turn := session.ParseTurn(body)
+	turn := sa.Turn
 	if pinned != "" {
 		turn = session.Turn{} // 同上，也不记轮次
 	}
@@ -1068,7 +1071,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 
 	// gateway_hint 判定所需的请求形态（image_url part）：在改写前取（与 turnKey
 	// 同理）。11133「模型不支持图片」指向的前提。
-	reqHasImage := hasImagePart(body)
+	reqHasImage := sa.HasImage
 
 	// 在途租约：成功选中即占名额；函数出口（含成功 return 与 panic）统一释放。
 	var heldUID string
@@ -2564,26 +2567,7 @@ func writeOpenAIErrorHint(w http.ResponseWriter, status int, code, msg, hint str
 // hasImagePart 报告聊天请求体是否携带多模态 image_url part（OpenAI 兼容形态
 // messages[].content[] {type:"image_url"}）。畸形/其他形态一律 false（hint 侧
 // 宁缺勿滥：判不出带图就不给「模型不支持图片」指向）。
-func hasImagePart(body []byte) bool {
-	var peek struct {
-		Messages []struct {
-			Content []struct {
-				Type string `json:"type"`
-			} `json:"content"`
-		} `json:"messages"`
-	}
-	if json.Unmarshal(body, &peek) != nil {
-		return false
-	}
-	for _, m := range peek.Messages {
-		for _, p := range m.Content {
-			if p.Type == "image_url" {
-				return true
-			}
-		}
-	}
-	return false
-}
+func hasImagePart(body []byte) bool { return session.HasImagePart(body) }
 
 // hintContext 组装 chatCompletions 的 gateway_hint 判定上下文：请求裸模型名 +
 // 是否带图 + 模型目录 supports_images 声明（目录未收录 → ModelInCatalog=false，

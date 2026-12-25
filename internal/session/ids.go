@@ -155,9 +155,15 @@ func ParseConversation(body []byte) Conversation {
 	if err := json.Unmarshal(body, &obj); err != nil {
 		return Conversation{}
 	}
-	c := Conversation{Messages: len(obj.Messages)}
+	return parseConversationMessages(obj.Messages)
+}
+
+// parseConversationMessages 是 ParseConversation 的规则本体（入参为已解码的 messages）：
+// 供 ParseConversation 与一次解码的 AnalyzeRequest 共用，避免同一 body 多次整包解码。
+func parseConversationMessages(msgs []turnMessage) Conversation {
+	c := Conversation{Messages: len(msgs)}
 	system, firstUser, reply := "", "", ""
-	for _, m := range obj.Messages {
+	for _, m := range msgs {
 		switch m.Role {
 		case "system", "developer":
 			if system == "" {
@@ -269,21 +275,27 @@ func ParseTurn(body []byte) Turn {
 	if err := json.Unmarshal(body, &obj); err != nil {
 		return Turn{}
 	}
-	for i := len(obj.Messages) - 1; i >= 0; i-- {
-		if obj.Messages[i].Role != "user" {
+	return parseTurnMessages(obj.Messages)
+}
+
+// parseTurnMessages 是 ParseTurn 的规则本体（入参为已解码的 messages）：
+// 供 ParseTurn 与一次解码的 AnalyzeRequest 共用。
+func parseTurnMessages(msgs []turnMessage) Turn {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role != "user" {
 			continue
 		}
-		sig := contentSignature(obj.Messages[i].Content)
+		sig := contentSignature(msgs[i].Content)
 		if sig == "" {
 			// 最后一条 user 消息没有可签名内容（空/null/空 parts）→ 本轮不建立聚合键。
 			// 不继续往前找：整轮内该消息位置恒定，往前找反而会让键随 step 漂移。
 			return Turn{}
 		}
 		t := Turn{Key: fmt.Sprintf("u%d:%s", i, sig)}
-		if h := historyDigest(obj.Messages[:i]); h != "" {
+		if h := historyDigest(msgs[:i]); h != "" {
 			t.Key = fmt.Sprintf("u%d:%s\x00%s", i, h, sig)
 		}
-		rest := obj.Messages[i+1:]
+		rest := msgs[i+1:]
 		if len(rest) == 0 {
 			t.Opening = true
 			return t
