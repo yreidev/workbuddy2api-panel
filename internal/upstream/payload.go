@@ -363,7 +363,7 @@ func ensureConsoleSystem(body []byte) []byte {
 		return body
 	}
 	var obj map[string]any
-	if err := json.Unmarshal(body, &obj); err != nil {
+	if err := json.Unmarshal(body, &obj); err != nil || obj == nil {
 		return body
 	}
 	msgs, ok := obj["messages"].([]any)
@@ -377,7 +377,7 @@ func ensureConsoleSystem(body []byte) []byte {
 		}
 	}
 	obj["messages"] = append([]any{map[string]any{"role": "system", "content": "You are a helpful assistant."}}, msgs...)
-	out, err := json.Marshal(obj)
+	out, err := marshalJSONNoEscape(obj)
 	if err != nil {
 		return body
 	}

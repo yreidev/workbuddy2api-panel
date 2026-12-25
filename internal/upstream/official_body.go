@@ -151,8 +151,11 @@ func injectOfficialBodyObject(obj map[string]any, opts OfficialBodyOpts) bool {
 // prepareChatBody 单趟完成出站 chat body 预处理：prepareBodyObject（原
 // PrepareBodyOptWithEffortsAndDefault）+ injectOfficialBodyObject（原 InjectOfficialBodyFieldsWithOpts）。
 // 长上下文请求 body 几 MB，原先要「解码→改写→编码→再解码→再改写→再编码」两轮全量 JSON；
-// 现在只解码、编码各一次。输出与分两步等价：官方字段有补写时按不转义 HTML 输出（对齐官方
-// JSON.stringify），否则沿用 json.Marshal；body 为空或不是 JSON 对象时原样返回。
+// 现在只解码、编码各一次。输出与分两步语义等价（同一份 JSON，解码后逐字段一致）；编码
+// 一律走不转义 HTML 的 marshalJSONNoEscape（对齐官方 JSON.stringify）：以前只有官方字段
+// 有补写时走不转义，其余走 json.Marshal 会把文本里的 < > & 转成 \u003c 等六字节转义，
+// 3MB 的纯文本长上下文实测被撑到 4.02MB（+31%），上行多传近 1MB。body 为空或不是
+// JSON 对象时原样返回。
 func prepareChatBody(body []byte, sanitize bool, efforts map[string][]string, defaultEfforts map[string]string, opts OfficialBodyOpts) []byte {
 	if len(body) == 0 {
 		return body
@@ -162,16 +165,8 @@ func prepareChatBody(body []byte, sanitize bool, efforts map[string][]string, de
 		return body
 	}
 	prepareBodyObject(obj, sanitize, efforts, defaultEfforts)
-	officialChanged := injectOfficialBodyObject(obj, opts)
-	var (
-		out []byte
-		err error
-	)
-	if officialChanged {
-		out, err = marshalJSONNoEscape(obj)
-	} else {
-		out, err = json.Marshal(obj)
-	}
+	injectOfficialBodyObject(obj, opts)
+	out, err := marshalJSONNoEscape(obj)
 	if err != nil {
 		return body
 	}
