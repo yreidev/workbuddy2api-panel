@@ -36,9 +36,21 @@ func PrepareBodyOptWithEffortsAndDefault(src []byte, sanitize bool, efforts map[
 		return src
 	}
 	var obj map[string]any
-	if err := json.Unmarshal(src, &obj); err != nil {
+	if err := json.Unmarshal(src, &obj); err != nil || obj == nil {
 		return src
 	}
+	prepareBodyObject(obj, sanitize, efforts, defaultEfforts)
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return src
+	}
+	return out
+}
+
+// prepareBodyObject 在原位改写已解析的请求对象（stream 强制 / 参数归一化 / tool 配对 /
+// 思考档位 / reasoning_content 回填 / sanitize）。PrepareBodyOptWithEffortsAndDefault 与
+// 出站单趟合并管线 prepareChatBody 共用，避免各自再解码、编码整包 body。
+func prepareBodyObject(obj map[string]any, sanitize bool, efforts map[string][]string, defaultEfforts map[string]string) {
 	obj["stream"] = true
 	// max_completion_tokens → max_tokens 翻译（吸收上游 PR #116，Closes #117）：
 	// OpenAI 规范里 max_tokens 已 deprecated、max_completion_tokens 是新字段；
@@ -89,11 +101,6 @@ func PrepareBodyOptWithEffortsAndDefault(src []byte, sanitize bool, efforts map[
 			sanitizeMessages(msgs)
 		}
 	}
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return src
-	}
-	return out
 }
 
 // translateMaxCompletionTokens 把 OpenAI 别名 max_completion_tokens 翻译为上游

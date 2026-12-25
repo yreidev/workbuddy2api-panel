@@ -907,13 +907,12 @@ func (c *Client) prepareBodyWithOpts(body []byte, realm string, opts OfficialBod
 		//（issue #84：往 WorkBuddy 上游发 low/max 非法，须降级到 high）。
 		efforts, defs = globalEffortMap(efforts, defs)
 	}
-	body = PrepareBodyOptWithEffortsAndDefault(body, c.SanitizeFingerprints.Load(), efforts, defs)
+	// 单趟完成「结构归一化/thinking/sanitize」+「官方 CLI 字段补齐」：原先两步各做一轮
+	// 全量 解码→改写→编码，长上下文（body 几 MB）时白白多花一轮 JSON。见 prepareChatBody。
 	// 不再自动补 prompt_cache_key（客户端自己带的照转）：官方客户端不发它；10-19 生产实测
 	// deepseek、glm、kimi 两域带不带都不多命中，glm 会话 id 每轮换新时带它反而更少命中。
 	// 前缀缓存靠稳定的 X-Conversation-ID，见 ChatHeaders。
-	// cache_retention / reasoning_summary / extra_vars.{harnessMetadata,initiator} 对齐官方 CLI 2.176.0。
-	body = InjectOfficialBodyFieldsWithOpts(body, opts)
-	return body
+	return prepareChatBody(body, c.SanitizeFingerprints.Load(), efforts, defs, opts)
 }
 
 // effortsSnapshot 返回 effort 能力缓存副本；nil 表示未知（透传不降级）。
@@ -1975,11 +1974,13 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 	if meta.MessageID == "" {
 		meta.MessageID = session.NewUUIDv7Hex()
 	}
+	prepStart := time.Now()
 	prepared := c.prepareBodyWithOpts(body, a.Realm(), OfficialBodyOpts{
 		CliVersion:     c.cliVersion(a),
 		CacheRetention: defaultCacheRetention,
 		HarnessStep:    meta.HarnessStep,
 	})
+	prepDone := time.Now()
 	if c.globalOn(a) {
 		prepared = ensureConsoleSystem(prepared)
 	}
@@ -1991,6 +1992,9 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 		return nil, 0, nil, err
 	}
 	c.ChatHeaders(hreq, a, clientIP, meta)
+	debuglog.Printf("[upstream] chat prep acct=%s: body=%dB→%dB prepare=%s req_headers=%s",
+		logfmt.Label(a.UID, a.Nickname), len(body), len(prepared),
+		prepDone.Sub(prepStart).Round(time.Millisecond), time.Since(prepDone).Round(time.Millisecond))
 	header := hreq.Header
 
 	// 选入口：前门熔断器关着发 chatBase，打开时可能直接发备用入口（见 failover.go）。

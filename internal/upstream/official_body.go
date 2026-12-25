@@ -70,6 +70,20 @@ func InjectOfficialBodyFieldsWithOpts(body []byte, opts OfficialBodyOpts) []byte
 	if err := json.Unmarshal(body, &obj); err != nil || obj == nil {
 		return body
 	}
+	if !injectOfficialBodyObject(obj, opts) {
+		return body
+	}
+	out, err := marshalJSONNoEscape(obj)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// injectOfficialBodyObject 在原位补齐官方 CLI 字段（cache_retention / reasoning_summary /
+// extra_vars.harnessMetadata / extra_vars.initiator），返回是否发生改动。
+// InjectOfficialBodyFieldsWithOpts 与单趟合并管线 prepareChatBody 共用。
+func injectOfficialBodyObject(obj map[string]any, opts OfficialBodyOpts) bool {
 	changed := false
 
 	if _, exists := obj["cache_retention"]; !exists {
@@ -131,10 +145,33 @@ func InjectOfficialBodyFieldsWithOpts(body []byte, opts OfficialBodyOpts) []byte
 		}
 	}
 
-	if !changed {
+	return changed
+}
+
+// prepareChatBody 单趟完成出站 chat body 预处理：prepareBodyObject（原
+// PrepareBodyOptWithEffortsAndDefault）+ injectOfficialBodyObject（原 InjectOfficialBodyFieldsWithOpts）。
+// 长上下文请求 body 几 MB，原先要「解码→改写→编码→再解码→再改写→再编码」两轮全量 JSON；
+// 现在只解码、编码各一次。输出与分两步等价：官方字段有补写时按不转义 HTML 输出（对齐官方
+// JSON.stringify），否则沿用 json.Marshal；body 为空或不是 JSON 对象时原样返回。
+func prepareChatBody(body []byte, sanitize bool, efforts map[string][]string, defaultEfforts map[string]string, opts OfficialBodyOpts) []byte {
+	if len(body) == 0 {
 		return body
 	}
-	out, err := marshalJSONNoEscape(obj)
+	var obj map[string]any
+	if err := json.Unmarshal(body, &obj); err != nil || obj == nil {
+		return body
+	}
+	prepareBodyObject(obj, sanitize, efforts, defaultEfforts)
+	officialChanged := injectOfficialBodyObject(obj, opts)
+	var (
+		out []byte
+		err error
+	)
+	if officialChanged {
+		out, err = marshalJSONNoEscape(obj)
+	} else {
+		out, err = json.Marshal(obj)
+	}
 	if err != nil {
 		return body
 	}

@@ -541,6 +541,25 @@ func ExtractKey(body []byte) string {
 	if err := json.Unmarshal(body, &obj); err != nil {
 		return ""
 	}
+	return extractKeyFromObject(obj)
+}
+
+// ExtractKeyAndConversationID 一次把 body 解成 map，同时取会话粘性键（同 ExtractKey）与会话头族
+// 的 conversationId（同 ResolveConversationID）。两个提取都要解整包 body；长上下文（几 MB）的
+// 请求合并成一次解码，少扫一遍。
+func ExtractKeyAndConversationID(body []byte) (key, conversationID string) {
+	if len(body) == 0 {
+		return "", ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(body, &obj); err != nil {
+		return "", ""
+	}
+	return extractKeyFromObject(obj), resolveConversationIDFromObject(obj)
+}
+
+// extractKeyFromObject 是 ExtractKey 的取值规则本体（入参为已解析的 body 对象）。
+func extractKeyFromObject(obj map[string]any) string {
 	if meta, ok := obj["metadata"].(map[string]any); ok {
 		if v := strOrEmpty(meta["conversation_id"]); v != "" {
 			return v

@@ -37,6 +37,11 @@ func ResolveConversationID(body []byte) string {
 	if err := json.Unmarshal(body, &obj); err != nil {
 		return ""
 	}
+	return resolveConversationIDFromObject(obj)
+}
+
+// resolveConversationIDFromObject 是 ResolveConversationID 的取值规则本体（入参为已解析的 body 对象）。
+func resolveConversationIDFromObject(obj map[string]any) string {
 	if meta, ok := obj["metadata"].(map[string]any); ok {
 		if v := strOrEmpty(meta["conversation_id"]); v != "" {
 			return v
