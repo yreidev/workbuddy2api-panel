@@ -786,3 +786,26 @@ func TestRefreshEnterpriseCatalogsLoop(t *testing.T) {
 		t.Fatal("首轮应拉到企业号目录")
 	}
 }
+
+func TestEnvUpstreamGzip(t *testing.T) {
+	cases := []struct {
+		val  string
+		want bool
+	}{
+		{"", false},
+		{"0", false},
+		{"false", false},
+		{"off", false},
+		{"1", true},
+		{"true", true},
+		{"on", true},
+		{"yes", true},
+		{" ON ", true},
+	}
+	for _, tc := range cases {
+		t.Setenv("WB2A_UPSTREAM_GZIP", tc.val)
+		if got := envUpstreamGzip(); got != tc.want {
+			t.Errorf("WB2A_UPSTREAM_GZIP=%q: got %v want %v", tc.val, got, tc.want)
+		}
+	}
+}

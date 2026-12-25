@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -235,6 +236,7 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	up.DeviceTokenFile = cfg.Upstream.DeviceTokenFile
 	up.PassthroughIP = cfg.Upstream.PassthroughIP
 	up.ModelOptimization.Store(cfg.Upstream.ModelOptimization)
+	up.UpstreamGzip.Store(envUpstreamGzip())
 	// global realm 路由（config global 段）：上游侧开关（第一道闸）+ base 覆盖；
 	// auth 侧开关（auth.SetGlobalEnabled）是第二道闸，两者同 config global.enabled。
 	up.GlobalEnabled = cfg.Global.Enabled
@@ -1110,4 +1112,15 @@ func mergedJSON(m map[string]any) []byte {
 		return []byte("{}")
 	}
 	return b
+}
+
+// envUpstreamGzip 出站 chat 请求体 gzip 压缩开关：WB2A_UPSTREAM_GZIP=1/true/on 开启（默认关）。
+// 官方内置 CLI 的 RequestBodyGzip 自 5.9.3 起默认开启、上游接受 gzip 请求体；这是灰度验证用的
+// 环境变量开关，不走 config.json（面板无需暴露）。
+func envUpstreamGzip() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("WB2A_UPSTREAM_GZIP"))) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
 }

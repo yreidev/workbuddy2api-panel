@@ -8,6 +8,7 @@ package upstream
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -709,6 +710,11 @@ type Client struct {
 	// false 时 chat 一律带 X-Private-Data: true；true 时照官方默认，个人号 false、企业号 true。
 	// 面板保存配置热改，与 SanitizeFingerprints 同样用 atomic.Bool。
 	ModelOptimization atomic.Bool
+
+	// UpstreamGzip 出站 chat 请求体 gzip（Content-Encoding: gzip，仅官方入口且 body >= upGzipMinBytes、
+	// 压缩后确实变小时启用；自定义中转与无压缩收益的请求自动回退明文）。对应官方国内版内置 CLI 的
+	// RequestBodyGzip；网关默认关闭，由 env WB2A_UPSTREAM_GZIP=1 开启（cmd/server 启动时置位）供灰度验证。
+	UpstreamGzip atomic.Bool
 
 	// OnEarning 领到积分时调用（签到、领奖、补偿、旅行、新手礼包、连登兑换，见 earning.go）；nil = 不记。
 	// 在发出第一个请求之前设好，之后不再改。
@@ -1985,13 +1991,37 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 		prepared = ensureConsoleSystem(prepared)
 	}
 	base := c.chatBase(a)
+	// 出站长 body 的 gzip 压缩（UpstreamGzip 开关 + env WB2A_UPSTREAM_GZIP=1 才开）：
+	// 对齐官方 GzipRequestProcessor，仅面向官方 WorkBuddy 入口生效（跳过自定义中转），
+	// 且仅在 body >= upGzipMinBytes、压缩后确实变小时发送 Content-Encoding: gzip；
+	// 压缩出错或无收益时自动回退明文。默认关，灰度验证用。
+	sendBody := prepared
+	gzEncoded := false
+	if c.UpstreamGzip.Load() && isOfficialChatOrigin(base) && len(prepared) >= upGzipMinBytes {
+		gzStart := time.Now()
+		if gz, gzErr := gzipBytes(prepared); gzErr == nil {
+			if len(gz) < len(prepared) {
+				sendBody, gzEncoded = gz, true
+				debuglog.Printf("[upstream] chat gzip acct=%s: %dB→%dB in %s",
+					logfmt.Label(a.UID, a.Nickname), len(prepared), len(gz), time.Since(gzStart).Round(time.Millisecond))
+			} else {
+				debuglog.Printf("[upstream] chat gzip acct=%s: skipped (no gain %dB→%dB in %s)",
+					logfmt.Label(a.UID, a.Nickname), len(prepared), len(gz), time.Since(gzStart).Round(time.Millisecond))
+			}
+		} else {
+			log.Printf("WARN: [upstream] chat gzip acct=%s: %v（回退明文）", logfmt.Label(a.UID, a.Nickname), gzErr)
+		}
+	}
 	// 请求头只生成一次：ChatHeaders 里的 X-Request-ID、会话 id 每次调用都会新生成，
 	// 切入口时请求头、请求体要原样复用（见 failover.go）。这里建的请求只用来出头。
-	hreq, err := http.NewRequest(http.MethodPost, base+chatCompletionsPath, bytes.NewReader(prepared))
+	hreq, err := http.NewRequest(http.MethodPost, base+chatCompletionsPath, bytes.NewReader(sendBody))
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	c.ChatHeaders(hreq, a, clientIP, meta)
+	if gzEncoded {
+		hreq.Header.Set("Content-Encoding", "gzip")
+	}
 	debuglog.Printf("[upstream] chat prep acct=%s: body=%dB→%dB prepare=%s req_headers=%s",
 		logfmt.Label(a.UID, a.Nickname), len(body), len(prepared),
 		prepDone.Sub(prepStart).Round(time.Millisecond), time.Since(prepDone).Round(time.Millisecond))
@@ -2000,11 +2030,43 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 	// 选入口：前门熔断器关着发 chatBase，打开时可能直接发备用入口（见 failover.go）。
 	plan := c.chatFailoverPlan(a, base)
 	if !plan.active {
-		first := c.chatStreamOnce(ctx, a, plan.firstBase, header, prepared, nil)
+		first := c.chatStreamOnce(ctx, a, plan.firstBase, header, sendBody, nil)
 		return first.rc, first.status, first.body, first.err
 	}
 	// 国内版可信前门：在入口与地址之间按官方规则切换（见 failover.go）。
-	return c.chatStreamWithFailover(ctx, a, plan, header, prepared)
+	return c.chatStreamWithFailover(ctx, a, plan, header, sendBody)
+}
+
+// upGzipMinBytes 出站 chat body 走 gzip 的最小字节数：小包压缩收益抵不过 CPU/头部开销。
+const upGzipMinBytes = 64 << 10
+
+// isOfficialChatOrigin 报告对话目标 origin 是否为官方 WorkBuddy 入口（国内主/备选/备用入口
+// 或国际版默认入口）。对齐官方 GzipRequestProcessor：配置自定义中转时跳过请求体 gzip，
+// 避免第三方中转不支持解压 Content-Encoding: gzip。
+func isOfficialChatOrigin(base string) bool {
+	switch failoverOrigin(base) {
+	case cnProductEndpoint, failoverAltOrigin, failoverBackupOrigin, defaultGlobalBase:
+		return true
+	}
+	return false
+}
+
+// gzipBytes 以 BestSpeed 压一份 body（长上下文几十 MB，压缩 CPU 也要算进耗时）。
+func gzipBytes(src []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.Grow(len(src)/2 + 64)
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := zw.Write(src); err != nil {
+		_ = zw.Close()
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // chatOnceResult 一次对话请求的结果（chatStreamOnce 的返回值）。cancel 供外层
