@@ -68,7 +68,17 @@ export function UpdateBadge({ onPress, compact = false }: { onPress: () => void;
   )
 }
 
-export function UpdateNotice({ manual, onManualChange }: { manual: ManualPanel; onManualChange: (m: ManualPanel) => void }) {
+export function UpdateNotice({
+  manual,
+  onManualChange,
+  suppressAuto = false,
+  onProgressOpenChange,
+}: {
+  manual: ManualPanel
+  onManualChange: (m: ManualPanel) => void
+  suppressAuto?: boolean
+  onProgressOpenChange?: (open: boolean) => void
+}) {
   const qc = useQueryClient()
   const { data } = useVersion()
   const [storedSeen, setStoredSeen] = useState(() => readStored(SEEN_VERSION_KEY))
@@ -91,8 +101,12 @@ export function UpdateNotice({ manual, onManualChange }: { manual: ManualPanel; 
     if (outcome === 'done') window.location.reload()
   }, [outcome])
 
-  const auto = data ? pickNotice(data, seen, dismissed) : null
-  const mode: NoticeMode | 'about' | 'progress' | null = pending && progressOpen ? 'progress'
+  const auto = data && !suppressAuto ? pickNotice(data, seen, dismissed) : null
+  const progressActive = !!(pending && progressOpen)
+  useEffect(() => {
+    onProgressOpenChange?.(progressActive)
+  }, [onProgressOpenChange, progressActive])
+  const mode: NoticeMode | 'about' | 'progress' | null = progressActive ? 'progress'
     : manual === 'about' ? 'about'
     : manual === 'update' && data?.update_available ? 'update'
     : auto

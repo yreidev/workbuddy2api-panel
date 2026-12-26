@@ -67,6 +67,8 @@ type Config struct {
 	Changelog string
 	// UpdateURL 更新检查读取的远端更新日志地址；空 = GitHub 上 main 分支的 docs/CHANGELOG.md（测试可替换）。
 	UpdateURL string
+	// AnnouncementURLs 公告源地址列表（按序主备回退）；空 = GitHub Raw + jsDelivr 镜像（测试可替换）。
+	AnnouncementURLs []string
 	// Updater 一键更新（下载新版到数据目录并原地重启）；nil = 面板不提供一键更新。
 	Updater *selfupdate.Updater
 
@@ -140,6 +142,8 @@ type Panel struct {
 	// releases 内嵌更新日志的解析结果；upd 后台更新检查的最近结果（update.go）。
 	releases []changelog.Release
 	upd      updateState
+	// ann 后台官方公告拉取的最近结果（announcements.go）。
+	ann announcementState
 }
 
 // tryLockAccount 尝试锁定账号的任务执行；已在执行返回 false。
@@ -215,6 +219,8 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/version", p.withAuth(p.version))
 	p.mux.HandleFunc("POST /panel/api/version/check", p.withAuth(p.versionCheck))
 	p.mux.HandleFunc("POST /panel/api/version/channel", p.withAuth(p.versionChannel))
+	p.mux.HandleFunc("GET /panel/api/announcements", p.withAuth(p.announcements))
+	p.mux.HandleFunc("POST /panel/api/announcements/check", p.withAuth(p.announcementsCheck))
 	p.mux.HandleFunc("POST /panel/api/update", p.withAuth(p.selfUpdate))
 	p.mux.HandleFunc("POST /panel/api/update/rollback", p.withAuth(p.selfUpdateRollback))
 	p.mux.HandleFunc("GET /panel/api/logs", p.withAuth(p.logsHandler))

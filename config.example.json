@@ -11,7 +11,8 @@
   "panel": {
     "package_detail_limit": 5,
     "update_check": true,
-    "update_channel": "stable"
+    "update_channel": "stable",
+    "announcements": true
   },
   "logging": {
     "request_archive_enabled": true,

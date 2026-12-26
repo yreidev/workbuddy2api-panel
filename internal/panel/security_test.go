@@ -19,18 +19,26 @@ func newTestPanel() *Panel {
 // 面板安全响应头必须覆盖：页面、静态脚本、鉴权失败响应。
 func TestSecurityHeadersOnAllPanelResponses(t *testing.T) {
 	p := newTestPanel()
-	paths := []struct{ method, path string }{
-		{"GET", "/panel/"},
-		{"GET", "/panel/theme-init.js"},
-		{"GET", "/panel/assets/nonexistent.js"}, // 404
-		{"GET", "/panel/api/overview"},          // 401（未提供 key）
-		{"POST", "/panel/api/config"},           // 401
-		{"POST", "/panel/api/version/channel"},  // 401
-		{"GET", "/panel/api/nonexistent"},
+	paths := []struct {
+		method, path string
+		wantCode     int
+	}{
+		{"GET", "/panel/", 0},
+		{"GET", "/panel/theme-init.js", 0},
+		{"GET", "/panel/assets/nonexistent.js", 0},                          // 404
+		{"GET", "/panel/api/overview", http.StatusUnauthorized},             // 401（未提供 key）
+		{"POST", "/panel/api/config", http.StatusUnauthorized},              // 401
+		{"POST", "/panel/api/version/channel", http.StatusUnauthorized},     // 401
+		{"GET", "/panel/api/announcements", http.StatusUnauthorized},        // 401
+		{"POST", "/panel/api/announcements/check", http.StatusUnauthorized}, // 401
+		{"GET", "/panel/api/nonexistent", 0},
 	}
 	for _, c := range paths {
 		rec := httptest.NewRecorder()
 		p.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, nil))
+		if c.wantCode != 0 && rec.Code != c.wantCode {
+			t.Errorf("%s %s: code=%d want %d", c.method, c.path, rec.Code, c.wantCode)
+		}
 		h := rec.Header()
 		if got := h.Get("Content-Security-Policy"); got == "" {
 			t.Errorf("%s %s: missing CSP", c.method, c.path)

@@ -74,6 +74,24 @@ func TestPanelUpdateCheck(t *testing.T) {
 	}
 }
 
+func TestPanelAnnouncements(t *testing.T) {
+	// 官方公告缺省开启：键缺席时保持 true，只有显式 false 才关闭。
+	c, err := ParseConfig([]byte(`{"panel":{"package_detail_limit":5}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Panel.Announcements {
+		t.Fatal("announcements should default to true")
+	}
+	off, err := ParseConfig([]byte(`{"panel":{"announcements":false}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.Panel.Announcements {
+		t.Fatal("explicit announcements=false should disable it")
+	}
+}
+
 func TestPanelUpdateChannel(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{}`:                                        livecfg.UpdateChannelStable,

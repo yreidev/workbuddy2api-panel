@@ -15,13 +15,18 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Outlet, useLocation, useMatches, useRouter } from '@tanstack/react-router'
 import * as m from 'motion/react-m'
 import { post } from '../lib/api'
+import type { StatusFilter } from '../lib/accounts'
+import type { PanelRouteTarget } from '../lib/announcements'
 import { uptime } from '../lib/format'
 import { toastError, useNow, useStoredChoice } from '../lib/hooks'
 import { isExternalHref } from '../lib/links'
+import { isLogChannel } from '../lib/logs'
 import { hasOpenDialog, isEditableTarget, matchesModShortcut, PAGE_TRANSITION, SPRING_SNAPPY } from '../lib/motion'
 import { NAV_GROUPS } from '../lib/nav'
 import { qk, useHasProviderData, useOverview, useProviders } from '../lib/queries'
+import type { VersionResp } from '../lib/types'
 import { AddAccountModal } from './AddAccountModal'
+import { AnnouncementBadge, AnnouncementNotice } from './AnnouncementNotice'
 import { CommandPalette } from './CommandPalette'
 import { BusyButton } from './Feedback'
 import { KeyGate } from './KeyGate'
@@ -32,9 +37,11 @@ import { UpdateBadge, UpdateNotice, type ManualPanel } from './UpdateNotice'
 /** 本面板的源码仓库（侧栏底部的链接） */
 const REPO = { name: 'yreidev/workbuddy2api-panel', url: 'https://github.com/yreidev/workbuddy2api-panel' }
 const SIDEBAR_MODES = ['expanded', 'collapsed'] as const
+const ACCOUNT_STATUS_FILTERS: readonly StatusFilter[] = ['all', 'ok', 'cooling', 'disabled', 'paused', 'blocked']
 
 export function Shell() {
   const router = useRouter()
+  const qc = useQueryClient()
   const { pathname } = useLocation()
   const isDesktop = useMediaQuery('(min-width: 1024px)')
   const { resolvedTheme, setTheme } = useTheme('system')
@@ -45,12 +52,41 @@ export function Shell() {
   const [adding, setAdding] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [manualPanel, setManualPanel] = useState<ManualPanel>(null)
+  const [announcementsOpen, setAnnouncementsOpen] = useState(false)
+  const [autoAnnouncementOpen, setAutoAnnouncementOpen] = useState(false)
+  const [updateProgressOpen, setUpdateProgressOpen] = useState(false)
   const overview = useOverview()
   const matches = useMatches()
   const title = matches.map((x) => x.staticData.title).filter(Boolean).pop() ?? ''
   const balance = useRefreshBalance()
   const isAccountsPage = pathname === '/accounts' || pathname === '/'
   const canRefreshBalance = overview.data != null && overview.data.total > 0
+
+  const handleAnnouncementNavigate = useCallback((target: PanelRouteTarget) => {
+    setAnnouncementsOpen(false)
+    if (target.to === '/config') {
+      void router.navigate({ to: '/config', search: target.search ?? {} })
+    } else if (target.to === '/accounts') {
+      const s = target.search
+      void router.navigate({
+        to: '/accounts',
+        search: s ? {
+          q: s.q,
+          product: s.product,
+          region: s.region,
+          group: s.group,
+          status: s.status && s.status !== 'all' ? ACCOUNT_STATUS_FILTERS.find((v) => v === s.status) : undefined,
+        } : {},
+      })
+    } else if (target.to === '/usage') {
+      void router.navigate({ to: '/usage', search: target.search?.key ? { key: target.search.key } : {} })
+    } else if (target.to === '/logs') {
+      const ch = target.search?.ch
+      void router.navigate({ to: '/logs', search: isLogChannel(ch) ? { ch } : {} })
+    } else {
+      void router.navigate({ to: target.to })
+    }
+  }, [router])
 
   const toggleTheme = useCallback(() => setTheme(isDark ? 'light' : 'dark'), [isDark, setTheme])
   const toggleSidebar = useCallback(
@@ -146,6 +182,7 @@ export function Shell() {
                   <Magnifier />
                 </Button>
               )}
+              <AnnouncementBadge onPress={() => setAnnouncementsOpen(true)} />
               <ThemeSwitch isDark={isDark} onToggle={toggleTheme} />
               {/* 账号池专属主操作仅在账号池页高亮；其余页面桌面端弱化为次级入口，移动端不展示无语境跨页裸图标（可通过命令面板直达） */}
               {canRefreshBalance && isAccountsPage && (
@@ -194,6 +231,7 @@ export function Shell() {
         onAddAccount={() => setAdding(true)}
         onRefreshBalance={canRefreshBalance ? () => void balance.run() : undefined}
         onToggleTheme={toggleTheme}
+        onOpenAnnouncements={() => setAnnouncementsOpen(true)}
         onOpenAbout={() => setManualPanel('about')}
         onToggleSidebar={toggleSidebar}
         isDark={isDark}
@@ -201,8 +239,25 @@ export function Shell() {
         canToggleSidebar={isDesktop}
       />
       <AddAccountModal open={adding} onClose={() => setAdding(false)} />
+      {/* 公告放在 KeyGate 与 UpdateNotice 之前，退出动画短暂重叠时让鉴权门与更新弹窗留在最上层 */}
+      <AnnouncementNotice
+        openCenter={announcementsOpen}
+        onOpenCenterChange={setAnnouncementsOpen}
+        suppressAuto={updateProgressOpen || manualPanel !== null || adding || paletteOpen}
+        onAutoOpenChange={setAutoAnnouncementOpen}
+        onOpenUpdate={() => {
+          setAnnouncementsOpen(false)
+          setManualPanel(qc.getQueryData<VersionResp>(qk.version)?.update_available ? 'update' : 'about')
+        }}
+        onNavigate={handleAnnouncementNavigate}
+      />
       <KeyGate />
-      <UpdateNotice manual={manualPanel} onManualChange={setManualPanel} />
+      <UpdateNotice
+        manual={manualPanel}
+        onManualChange={setManualPanel}
+        suppressAuto={autoAnnouncementOpen || announcementsOpen}
+        onProgressOpenChange={setUpdateProgressOpen}
+      />
       <Toast.Provider placement={isDesktop ? 'bottom end' : 'top'} />
     </RouterProvider>
   )

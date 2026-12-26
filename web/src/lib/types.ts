@@ -791,6 +791,41 @@ export interface SelfUpdateStatus {
   grace_sec: number
 }
 
+/** 官方公告级别与行动按钮 */
+export type AnnouncementLevel = 'info' | 'warning' | 'danger'
+export type AnnouncementActionKind = 'url' | 'route' | 'open_update'
+
+export interface AnnouncementAction {
+  label: string
+  kind: AnnouncementActionKind
+  target?: string
+  primary?: boolean
+}
+
+export interface AnnouncementItem {
+  id: string
+  revision: number
+  title: string
+  level: AnnouncementLevel
+  urgent?: boolean
+  pinned?: boolean
+  summary?: string
+  body?: string
+  published_at?: string
+  starts_at?: string
+  expires_at?: string
+  actions?: AnnouncementAction[] | null
+}
+
+/** GET /panel/api/announcements：生效中的官方公告 */
+export interface AnnouncementsResp {
+  enabled: boolean
+  items: AnnouncementItem[] | null
+  source?: string
+  checked_at?: string
+  check_error?: string
+}
+
 /** 客户端密钥的用量上限，没设的项 = 不限 */
 export interface KeyLimits {
   requests?: number

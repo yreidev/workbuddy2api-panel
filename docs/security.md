@@ -17,6 +17,7 @@
 - 公网部署请放在 HTTPS 反向代理（Nginx、Caddy 等）之后，并在反代上做访问限流；只在本机或内网使用时可以直接运行。
 - 用了代理池时，网关会经各个代理向第三方查出口 IP（默认 `ip-api.com`、`ipify`，地址可以在代理页换），默认每个代理每小时一次，见[出口 IP](proxy.md#出口-ip)。
 - 除了访问 WorkBuddy 上游，网关每 6 小时还会向 `raw.githubusercontent.com` 发一个 GET，读取本仓库的更新日志用于[更新提醒](panel.md#更新提醒)，不带任何本机信息；不希望联网检查可把 `panel.update_check` 设为 `false`。
+- 网关启动后立即读取并每 15 分钟向 `raw.githubusercontent.com` 发一个普通 GET 读取本仓库的 `docs/announcements.json` 用于[全局公告](panel.md#全局公告)（主源失败、超时、非 200 HTTP、超过 256 KiB、非法 JSON、`schema_version` 不匹配或无缓存时意外返回 304 时自动回退至 `cdn.jsdelivr.net` 镜像）；重定向仅允许 HTTPS（禁止 HTTPS→HTTP 降级），仅携带 `If-None-Match` ETag，不发送任何本机版本、账号或用量数据，目标筛选全部在本地完成。不希望联网拉取可将 `panel.announcements` 设为 `false`。公告不设独立签名校验，信任前提为到 `raw.githubusercontent.com` / `cdn.jsdelivr.net` 的 HTTPS 传输，并受 256 KiB 文件上限、100 条有效公告上限及粗粒度 `check_error`（避免泄露内部代理或 DNS 信息）约束；公告 Markdown 中的原始 HTML 标签会按纯文本转义显示（在 CSP 下绝不执行），并禁止脚本与非 `https:` 外部链接。
 - [一键更新](panel.md#一键更新)只在面板里点了才会下载：地址固定是本仓库的 GitHub Release，版本必须是检查到的、比本机新的版本，安装包要和同一 Release 的 `checksums.txt` 对得上，重定向只跟 `https`。拿到面板密钥的人能做的只是把网关换成本仓库发布过的版本，或退回程序自带的版本。新程序放在数据目录的 `bin/` 下并会被执行，数据目录不要让其他人可写。
 
 ## 日志

@@ -67,6 +67,18 @@ describe('配置表单', () => {
     expect(body.pool.cross_realm).toBe('cn_first')
   })
 
+  it('官方公告开关位于服务标签页、热生效、回填并原样提交', () => {
+    expect(tabOfField('announcements')).toBe('service')
+    expect(field('announcements').path).toEqual(['panel', 'announcements'])
+    expect(field('announcements').kind).toBe('switch')
+    expect(field('announcements').restart).toBeFalsy()
+    const form = toForm({ panel: { announcements: true } })
+    expect(form.announcements).toBe(true)
+    const body = fromForm(form) as { panel: Record<string, unknown> }
+    expect(body.panel.announcements).toBe(true)
+    expect((fromForm(toForm({})) as { panel: Record<string, unknown> }).panel.announcements).toBe(false)
+  })
+
   it('更新通道是二选一：位于服务标签页、热生效、原样回填并提交', () => {
     expect(tabOfField('update_channel')).toBe('service')
     expect(field('update_channel').kind).toBe('select')

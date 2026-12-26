@@ -65,6 +65,9 @@ type Config struct {
 		// UpdateChannel 更新通道（见 livecfg.UpdateChannel*）："stable" 仅正式版（缺省），
 		// "prerelease" 包含预发布版（alpha / beta / rc）。热生效（经 livecfg 快照）。
 		UpdateChannel string `json:"update_channel"`
+		// Announcements 每 15 分钟读取一次官方公告（主源 GitHub Raw，备用 jsDelivr），有新公告时面板弹窗提醒；缺省 true。
+		// 热生效（经 livecfg 快照）。
+		Announcements bool `json:"announcements"`
 	} `json:"panel"`
 
 	Logging struct {
@@ -371,6 +374,7 @@ func Default() *Config {
 	c.Panel.PackageDetailLimit = 5
 	c.Panel.UpdateCheck = true
 	c.Panel.UpdateChannel = livecfg.UpdateChannelStable
+	c.Panel.Announcements = true
 	c.Logging.RequestArchiveEnabled = true
 	c.Logging.RequestRetentionDays = 7
 	c.Logging.RequestArchiveMaxMB = 100

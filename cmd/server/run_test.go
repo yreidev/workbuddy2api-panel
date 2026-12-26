@@ -118,6 +118,7 @@ func newRunTestConfig(t *testing.T) *Config {
 	cfg.StateFile = filepath.Join(dir, "data", "state.json")
 	cfg.APIKey = runKey
 	cfg.Panel.UpdateCheck = false
+	cfg.Panel.Announcements = false
 	cfg.Upstash.URL, cfg.Upstash.Token = "", ""
 	cfg.Schedule.CheckinEnabled = false
 	cfg.Schedule.TravelEnabled = false

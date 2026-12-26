@@ -39,6 +39,7 @@
 | `panel.package_detail_limit` | `5` | 积分构成页单个账号默认展开的最早到期积分包数，其余折叠 |
 | `panel.update_check` | `true` | 每 6 小时从 GitHub 读取一次更新日志，有新版本时面板提醒，并可[一键更新](panel.md#一键更新)；`false` = 不联网检查，也不出现一键更新按钮。见[更新提醒](panel.md#更新提醒) |
 | `panel.update_channel` | `stable` | 更新通道（热生效）：`stable` 仅追踪正式版；`prerelease` 同时追踪正式版与预发布版（`alpha` / `beta` / `rc`）。需开启 `panel.update_check`；在「配置 → 服务」或侧栏「版本信息」弹窗均可切换 |
+| `panel.announcements` | `true` | 启动后立即读取并每 15 分钟从 GitHub Raw 拉取官方公告（失败、超时、非 200 HTTP、超过 256 KiB、非法 JSON、`schema_version` 不匹配或无缓存时意外返回 304 时自动回退到 `cdn.jsdelivr.net` 镜像），热生效；`false` = 停止联网拉取、不再弹窗或显示未读角标（公告中心仍可打开查看关闭状态）。见[全局公告](panel.md#全局公告) |
 
 ### 日志留存
 
@@ -263,7 +264,7 @@
 - 本机地址（`localhost`、`127.0.0.1`、`::1`）总是直连。代理连不上时请求报错，不会退回直连。
 - 照官方，国内版主入口出错、改用 HTTPDNS 地址或备用 IP 重发的那几次请求直连，HTTPDNS 查询本身也直连，这些请求用的是服务器自己的 IP；拉模型目录走代理时不试备用 IP。绑了代理池里代理的号不一样：重发也经号的代理连到那个 IP。依据见[对齐文档](official-client.md#出站代理)。
 - 启动日志会写一行用的是哪个代理；设了但用不了（协议不认、地址写错）时写一行 WARN 并直连。
-- 面板的版本检查和一键更新另走 Go 标准库的代理处理，同样认 `HTTPS_PROXY`、`NO_PROXY`。
+- 面板的版本检查、一键更新和官方公告另走 Go 标准库的代理处理，同样认 `HTTPS_PROXY`、`NO_PROXY`。
 
 ## 热生效与写回规则
 

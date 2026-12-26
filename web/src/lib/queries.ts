@@ -14,7 +14,7 @@ import { logArchiveQuery, type LevelFilter, type LogChannel } from './logs'
 import { rangeKey, rangeQuery, type TimeRange } from './timerange'
 import { SEEN_VERSION_KEY, readStored, updateBusy } from './update'
 import type {
-  CompensationResp, ConfigResp, CreditLogResp, DeviceTokenStatus, GroupsResp, KeysResp, LogArchiveResp, LogEntry, LogStorage, Model, Overview, PackageAccount, ProbesResp, ProxiesResp, QueueState,
+  AnnouncementsResp, CompensationResp, ConfigResp, CreditLogResp, DeviceTokenStatus, GroupsResp, KeysResp, LogArchiveResp, LogEntry, LogStorage, Model, Overview, PackageAccount, ProbesResp, ProxiesResp, QueueState,
   ProviderAccount, ProviderQuotaStatus, ProvidersResp, RequestEvent, RequestMetrics, Task, UsageResp, VersionResp, VoucherAccount,
 } from './types'
 
@@ -55,6 +55,7 @@ export const qk = {
   compensation: ['compensation'] as const,
   version: ['version'] as const,
   deviceToken: ['device_token'] as const,
+  announcements: ['announcements'] as const,
 }
 
 /** 按号池规模放宽轮询间隔：小号池 5s，50+ 号 15s，200+ 号 30s，避免大号池高频整表刷新导致卡顿 */
@@ -379,5 +380,17 @@ export function useVersion() {
     },
     // 一键更新进行中（含重启时连不上）每 0.8 秒看一次进度（服务器上几 MB 的安装包一两秒就下完），平时 30 分钟一次
     refetchInterval: (q) => (updateBusy(q.state.data?.self_update) ? 800 : 30 * 60_000),
+  })
+}
+
+/**
+ * 官方公告：5 分钟读取一次网关内存里的已筛选结果（网关自己 15 分钟才拉一次远端）。
+ * 标签页切到后台时自动暂停。
+ */
+export function useAnnouncements() {
+  return useQuery({
+    queryKey: qk.announcements,
+    queryFn: () => api<AnnouncementsResp>('announcements'),
+    refetchInterval: 5 * 60_000,
   })
 }

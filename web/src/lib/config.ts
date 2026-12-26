@@ -37,8 +37,11 @@ export interface Section {
   store?: StoreKind
 }
 
+export const CONFIG_TAB_IDS = ['service', 'schedule', 'pool', 'upstream', 'logs'] as const
+export type ConfigTabId = (typeof CONFIG_TAB_IDS)[number]
+
 export interface ConfigTab {
-  id: string
+  id: ConfigTabId
   label: string
   sections: Section[]
 }
@@ -77,6 +80,7 @@ export const CONFIG_TABS: ConfigTab[] = [
             { id: 'prerelease', label: 'prerelease — 预发布版（含 alpha / beta / rc）' },
           ],
         },
+        toggle('announcements', ['panel', 'announcements'], '接收官方公告', '每 15 分钟从 GitHub 读取一次官方公告（失败时自动回退 jsDelivr 镜像），用于及时通知重要变更或故障提醒；关闭后不再联网拉取'),
       ],
     }],
   },

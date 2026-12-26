@@ -5,7 +5,7 @@
 // 全局命令面板（⌘K / Ctrl+K）：纯 HeroUI v3 组合实现，支持中英文模糊检索页面与快捷操作，
 // 键盘方向键切换高亮项并自动滚动入视口、回车直达（兼容中文输入法组字）、Esc 关闭。
 import { useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type SVGProps } from 'react'
-import { ArrowsRotateRight, CircleInfo, LayoutSideContentLeft, Moon, Plus, Sun } from '@gravity-ui/icons'
+import { ArrowsRotateRight, CircleInfo, LayoutSideContentLeft, Megaphone, Moon, Plus, Sun } from '@gravity-ui/icons'
 import {
   Chip, Description, EmptyState, Header, Kbd, Label, ListBox, Modal, ScrollShadow, SearchField,
 } from '@heroui/react'
@@ -36,6 +36,7 @@ export interface CommandPaletteProps {
   onAddAccount: () => void
   onRefreshBalance?: () => void
   onToggleTheme: () => void
+  onOpenAnnouncements?: () => void
   onOpenAbout: () => void
   onToggleSidebar: () => void
   isDark: boolean
@@ -72,7 +73,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function CommandPaletteBody({
   onOpenChange, currentPath, onNavigate, onAddAccount, onRefreshBalance,
-  onToggleTheme, onOpenAbout, onToggleSidebar, isDark, sidebarCollapsed, canToggleSidebar,
+  onToggleTheme, onOpenAnnouncements, onOpenAbout, onToggleSidebar, isDark, sidebarCollapsed, canToggleSidebar,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -133,6 +134,16 @@ function CommandPaletteBody({
             run: onToggleSidebar,
           }]
         : []),
+      ...(onOpenAnnouncements
+        ? [{
+            id: 'act:announcements',
+            label: '系统公告',
+            desc: '查看当前生效的官方通知与拉取状态',
+            icon: Megaphone,
+            keywords: ['announcement', 'notice', '公告', '通知', '提醒'],
+            run: onOpenAnnouncements,
+          }]
+        : []),
       {
         id: 'act:about',
         label: '版本信息与更新',
@@ -143,7 +154,7 @@ function CommandPaletteBody({
       },
     ]
     return filterCommandItems(all, query)
-  }, [canToggleSidebar, isDark, onAddAccount, onOpenAbout, onRefreshBalance, onToggleSidebar, onToggleTheme, query, sidebarCollapsed])
+  }, [canToggleSidebar, isDark, onAddAccount, onOpenAbout, onOpenAnnouncements, onRefreshBalance, onToggleSidebar, onToggleTheme, query, sidebarCollapsed])
 
   const flatEntries = useMemo(() => [...pageEntries, ...actionEntries], [pageEntries, actionEntries])
   const safeIndex = flatEntries.length > 0 ? Math.min(activeIndex, flatEntries.length - 1) : -1

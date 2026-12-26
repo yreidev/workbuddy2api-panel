@@ -350,6 +350,7 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		CrossRealm:           string(cfg.Pool.CrossRealm),
 		UpdateCheck:          cfg.Panel.UpdateCheck,
 		UpdateChannel:        cfg.Panel.UpdateChannel,
+		Announcements:        cfg.Panel.Announcements,
 		CheckinOnAdd:         cfg.Schedule.CheckinOnAdd,
 		ModelRoutes:          cfg.ModelRoutes,
 		HiddenModels:         livecfg.NormalizeHiddenModels(cfg.Models.Hidden),
@@ -555,6 +556,7 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	sch.StartBalanceRefresh(ctx, cfg.BalanceRefreshInterval)
 	sch.StartLiveness(ctx, cfg.LivenessInterval)
 	pn.StartUpdateCheck(ctx)
+	pn.StartAnnouncementCheck(ctx)
 
 	// 两个域的模型目录（含积分倍率表）启动先拉一遍，之后定时补拉、刷新（见 refreshModelCatalogs）。
 	// 异步执行：不阻塞监听启动。
@@ -829,7 +831,7 @@ var renameConfig = os.Rename
 // saveConfig 面板保存配置：校验 → 落盘 → 热应用 → 返回需重启的字段列表。
 //
 // 热生效范围（设计取舍）：
-//   - api_key / cooldown.soft_rate / features.sanitize_blacklist_fingerprints / pool.cross_realm / panel.update_check / panel.update_channel / model_routes / models.hidden → livecfg 快照
+//   - api_key / cooldown.soft_rate / features.sanitize_blacklist_fingerprints / pool.cross_realm / panel.update_check / panel.update_channel / panel.announcements / model_routes / models.hidden → livecfg 快照
 //   - debug → debuglog.Set（调试模式开关，保存即生效）
 //   - features.sanitize_blacklist_fingerprints / upstream.model_optimization → upstream.Client 的 atomic 开关
 //   - pool.* → pool.SetBreaker/SetMaxInFlight/SetMaxRPM/SetMaxTPM/SetSoftRateMax/SetWeights/SetCostExploreInterval/SetPreferExpiring/SetCreditFloor/SetRestrictionWave
@@ -891,6 +893,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		CrossRealm:           string(runtimeCfg.Pool.CrossRealm),
 		UpdateCheck:          runtimeCfg.Panel.UpdateCheck,
 		UpdateChannel:        runtimeCfg.Panel.UpdateChannel,
+		Announcements:        runtimeCfg.Panel.Announcements,
 		CheckinOnAdd:         runtimeCfg.Schedule.CheckinOnAdd,
 		ModelRoutes:          runtimeCfg.ModelRoutes,
 		HiddenModels:         livecfg.NormalizeHiddenModels(runtimeCfg.Models.Hidden),

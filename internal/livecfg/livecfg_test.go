@@ -21,6 +21,7 @@ func TestNewAndLoad(t *testing.T) {
 		CrossRealm:           CrossRealmMerge,
 		UpdateCheck:          true,
 		UpdateChannel:        UpdateChannelPrerelease,
+		Announcements:        true,
 		ModelRoutes:          []ModelRoute{{Match: "claude-*", Target: "glm-5.2"}},
 	}
 	h := New(want)
@@ -31,10 +32,10 @@ func TestNewAndLoad(t *testing.T) {
 
 // TestStoreReplacesSnapshot Store 后 Load 拿到新值，旧快照整体被替换。
 func TestStoreReplacesSnapshot(t *testing.T) {
-	h := New(Snapshot{APIKey: "old", SoftCooldown: time.Minute, UpdateChannel: UpdateChannelStable})
-	h.Store(Snapshot{APIKey: "new", CrossRealm: CrossRealmCNFirst, UpdateChannel: UpdateChannelPrerelease})
+	h := New(Snapshot{APIKey: "old", SoftCooldown: time.Minute, UpdateChannel: UpdateChannelStable, Announcements: false})
+	h.Store(Snapshot{APIKey: "new", CrossRealm: CrossRealmCNFirst, UpdateChannel: UpdateChannelPrerelease, Announcements: true})
 	got := h.Load()
-	if got.APIKey != "new" || got.CrossRealm != CrossRealmCNFirst || got.UpdateChannel != UpdateChannelPrerelease || got.SoftCooldown != 0 {
+	if got.APIKey != "new" || got.CrossRealm != CrossRealmCNFirst || got.UpdateChannel != UpdateChannelPrerelease || !got.Announcements || got.SoftCooldown != 0 {
 		t.Errorf("Store 后 = %+v", got)
 	}
 }

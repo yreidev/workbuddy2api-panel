@@ -13,6 +13,7 @@
 - [调用来源](#调用来源)
 - [更新提醒](#更新提醒)
 - [一键更新](#一键更新)
+- [全局公告](#全局公告)
 - [面板接口](#面板接口)
 - [安全](#安全)
 
@@ -110,6 +111,66 @@ IP 属于个人信息，所以由 `logging.request_client_info` 控制，默认�
 - 没有单独的开关，跟着「检查更新」（`panel.update_check`）走：关掉检查就不会出现「更新到 vX」按钮，但「版本信息」里仍然可以退回。
 - 多实例或 Kubernetes 部署时，一键更新只更新当前这一个实例，建议改镜像标签统一升级。
 
+## 全局公告
+
+网关启动后立即并每 15 分钟从 GitHub Raw 拉取一次本仓库的 `docs/announcements.json`（单次超时 10 秒，文件上限 256 KiB，最多保留 100 条有效公告），按源地址独立缓存 ETag 并携带 `If-None-Match` 以支持 `304 Not Modified`。主源请求失败、超时、非 200 HTTP、超过 256 KiB、非法 JSON、`schema_version` 不匹配或无缓存时意外返回 304 时，自动回退到 `cdn.jsdelivr.net` 镜像。
+
+- **本地筛选，零上报**：生效时间窗（`starts_at` / `expires_at`）、版本范围（`target.min_version` / `target.max_version`）和更新通道（`target.channels`：`stable` / `prerelease`）全部由网关在本地匹配，不会向远端上传任何本机版本、账号或用量信息。
+- **普通公告与强提醒**：
+  - 普通公告按 `id@revision` 记录在浏览器 `localStorage` 中，每个版本只自动弹出一次；需要重新触达时递增 `revision`（`localStorage` 与 `sessionStorage` 各自最多保留最近 100 条公告键 `id@revision`）。
+  - 强提醒公告（`urgent: true`）不可通过点击遮罩或按 `Esc` 关闭，确认按钮以及弹窗内的 `route` / `open_update` 操作按钮均需等待 3 秒倒计时后才可点击（多条强提醒间切换会各自保留倒计时状态）；默认仅在当前浏览器会话（`sessionStorage`）内静默，勾选「不再自动弹出此公告」后才持久化静音。
+- **弹窗仲裁优先级**：访问密钥锁屏 > 一键更新进度 / 手动版本与更新弹窗 / 添加账号 / 命令面板 > 自动公告 > 本次更新 / 有新版本。
+- **回看与手动操作**：顶栏喇叭按钮（有未读时按最高级别显示角标圆点：通知蓝 / 提醒橙 / 紧急红）及全局命令面板（`⌘K` / `Ctrl+K`）中的「系统公告」均可随时打开公告中心，支持手动「立即检查」和「全部标为已读」。
+- **排版与安全动作**：正文支持轻量 Markdown（`#`–`######` 标题且渲染层级低于弹窗/卡片标题、段落、列表、引用、含缩进/`~`/更长围栏的围栏代码块、加粗、行内代码与 `https://` 链接，加粗内可嵌套行内代码与链接），禁止原始 HTML、脚本与非 `https:` 外链；底部动作按钮最多保留 3 个，仅支持 `url`（`https://` 外链）、站内 `route`（仅允许白名单路径：`/accounts`、`/proxies`、`/models`、`/keys`、`/usage`、`/requests`、`/packages`、`/credits`、`/taskscenter`、`/config`、`/logs`，其中 `/config` 的 `tab` 仅支持 `service`、`schedule`、`pool`、`upstream`、`logs`）与 `open_update`（打开更新弹窗）。
+- **关闭方式**：在「配置 → 服务 → 接收官方公告」中关闭（对应配置 `panel.announcements: false`，热生效），保存后立即停止联网拉取、不再自动弹窗或显示未读角标，顶栏喇叭按钮与命令面板入口仍保留以便查看关闭状态并跳转设置。
+
+### `docs/announcements.json` 维护示例
+
+```json
+{
+  "schema_version": 1,
+  "announcements": [
+    {
+      "id": "2026-04-maintenance",
+      "revision": 1,
+      "title": "版本升级提示",
+      "level": "info",
+      "urgent": false,
+      "pinned": false,
+      "summary": "建议升级至最新版以获取稳定性修复。",
+      "body": "## 变更说明\n\n- 支持 **ETag** 增量拉取\n- 详情见 [发布页](https://github.com/yreidev/workbuddy2api-panel/releases)",
+      "published_at": "2026-04-01T00:00:00Z",
+      "starts_at": "2026-04-01T00:00:00Z",
+      "expires_at": "2026-05-01T00:00:00Z",
+      "target": {
+        "min_version": "1.0.0",
+        "max_version": "2.0.0",
+        "channels": ["stable"]
+      },
+      "actions": [
+        { "label": "查看更新", "kind": "open_update", "primary": true },
+        { "label": "前往配置", "kind": "route", "target": "/config?tab=service" }
+      ]
+    }
+  ]
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `schema_version` | 固定为 `1`（顶层字段）；同级须显式包含 `announcements` 数组（缺失或 `null` 会被拒绝），单份文件最多保留 100 条有效公告 |
+| `id` | 公告唯一标识（非空，长度不超过 128 字节，不含空白或控制字符） |
+| `revision` | 修订号（正整数，省略或 `0` 时默认 `1`，拒绝负数及 `> 2^53-1` 的值）；递增后已读浏览器会重新自动弹出 |
+| `title` | 公告标题（非空，不超过 200 字符） |
+| `level` | 级别：`info`（默认）/ `warning` / `danger` |
+| `urgent` | 可选，布尔值；`true` 启用强提醒规则 |
+| `pinned` | 可选，布尔值；排序优先级为 `urgent` > `pinned` > `level`（`danger` > `warning` > `info`）> `published_at` 降序 > `id` 升序 > `revision` 降序 |
+| `summary` / `body` | 可选，摘要与轻量 Markdown 正文 |
+| `published_at` | 可选，发布时间（RFC 3339），用于同级排序 |
+| `starts_at` / `expires_at` | 可选，生效与过期时间（RFC 3339，过期须晚于生效），按半开区间 `[starts_at, expires_at)` 生效 |
+| `target` | 可选，本地定向条件对象：含 `min_version`、`max_version`（闭区间，严格 SemVer，不含前导 `v` 与 `+build` 元数据；宿主版本非 SemVer 时隐藏带版本定向的公告）与 `channels`（`stable` / `prerelease`；`[]` 表示全部通道）。`/panel/api/announcements` 响应会剥离 `target` |
+| `actions` | 可选，操作按钮列表（最多保留 3 个有效项）：含 `label`、`kind`（`url` / `route` / `open_update`）、`target`（`url` 仅限 `https://` 且禁止 userinfo 与反斜杠；`route` 为白名单站内路径且禁止 `#` 片段、`/config` 重复 `tab` 及非法查询串；`open_update` 忽略 `target`）、`primary`（多个为 `true` 时均以柔和强调样式渲染） |
+
 ## 面板接口
 
 面板的所有操作都是 `/panel/api/*` 接口，与页面使用同一个 Bearer 鉴权，可以直接写脚本调用：
@@ -126,6 +187,7 @@ IP 属于个人信息，所以由 `logging.request_client_info` 控制，默认�
 | 客户端密钥 | `GET keys`（`keys` 带原文和今天、累计用量；`admin_key_set`：设没设 `api_key`；`admin_usage`：管理员密钥今天与累计的时序账本聚合；`required`：`/v1/*` 是否必须带密钥）<br>`POST keys`（新建，字段 `name` / `note` / `enabled` / `expires_at`（RFC 3339 或 `null`）/ `daily_limit` / `total_limit`（`requests` / `tokens` / `credits`，不填 = 不限）/ `models` / `groups`（只用这些账号分组里的号，空 = 不限；有不存在的分组回 400））· `POST keys/{id}`（修改，整份提交）· `POST keys/{id}/regenerate` · `POST keys/{id}/delete` |
 | 写入 | `POST config`（校验 → 落盘 → 热应用，返回需重启的字段）· `POST usage/save`（立即保存用量，写入失败返回 HTTP 500，待写数据保留并由后台重试）· `POST log_storage/{kind}/clear`（清空一类日志留存，`kind` = `requests` / `task` / `system` / `usage` / `credit`；文件全删，含今天正在写的） |
 | 更新 | `POST version/check`（立即检查更新，返回同 `version`；30 秒内重复调用直接返回上次结果）<br>`POST version/channel`（`{"channel":"stable"|"prerelease"}`，轻量切换更新通道并持久化，返回最新 `version` 视图，不触发全量配置热应用）<br>`POST update`（`{"version":"x.y.z"}`，必须是检查到的、比本机新的版本；在后台下载校验后重启，进度看 `version` 返回的 `self_update`）<br>`POST update/rollback`（删掉面板安装的版本；正在运行它时重启回程序自带的版本） |
+| 公告 | `GET announcements`（返回 `enabled`、命中的 `items`、`source`、`checked_at`、`check_error`）<br>`POST announcements/check`（立即检查一次远端公告并返回同形结果；15 秒内重复调用直接返回缓存，已关闭时回 400） |
 
 ## 安全
 
