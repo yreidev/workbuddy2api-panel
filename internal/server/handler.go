@@ -1405,6 +1405,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 			if ok, rerr := h.cfg.Upstream.RefreshAfter401(acct, usedToken); ok {
 				recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attempt.started, 0)
 				h.cfg.Pool.ClearSessionDead(acct.UID)
+				retryToken := acct.AccessTokenValue()
 				attempt = h.dispatchWorkBuddy(r.Context(), acct, body, clientIP, chatMeta, bareModel)
 				if isQueueWaiting(attempt.err) {
 					attempt = h.capacityQueue(r.Context(), acct, body, clientIP, chatMeta, bareModel, attempt)
@@ -1414,6 +1415,9 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 					writeOpenAIError(w, st.status, "target_not_allowed", errDispatchDenied.Error())
 					return
 				}
+				if r.Context().Err() == nil && shouldRetryChat401(attempt.status, attempt.body, attempt.err, acct) {
+					h.cfg.Upstream.NoteRefresh401Rejected(acct, retryToken, "chat")
+				}
 			} else if rerr != nil {
 				var rue *upstream.Error
 				if errors.As(rerr, &rue) && rue.Kind == upstream.ErrSessionDead {
@@ -1421,6 +1425,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 					st.status = rue.Status
 					lastErr = rerr
 					h.cfg.Pool.Disable(acct.UID, "refresh session dead")
+					log.Printf("WARN: [server] chat refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
 					fail(acct.UID)
 					if !rotateBackoff(i, r.Context()) {
 						break
@@ -1429,6 +1434,8 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 				}
 				log.Printf("WARN: [server] chat refresh after 401 acct=%s: %v", logfmt.Label(acct.UID, acct.Nickname), rerr)
 			}
+		} else if refreshed && r.Context().Err() == nil && shouldRetryChat401(attempt.status, attempt.body, attempt.err, acct) {
+			h.cfg.Upstream.NoteRefresh401Rejected(acct, usedToken, "chat")
 		}
 		rc, status, respBody, terr, attemptStarted := attempt.rc, attempt.status, attempt.body, attempt.err, attempt.started
 		// 分类信封一次成型：upstream 已在错误路径返回 *upstream.Error（Kind +

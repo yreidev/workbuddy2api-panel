@@ -241,7 +241,11 @@ func (c *Client) ReportDesktopEvent(a *auth.Auth, events ...DesktopEvent) error 
 	usedToken, err := doOnce()
 	if IsRefreshableError(err) {
 		if ok, rerr := c.RefreshAfter401(a, usedToken); ok {
-			_, err = doOnce()
+			retryToken, rerr2 := doOnce()
+			err = rerr2
+			if IsRefreshableError(err) {
+				c.NoteRefresh401Rejected(a, retryToken, "desktop_report")
+			}
 			return err
 		} else if isSessionDead(rerr) {
 			return rerr

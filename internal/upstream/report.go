@@ -69,7 +69,11 @@ func (c *Client) billingDo(a *auth.Auth, method, path string, body any, headers 
 	data, usedToken, err := doOnce()
 	if IsRefreshableError(err) {
 		if ok, rerr := c.RefreshAfter401(a, usedToken); ok {
-			data, _, err = doOnce()
+			var retryToken string
+			data, retryToken, err = doOnce()
+			if IsRefreshableError(err) {
+				c.NoteRefresh401Rejected(a, retryToken, "billing "+path)
+			}
 			return data, err
 		} else if isSessionDead(rerr) {
 			return nil, rerr

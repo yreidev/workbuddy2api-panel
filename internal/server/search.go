@@ -239,14 +239,19 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 		if !refreshed && ctx.Err() == nil && upstream.IsRefreshableError(err) && strings.TrimSpace(acct.RefreshTokenValue()) != "" {
 			if ok, rerr := h.cfg.Upstream.RefreshAfter401(acct, usedToken); ok {
 				h.cfg.Pool.ClearSessionDead(acct.UID)
+				retryToken := acct.AccessTokenValue()
 				st.attempts++
 				out, err = h.cfg.Upstream.Search(ctx, acct, q, meta)
+				if ctx.Err() == nil && upstream.IsRefreshableError(err) {
+					h.cfg.Upstream.NoteRefresh401Rejected(acct, retryToken, "search")
+				}
 			} else if rerr != nil {
 				var rue *upstream.Error
 				if errors.As(rerr, &rue) && rue.Kind == upstream.ErrSessionDead {
 					h.cfg.Pool.Release(acct.UID)
 					lastErr = rerr
 					h.cfg.Pool.Disable(acct.UID, "refresh session dead")
+					log.Printf("WARN: [server] search refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
 					if !rotateBackoff(i, ctx) {
 						break
 					}
@@ -254,6 +259,8 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 				}
 				log.Printf("WARN: [server] search refresh after 401 acct=%s: %v", logfmt.Label(acct.UID, acct.Nickname), rerr)
 			}
+		} else if refreshed && ctx.Err() == nil && upstream.IsRefreshableError(err) {
+			h.cfg.Upstream.NoteRefresh401Rejected(acct, usedToken, "search")
 		}
 		h.cfg.Pool.Release(acct.UID)
 		if err == nil {
