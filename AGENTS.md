@@ -70,3 +70,4 @@ go test ./...                       # 先构建前端，面板相关的测试要
 - 提交规则见 [docs/commits.md](docs/commits.md)：中文 Conventional Commits，scope 从表里选，标题不超过 50 字，提交要签名。本地钩子：`git config core.hooksPath .githooks`。
 - 每个提交都要能编译、测试通过。
 - 发版见 [docs/releasing.md](docs/releasing.md)：推送到 `main` 就发版；使用者看得到的改动，要在最后的 `chore(release): x.y.z` 提交里升 `cmd/server/main.go` 的 `appVersion`，并写 `docs/CHANGELOG.md`。
+- 包含未经真实账号在线回归的上游协议头、身份指纹或防风控策略改动时，须先发 `beta` 预发布版（`x.y.z-beta.1`）供 `prerelease` 通道在线验证，不直接推正式版。
