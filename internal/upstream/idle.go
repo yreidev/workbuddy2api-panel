@@ -7,10 +7,22 @@ package upstream
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// ErrIdleWatchdog 空闲看门狗到点掐流：上游静默超过 idle_timeout，cancel 的是本次
+// 请求派生的上游 ctx（chatStreamOnce 里的 reqCtx），不是客户端请求 ctx。
+// Read 遇到非 EOF 读错误且看门狗已触发时把它包进错误链，上层据此区分「上游停滞」与
+// 「客户端断开」——两者都会让 Read 返回 context canceled，只看读错误分不出来。
+var ErrIdleWatchdog = errors.New("upstream idle watchdog: stream silent past idle_timeout")
+
+// IsIdleWatchdog 报告错误是否由空闲看门狗掐流引起（见 ErrIdleWatchdog）。
+func IsIdleWatchdog(err error) bool { return errors.Is(err, ErrIdleWatchdog) }
 
 // idleMonitoringBody 包在聊天 SSE body 外层：
 // 每次读到底层数据（n>0）就刷新 lastRead；后台 goroutine 周期检查，
@@ -22,6 +34,7 @@ type idleMonitoringBody struct {
 	stopOnce sync.Once
 	stopCh   chan struct{}
 	cancel   context.CancelFunc
+	fired    atomic.Bool // 看门狗是否已到点掐流（供 Read 标注取消来源）
 }
 
 func (b *idleMonitoringBody) Read(p []byte) (int, error) {
@@ -30,6 +43,11 @@ func (b *idleMonitoringBody) Read(p []byte) (int, error) {
 		b.mu.Lock()
 		b.lastRead = time.Now()
 		b.mu.Unlock()
+	}
+	if err != nil && !errors.Is(err, io.EOF) && b.fired.Load() {
+		// 排除正常 io.EOF，防止流刚好读完与看门狗触发竞态时把成功收尾误判成断流；
+		// 两个 %w 同时保留 ErrIdleWatchdog 与 context.Canceled（供上层超时判定沿用）。
+		return n, fmt.Errorf("%w: %w", ErrIdleWatchdog, err)
 	}
 	return n, err
 }
@@ -69,6 +87,7 @@ func monitorBody(rc io.ReadCloser, idle time.Duration, cancel context.CancelFunc
 				return
 			case <-t.C:
 				if b.idleFor() > idle {
+					b.fired.Store(true)
 					cancel()
 					return
 				}

@@ -1868,6 +1868,12 @@ func (c *Client) chatStreamOnce(ctx context.Context, a *auth.Auth, origin string
 	resp, err := doDecoded(hc, req)
 	if err != nil {
 		cancel()
+		if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
+			// 调用方（客户端或前端反代）已取消请求，并非上游连接故障：不按 ERR 误报，
+			// 也不清空共享空闲连接池（避免连累其他并发请求）。
+			log.Printf("WARN: [upstream] chat_stream acct=%s: request canceled by caller: %v", logfmt.Label(a.UID, a.Nickname), err)
+			return chatOnceResult{err: err}
+		}
 		log.Printf("ERR: [upstream] chat_stream acct=%s: transport error: %v", logfmt.Label(a.UID, a.Nickname), err)
 		// 传输层失败 → 清空所用 Transport 的空闲连接（连接层加固）：失败连接可能仍
 		// 留在空闲池里，下一个请求会继续捡到它——仅靠 IdleConnTimeout 等过期
