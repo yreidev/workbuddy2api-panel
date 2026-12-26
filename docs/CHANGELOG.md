@@ -8,6 +8,24 @@
 
 条目按「新增 / 变更 / 弃用 / 移除 / 修复 / 安全」分组。面板的更新提醒读的就是这份文件，发版规则见[发版与版本号](releasing.md)。
 
+## [1.16.2-beta.3] - 2026-12-26
+
+预发布测试版，在 `1.16.2-beta.2` 的基础上补齐调试诊断模式、请求记录首字耗时与吐字速率、客户端中途取消保护、长上下文预处理优化及按需出站 gzip 压缩（[#40](https://github.com/yreidev/workbuddy2api-panel/issues/40)）。向下兼容 `1.16.1` 与此前 `1.16.2-beta.*`，升级后不用改配置，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.2-beta.3`（`linux/amd64` 与 `linux/arm64`），固定下载链接与 `latest` 仍指向 `1.16.1`；面板更新通道为 `prerelease` 时可检测并一键更新本版本。
+
+### 新增
+
+- 面板「配置 → 服务」新增热生效的「调试模式」开关（对应配置项 `debug` 与环境变量 `WB2A_DEBUG`，默认关闭）：开启后在「运行日志 → 系统」（实时与历史）额外输出带 `DEBUG: ` 前缀的选号、上游响应头耗时、流首帧与结束统计、空闲看门狗掐流与取消来源诊断日志，不包含提示词、响应正文、请求头或令牌（[#40](https://github.com/yreidev/workbuddy2api-panel/issues/40)），详见[配置](configuration.md)与[管理面板](panel.md)。
+- 面板「请求记录」的「耗时」列及移动端摘要新增首字耗时（TTFB）与吐字速率（`tok/s`，与用量页和网关流水行同口径），方便排查预填充耗时与流式生成掉速（[#40](https://github.com/yreidev/workbuddy2api-panel/issues/40)），详见[管理面板](panel.md)。
+- 新增出站对话请求体按需 gzip 压缩环境变量开关 `WB2A_UPSTREAM_GZIP`（设为 `1`/`true`/`on`/`yes` 开启，默认关闭）：仅面向官方 WorkBuddy 入口且请求体 ≥ 64KB、压缩后确实变小时发送 `Content-Encoding: gzip`，自定义中转、压缩无收益或压缩出错时自动回退明文（网关侧真实账号在线接受度待灰度验证，未确认，[#40](https://github.com/yreidev/workbuddy2api-panel/issues/40)），详见[配置](configuration.md#环境变量)。
+
+### 变更
+
+- 优化长上下文对话请求的出站预处理性能：合并选号前的多次整包 JSON 解析与改写为单趟处理，并统一按官方 `JSON.stringify` 行为不再对 `<`、`>`、`&` 做 HTML 转义（含国际版兜底系统消息路径），显著降低大上下文请求的 CPU 占用与出站体积（[#40](https://github.com/yreidev/workbuddy2api-panel/issues/40)）。
+
+### 修复
+
+- 完善客户端中途取消的账号保护与状态归类：等上游响应头期间传输层返回未包装 `context canceled` 的错误，以及在轮转退避或排队等位期间客户端断开时，均不再给健康账号记连败或解绑会话粘性，并将请求结果统一归类为 `interrupted` 而非网关 `http_error`（[#40](https://github.com/yreidev/workbuddy2api-panel/issues/40)），详见[网关与选号](gateway.md#错误分类与账号处置)。
+
 ## [1.16.2-beta.2] - 2026-12-26
 
 预发布测试版，在 `1.16.2-beta.1` 的基础上补齐 WorkBuddy 批量与全部测活选模型功能。向下兼容 `1.16.1` 与 `1.16.2-beta.1`，升级后不用改配置，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.2-beta.2`（`linux/amd64` 与 `linux/arm64`），固定下载链接与 `latest` 仍指向 `1.16.1`；面板更新通道为 `prerelease` 时可检测并一键更新本版本。
