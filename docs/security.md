@@ -6,6 +6,7 @@
 - token 刷新时以 `0600` 权限原子写回；`login.sh` 首次落盘遵循当前 umask，建议手动 `chmod 600 auths/*.json`。
 - 容器默认以非 root 用户运行。
 - 用了[代理池](proxy.md)时，代理地址（含用户名密码）存在 `data/proxies.json`（`0600`）。面板里显示的地址密码打了码；代理页的「导出」和账号池的「导出凭证」（绑了代理的号带 `proxy_url`）会带上完整地址和密码，导出的文件和凭证一样要保管好。
+- 外部设备令牌（`X-Device-Token`）可通过 `upstream.device_token_file`（单文件或按号目录）或鉴权推送接口（`PUT /panel/api/device_token`、`PUT /panel/api/accounts/{uid}/device_token`）注入。推送令牌仅驻留进程内存、绝不落盘，支持可选 `ttl_seconds` 到期失效，且任何状态接口与日志均只输出脱敏前缀、绝不回显完整正文；网关本体不内置、不下载任何闭源采集组件。
 - `.gitignore` 已排除 `auths/`、`data/`、`backups/`、`config.json`、`*.key`、`*.pem`、`*.env`，不要手动把它们加进版本库。
 
 ## 网络暴露
@@ -34,3 +35,4 @@
 - 仅限管理**你自己的**账号，在本机或私有环境使用。
 - 不得共享、转售、违规分发，严禁批量注册账号做 API 业务、二次加壳或捆绑卡密售卖，详见 README 的[使用声明](../README.md#使用声明)。
 - 使用目标平台的账号做 API 网关涉及其服务条款与账号风险，作者不对账号封禁、条款违约或任何使用后果负责。
+- **权利方通知与下架响应**：如相关权利方认为本仓库的任何内容侵犯合法权益，请通过本仓库 [GitHub Issues](https://github.com/yreidev/workbuddy2api-panel/issues)、[GitHub Security Advisory](https://github.com/yreidev/workbuddy2api-panel/security/advisories) 或 [GitHub 官方 DMCA 通道](https://docs.github.com/zh/site-policy/content-removal-policies/dmca-takedown-policy) 提交说明，核实后将第一时间移除对应内容或下线仓库。

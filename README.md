@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/DGZSbot/ai-icon/refs/heads/main/WorkBuddy.png" alt="WorkBuddy2API" width="112">
+<img src="docs/images/logo.svg" alt="WorkBuddy2API Panel" width="96">
 
 # WorkBuddy2API Panel
 
-**把腾讯 WorkBuddy 账号变成 OpenAI 兼容 API，Claude Code、Codex 直接接入，出站请求照官方客户端逐项对齐**
+**个人自托管的 WorkBuddy / CodeBuddy 协议适配网关与 Web 管理面板，提供 OpenAI、Anthropic Messages 与 Responses 兼容入口**
 
-Claude Code / Codex 直连 · 模型路由 · 请求头对齐官方桌面端 5.13.2 / 5.13.4 · 主备入口与 HTTPDNS 自动切换 · 国内 / 国际双域合池 · 企业号用上 Claude · 积分任务全自动 · 面板一键更新
+OpenAI / Claude Code / Codex 协议适配 · 模型路由 · 主备入口网络容错 · 国内 / 国际双域管理 · 代理池与客户端密钥 · Web 管理面板 · 面板一键更新
 
 [![构建](https://img.shields.io/github/actions/workflow/status/yreidev/workbuddy2api-panel/main-release.yml?branch=main&style=flat-square&label=build)](https://github.com/yreidev/workbuddy2api-panel/actions/workflows/main-release.yml)
 [![版本](https://img.shields.io/github/v/release/yreidev/workbuddy2api-panel?style=flat-square&label=release)](https://github.com/yreidev/workbuddy2api-panel/releases/latest)
@@ -29,7 +29,7 @@ Claude Code / Codex 直连 · 模型路由 · 请求头对齐官方桌面端 5.1
 > [!IMPORTANT]
 > 本项目只用于管理**你自己的**账号。严禁批量注册小号、转售额度、加壳或捆绑卡密收费，详见文末[使用声明](#使用声明)。
 
-WorkBuddy2API 是一个自托管网关：把你的多个 WorkBuddy 账号接成一个 OpenAI 兼容的 API，自动挑选可用账号、处理限流与换号，并每天替你完成签到和成长任务。现有的 SDK、聊天应用、编程工具填上地址和密钥就能用。
+WorkBuddy2API 是一个个人自托管网关：把你自己的 WorkBuddy 账号统一适配为 OpenAI / Anthropic Messages / Responses 兼容接口，支持账号池调度、限流容错与日常状态管理。现有的 SDK、聊天应用、编程工具填上地址和密钥即可接入。
 
 ## 和原版比多了什么
 
@@ -38,14 +38,15 @@ GitHub 上叫 workbuddy2api-panel 的仓库有好几个。本仓库是在原版 
 | | 本仓库 | 原版 |
 |---|---|---|
 | **Claude Code / Codex** | 原生提供 Anthropic Messages（`/v1/messages`）和 Responses（`/v1/responses`），填地址和密钥就能用；模型路由把它们的默认模型名改到上游模型，客户端不用配模型；Claude Code 自带的 WebSearch 直接能用，Codex 接网关的 MCP 服务器也能联网搜索 | 对话只有 `/v1/chat/completions`；联网搜索只有给 DSH 这类客户端调的 `/v1/search/messages` |
-| **出站请求** | 照官方桌面端安装包（国内版 5.13.2、国际版 5.13.4）对齐 UA、请求头、会话 id、链路头和 TLS；新增平台使用各自的官方运行时握手样本，每一项的依据和还没对齐的地方都写在[官方客户端对照](docs/official-client.md) | UA 停在 WorkBuddy 5.5.4，还带着官方已经不发的 Origin、Referer 等旧请求头 |
-| **网络容错** | 主入口出错切备用入口，DNS 失败或网关错误换 HTTPDNS 候选 IP，按入口熔断，规则照官方 | 单一入口，没有失败切换 |
-| **对话隐私** | 默认告诉上游不许拿你的对话做模型优化（`X-Private-Data`），面板里可改 | 不发 |
-| **企业号** | 用官方企业目录接口按账号拉模型，企业开通的 Claude 等模型只派给有它的号 | 所有企业号探测同一个旧端点 |
-| **按号代理** | 每个号走自己的代理，分散出口 IP：代理分池、批量导入、按绑号最少分配并设上限；自动测连通、查出口 IP、到期提醒，代理坏了只暂停绑在上面的号、久了改绑；风控波按出口分开算 | 所有号从同一个出口 IP 出去 |
-| **国内 + 国际** | 可以合成一个池负载均衡，或者国内版优先、国内版没号可用才用国际版（`pool.cross_realm`），也能用前缀钉死一域 | 用前缀分开用；另有默认关闭的跨域回退，国内选不到号才改用国际 |
-| **会话缓存** | 客户端不带会话 id 时，从第一轮起给同一段对话定一个会话 id（UUID v7，官方形状），存盘、重启不变，两个域都发；换号时先回到这段对话用过的号 | 不带就拿网关自算的会话键充当，不是官方形状；连会话键也没有时每次随机补一个 |
-| **成长中心** | 照官方桌面端用登录码换官网 Cookie 走网页接口，任务事件字段照 5.8.3 逐个核对 | 没有网页登录态 |
+| **出站协议** | 适配桌面端协议头、会话 ID 与链路字段，细节和边界记录在[客户端协议对照](docs/official-client.md) | 仍使用旧版 5.5.4 请求头 |
+| **网络容错** | 主入口出错切备用入口，DNS 失败或网关错误换多候选 IP，按入口熔断 | 单一入口，没有失败切换 |
+| **对话隐私** | 默认声明不将对话用于模型优化（`X-Private-Data: true`），面板里可改 | 不发 |
+| **企业号** | 按账号拉取企业模型目录，企业开通的模型只派给拥有权限的号 | 所有企业号探测同一个旧端点 |
+| **按号代理** | 支持按账号绑定代理池与代理节点，批量导入、连通性与到期检测；代理故障暂停对应号而不回落默认出口 | 所有号走同一出口 |
+| **国内 + 国际** | 支持国内 / 国际按前缀分域或按需跨域调度（`pool.cross_realm`） | 用前缀分开用；另有默认关闭的跨域回退 |
+| **会话缓存** | 客户端不带会话 ID 时按账号自动维护稳定 UUID v7 会话标识，换号时按账号隔离 | 仅以自算会话键或随机值充当 |
+| **外部设备令牌** | 仅提供中立接入入口：支持 `device_token_file`（单文件与按号目录热读）及面板鉴权推送 API，网关本体不含任何闭源组件 | 仅支持单文件静态读取 |
+| **可选任务中心** | 网页登录态与定时保活、签到等维护任务均支持按需开关（新号入池默认不立即签到） | 无面板任务队列与细粒度开关 |
 | **客户端密钥** | 给别人用另建密钥：到期时间、每天和总量上限、模型白名单、只用哪些分组的号，用量和请求记录按密钥分开 | 只有一把共用的 `api_key` |
 | **管理面板** | React + HeroUI 重写，手机端、明暗主题、凭证导出与批量导出、多选批量操作 | 原生 JS 面板 |
 | **升级** | 面板提醒新版本，一键更新，新版跑不稳自动退回 | 没有一键更新 |
@@ -53,35 +54,29 @@ GitHub 上叫 workbuddy2api-panel 的仓库有好几个。本仓库是在原版 
 
 ## 功能亮点
 
-- 🛡️ **请求照官方客户端对齐**
-  - 出站请求照官方桌面端安装包逐项对齐，对齐的依据和还没对齐的地方都写在[官方客户端对照](docs/official-client.md)，官方升级后照着核对。
-  - 主入口出错时自动切备用入口，DNS 失败或网关错误换 HTTPDNS 候选 IP，切换规则照官方。
-  - 默认不允许上游拿你的对话做模型优化。
-
+- 🛡️ **协议适配与网络容错**
+  - 按客户端协议规范适配请求格式，主入口出错时自动切备用入口并支持多候选 IP 熔断。
+  - 默认声明不将对话用于模型优化（`X-Private-Data: true`）；如需附加 `X-Device-Token`，仅通过外部文件/按号目录或鉴权推送 API 由使用者自行提供，网关本体不内置任何闭源组件。
 - 🔌 **OpenAI、Claude Code、Codex 都能直接接**
   - 提供 `/v1/chat/completions` 与 `/v1/models`，流式、非流式、工具调用、图片输入、推理档位都支持。
   - Claude Code 走 `/v1/messages`，Codex 走 `/v1/responses`，和普通对话共用同一套选号、换号与日志。
-  - 联网搜索走官方的搜索接口：Claude Code 自带的 WebSearch 不用配就能用，Codex 把网关的 `/mcp` 加成 MCP 服务器。
+  - 联网搜索支持客户端检索链路：Claude Code 自带的 WebSearch 可直接配合使用，Codex 可把网关的 `/mcp` 加成 MCP 服务器。
   - 模型路由：客户端发来上游没有的模型名（比如 Claude Code 的默认模型）时按规则改用上游模型，在面板里配。
-- 🔄 **多账号池，坏了自动换**
+- 🔄 **账号池调度与故障隔离**
   - 按实测成本、剩余积分、闲置时长加权选号。
   - 限流、余额不足、登录失效分别处置，出错自动换号重试。
-  - 每个号都能一键测活；限流冷却、熔断中的号每 30 分钟自动测一次，测通就提前恢复。
-  - 同一会话尽量不跳号。
-  - 可限每个号同时几个请求、每分钟几个请求，满了换号或排队。
-  - 号可以设优先级：主力号先用，都忙了才用备用号；上游说这个号不能用的模型自动屏蔽，也能手动给号排除模型。
-- 🌐 **按号代理，分散出口 IP**
-  - 号绑在代理池上，按绑号最少分到一个代理并固定下来；代理批量粘贴导入，先预览再导。
-  - 自动测连通、查出口 IP，标出出口重复、和服务器同 IP、动态 IP；代理可设到期时间，提前提醒。
-  - 代理坏了或到期，只暂停绑在上面的号、不罚号，久了自动改绑到同池能用的代理；从不退回服务器 IP。
-- 🌏 **国内版 + 国际版同池管理**
-  - 模型名加 `cn:` / `global:` 前缀指定走哪一版。
-  - 也可打开跨域负载均衡，让两边的账号一起分担，或者国内版优先、国际版只做后备。
-  - 企业号按自己的模型目录接请求，企业开通的模型（比如 Claude）也能用。
-- 🎯 **积分任务全自动**
-  - 每天自动签到、活跃上报、token 保活、连登兑换与抽奖。
-  - 官方 18 个成长任务里 **17 个一键完成**，新账号约 **+1950 积分**。
-  - 签到、领奖、补偿、旅行领到的积分逐笔记账，面板「积分获取」页按时间、账号、来源查。
+  - 每个号都能一键测活；限流冷却、熔断中的号可定时复测恢复。
+  - 同一会话尽量保持在同一账号内，支持单号在途并发与每分钟速率限制。
+  - 号可以设优先级，不支持的模型可自动屏蔽或手动排除。
+- 🌐 **按号代理与出口管理**
+  - 支持给账号绑定独立代理池与代理节点，支持批量导入预览、连通性与到期状态检测。
+  - 代理故障或到期时暂停对应账号而不回退默认出口，确保出口链路可控。
+- 🌏 **国内版 + 国际版统一管理**
+  - 模型名加 `cn:` / `global:` 前缀指定域，也可在配置里按需开启跨域调度。
+  - 企业号按自身模型目录接入，只将对应模型派发给拥有权限的账号。
+- 🗓️ **可选定时维护**
+  - 支持按需开关定时保活、余额刷新与日常签到等辅助任务（新号入池默认不立即签到，所有排程均可在面板随时关闭）。
+  - 面板提供积分流水与用量统计视图，方便核对个人账号消耗。
 - 🖥️ **好用的管理面板**
   - 账号状态与冷却倒计时、模型限额、用量与积分分析、任务中心、请求日志。
   - 给别人用另建客户端密钥，能限到期、用量和模型，还能只给它用某几个分组的号，用量按密钥统计。
@@ -284,7 +279,7 @@ flowchart LR
 - **开源依赖**：
   - 前端：[HeroUI](https://github.com/heroui-inc/heroui)、[React](https://github.com/facebook/react)、[TanStack Query 与 Router](https://github.com/TanStack)、[Recharts](https://github.com/recharts/recharts)、[Tailwind CSS](https://github.com/tailwindlabs/tailwindcss)、[Gravity UI Icons](https://github.com/gravity-ui/icons)、[Vite](https://github.com/vitejs/vite)。
   - 后端：[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)（Claude Code、Codex 入口的协议翻译层）、[go-redis](https://github.com/redis/go-redis)、[andybalholm/brotli](https://github.com/andybalholm/brotli)、[klauspost/compress](https://github.com/klauspost/compress)。
-- **图标**：来自 [DGZSbot/ai-icon](https://github.com/DGZSbot/ai-icon)。
+- **图标**：仓库内原创中性 SVG 图标（[docs/images/logo.svg](docs/images/logo.svg)）。
 
 ## 使用声明
 
@@ -305,9 +300,11 @@ flowchart LR
 
 如果你的用途是管理自己的账号，欢迎正常使用、反馈问题与提交 PR。
 
-## 免责声明
+## 免责声明与权利通知
 
-本项目是 WorkBuddy 的**非官方**网关，上游接口均为非公开接口，仅供学习和研究使用。官方可能随时收紧对非官方客户端的识别和拦截，本项目可能因此部分或全部不可用。使用者需遵守目标平台服务条款与所在地法律，自行承担使用风险（包括账号封禁、条款违约等）。作者不对任何因使用本项目产生的直接或间接损失负责。
+本项目是 WorkBuddy 的**非官方**个人自托管协议适配工具，仅供学习、研究与个人账号自用，不包含、不分发任何上游闭源组件，也不提供公共托管或中转服务。上游平台可能随时调整接口策略，本项目不保证长期可用性。使用者须遵守目标平台服务条款与所在地法律法规，自行承担一切使用风险（包括账号受限、封禁或条款违约等），作者与贡献者不对任何直接或间接损失承担责任。
+
+**权利方通知与下架响应**：如相关权利方认为本仓库的任何代码、文档或内容侵犯了合法权益，请通过本仓库 [GitHub Issues](https://github.com/yreidev/workbuddy2api-panel/issues)、[GitHub Security Advisory](https://github.com/yreidev/workbuddy2api-panel/security/advisories) 或 [GitHub 官方 DMCA 通道](https://docs.github.com/zh/site-policy/content-removal-policies/dmca-takedown-policy) 提交说明，核实后我们将第一时间配合移除对应内容或下线仓库。
 
 ## 许可与署名
 
