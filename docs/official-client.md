@@ -221,7 +221,7 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 - `X-Conversation-Request-ID`：轮次 id，每次用户发言开一轮时生成，是 `uuidv7()` 去掉连字符（`generateConversationRequestId`）；
 - `X-Conversation-Message-ID`、`X-Request-ID`：同一个模型消息 id，每次调模型新生成，同样是 `uuidv7()` 去掉连字符（`withModelMessageCorrelation`）。上报事件里的会话 id、轮次 id、消息 id 也是这三种形状。网关客户端没给会话 id 时的做法见[会话粘性](gateway.md#会话粘性)；
 - 链路头 `traceparent`、`b3` 与 `X-B3-*`；
-- W3C `baggage`（桌面端 5.13.x 对话，`client_name="SaaS"` 旧行为不发）：按官方主进程 `mergeBuddyBaggage` / `toHarnessPromptMeta` 与内置 CLI `createTurnContext` / `bindCurrentTurnContext` / `installClientPlatformBaggage` 的顺序发 `buddyId=,buddyName=,[workbuddy.prompt_request_id=<32位小写hex>,]workbuddy.client_send_time=<毫秒时间戳>,codebuddy.session_id=<会话id>,workbuddy.client_platform=pc,codebuddy.conversation_request_id=<轮次id>`（值按 `encodeURIComponent` 编码，超 8192 字节跳过），同轮重试/换号沿用同一 `client_send_time`；
+- W3C `baggage`（桌面端 5.13.x 对话，`client_name="SaaS"` 旧行为不发）：按官方主进程 `mergeBuddyBaggage` / `toHarnessPromptMeta` 与内置 CLI `createTurnContext` / `bindCurrentTurnContext` / `installClientPlatformBaggage` 的顺序发 `buddyId=,buddyName=,[workbuddy.prompt_request_id=<32位小写hex>,]workbuddy.client_send_time=<毫秒时间戳>,codebuddy.session_id=<会话id>,workbuddy.client_platform=pc,codebuddy.conversation_request_id=<轮次id>`（值按 `encodeURIComponent` 编码，超 8192 字节跳过），同号内重试沿用同一 `client_send_time`，换号时随新号会话/轮次 ID 独立重算；
 - 请求体补充字段（`internal/upstream/official_body.go`）：
   - 带了思考档位（`reasoning_effort` 或 `reasoning.effort`）时补 `reasoning_summary: "auto"`（`injectReasoningSummaryIfNeeded`）；
   - `cache_retention`：2.161.0、2.165.0 不发；2.176.0（桌面端 5.11.3 / 5.11.4）由 `axiosToFetchAdapter` 对未带该字段的官方模型请求补 `"long"`（`resolveCacheRetention` 默认 `"long"`，仅 `CODEBUDDY_DISABLE_PROMPT_CACHING_1H` 为真时回落 `"short"`）。网关对未显式传该字段的请求默认补 `"long"`，保留客户端显式值，仍不发 `prompt_cache_key`；

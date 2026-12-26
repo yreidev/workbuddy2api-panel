@@ -223,11 +223,9 @@ func billingAcceptLanguage(a *auth.Auth) string {
 	return "zh"
 }
 
-// ChatMeta 一次 chat 出站的会话头族元数据（issue #35：后台按 X-Conversation-Request-ID
-// 聚合请求，官方客户端一次 user send 内所有 tool call/重试/换号复用同一个 ID）。
-// handler 在轮转循环外生成 conversationID / conversationRequestID，循环内每次出站
-// 复用同值；TraceID 透传入站值（空 = 回落 conversationRequestID）。
-// messageID（消息级，每条独立）由 ChatHeaders 内部生成，无需外部可见。
+// ChatMeta 一次 chat 出站的会话头族元数据（issue #35 / #38：后台按 X-Conversation-Request-ID
+// 聚合请求，同一账号内一次 user send 的 tool call / 同号重试复用同一个 ID；换到不同账号时
+// 由 handler 按账号重新隔离生成，避免跨账号共用会话/轮次/消息/链路 ID）。
 type ChatMeta struct {
 	ConversationID        string               // X-Conversation-ID：入站对话由 handler 定好（session.OutboundConversationID）；空则新生成
 	ConversationRequestID string               // X-Conversation-Request-ID：聚合主键，必发
@@ -323,8 +321,8 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	c.injectClientIP(req, clientIP)
 	// X-Conversation-ID 官方每条都发（值是整段对话不变的会话 id）。国际版不带一律 400
 	// code=11128 "request illegal"（10-19 生产实测），国内版不带也能用，同样补上对齐官方。
-	// 入站对话的 id 由 handler 定好（同一段对话不变，换号也不变，上游据此命中前缀缓存，
-	// 见 session/convids.go）；调用方没给就新生成一个，形状同官方新会话的 id（带连字符的 UUID v7）。
+	// 入站对话的 id 由 handler 按账号隔离定好（同号内多轮不变，换号则使用新号独立 id，
+	// 见 session/convids.go 与 session/isolate.go）；调用方没给就新生成一个（带连字符的 UUID v7）。
 	if meta.ConversationID == "" {
 		meta.ConversationID = session.NewUUIDv7()
 	}
@@ -366,8 +364,9 @@ func (c *Client) privateDataValue(a *auth.Auth) string {
 
 // injectConversationHeaders 注入官方客户端会话头族（issue #35 后台聚合），各司其职：
 //   - X-Conversation-ID：会话级（ChatHeaders 已保证非空：客户端给的会话 id、派生的或新生成的）。
-//   - X-Conversation-Request-ID：**对话轮级聚合主键**，必发。一次 user send 内的
-//     所有 tool call/重试/换号/降级复用同一个 → 后台按它聚合成一条（不再碎片化）。
+//   - X-Conversation-Request-ID：**对话轮级聚合主键**，必发。同一账号内一次 user send 的
+//     tool call / 同号重试（401 刷新、容量排队、内容降级）复用同一个；换到不同账号时由
+//     handler 另行生成该号独立的轮次 ID。
 //   - X-Conversation-Message-ID = X-Request-ID：消息级，每条独立（去掉连字符的 UUID v7）。
 //   - X-Trace-ID：入站透传或 = conversationRequestID。
 //   - 链路族：X-B3-TraceId / X-B3-SpanId / X-B3-Sampled，外加官方同发的 W3C traceparent、

@@ -807,3 +807,47 @@ func TestMCPKeyLimit(t *testing.T) {
 		t.Errorf("用完上限: %s，搜索 %d 次", text, len(rig.searches()))
 	}
 }
+
+// TestSearchRotationIsolatesConversationIDs 联网搜索失败换号重试时，无论客户端是否显式传入
+// X-Conversation-ID / X-Conversation-Request-ID，换到另一个账号都不复用上一个账号发出的 ID。
+func TestSearchRotationIsolatesConversationIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers []string
+	}{
+		{"显式传入会话头", []string{"X-Conversation-ID", "conv-search-rot", "X-Conversation-Request-ID", "rid-search-rot"}},
+		{"未传会话头", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := &searchRig{reply: map[string]func() (*http.Response, error){
+				"at-a": replyWith(502, `bad gateway`),
+			}}
+			h, _ := newSearchHandler(t, rig)
+			rec := post(h, "/v1/search/messages", searchMessagesBody, tc.headers...)
+			if rec.Code != 200 {
+				t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
+			}
+			rig.mu.Lock()
+			var calls []searchCall
+			for _, c := range rig.calls {
+				if c.path == "/agenttool/v1/search" {
+					calls = append(calls, c)
+				}
+			}
+			rig.mu.Unlock()
+			if len(calls) != 2 {
+				t.Fatalf("应换号重试共 2 次，实际 %d", len(calls))
+			}
+			h0, h1 := calls[0].header, calls[1].header
+			if h0.Get("Authorization") == h1.Get("Authorization") {
+				t.Fatalf("应换到不同账号重试: %q / %q", h0.Get("Authorization"), h1.Get("Authorization"))
+			}
+			if h0.Get("X-Conversation-ID") == "" || h1.Get("X-Conversation-ID") == "" || h0.Get("X-Conversation-ID") == h1.Get("X-Conversation-ID") {
+				t.Errorf("换号后 X-Conversation-ID 不得复用: first=%q second=%q", h0.Get("X-Conversation-ID"), h1.Get("X-Conversation-ID"))
+			}
+			if h0.Get("X-Conversation-Request-ID") == "" || h1.Get("X-Conversation-Request-ID") == "" || h0.Get("X-Conversation-Request-ID") == h1.Get("X-Conversation-Request-ID") {
+				t.Errorf("换号后 X-Conversation-Request-ID 不得复用: first=%q second=%q", h0.Get("X-Conversation-Request-ID"), h1.Get("X-Conversation-Request-ID"))
+			}
+		})
+	}
+}

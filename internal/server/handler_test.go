@@ -2076,13 +2076,19 @@ func TestChatConversationIDFromFirstReply(t *testing.T) {
 	}
 }
 
-// TestChatConversationIDSameAcrossAccounts 客户端没给 conversation_id 时，换号重试、换号续聊都用这段
-// 对话原来的出站会话 id：上游有的模型按会话 id 缓存、不认号（2026-10-28 生产实测，见 session/convids.go）。
-// 三轮对话每轮第一次出站都失败、换号重试，所有出站请求的会话 id 都相同。
-func TestChatConversationIDSameAcrossAccounts(t *testing.T) {
+// TestChatConversationIDIsolatedAcrossAccounts 客户端没给 conversation_id 时，换号重试与换号续聊
+// 按账号严格隔离出站会话/轮次/消息/链路/baggage/harness ID（issue #38），绝不把上一个号的 ID
+// 原样发给另一个账号；同一账号再次服务该对话时仍沿用自己之前的会话 id。
+func TestChatConversationIDIsolatedAcrossAccounts(t *testing.T) {
 	type call struct {
-		turn        int
-		uid, convID string
+		turn    int
+		uid     string
+		convID  string
+		turnID  string
+		msgID   string
+		traceID string
+		tp      string
+		baggage string
 	}
 	var mu sync.Mutex
 	var calls []call
@@ -2093,7 +2099,16 @@ func TestChatConversationIDSameAcrossAccounts(t *testing.T) {
 			if strings.Contains(r.URL.Path, "/chat/completions") {
 				mu.Lock()
 				first := len(calls) == 0 || calls[len(calls)-1].turn != turn
-				calls = append(calls, call{turn, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer at-"), r.Header.Get("X-Conversation-ID")})
+				calls = append(calls, call{
+					turn:    turn,
+					uid:     strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer at-"),
+					convID:  r.Header.Get("X-Conversation-ID"),
+					turnID:  r.Header.Get("X-Conversation-Request-ID"),
+					msgID:   r.Header.Get("X-Conversation-Message-ID"),
+					traceID: r.Header.Get("X-Trace-ID"),
+					tp:      r.Header.Get("traceparent"),
+					baggage: r.Header.Get("baggage"),
+				})
 				mu.Unlock()
 				if first {
 					status, ct, body = 500, "application/json", `{"code":500}`
@@ -2127,15 +2142,189 @@ func TestChatConversationIDSameAcrossAccounts(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(calls) != 6 || !upstreamtest.UUIDv7.MatchString(calls[0].convID) {
-		t.Fatalf("三轮应各失败一次、换号成功一次，会话 id 是官方新会话的形状: %+v", calls)
+	if len(calls) != 6 {
+		t.Fatalf("三轮应各失败一次、换号成功一次，实际 %+v", calls)
 	}
+	convByUID := map[string]string{}
+	ownerByConv := map[string]string{}
+	ownerByTurn := map[string]string{}
+	ownerByMsg := map[string]string{}
 	for i, c := range calls {
-		if c.convID != calls[0].convID {
-			t.Fatalf("换号后出站会话 id 应不变: %+v", calls)
+		if !upstreamtest.UUIDv7.MatchString(c.convID) || !upstreamtest.UUIDv7Hex.MatchString(c.turnID) || !upstreamtest.UUIDv7Hex.MatchString(c.msgID) {
+			t.Fatalf("第 %d 次 ID 形状不合法: %+v", i, c)
 		}
-		if i%2 == 1 && c.uid == calls[i-1].uid {
-			t.Fatalf("第 %d 轮失败后应换号重试: %+v", c.turn, calls)
+		if prev, ok := convByUID[c.uid]; ok && prev != c.convID {
+			t.Errorf("同一账号 %s 的会话 id 应稳定: prev=%q got=%q", c.uid, prev, c.convID)
 		}
+		convByUID[c.uid] = c.convID
+		if prevUID, ok := ownerByConv[c.convID]; ok && prevUID != c.uid {
+			t.Errorf("不同账号 %s 与 %s 共用了 X-Conversation-ID=%q", prevUID, c.uid, c.convID)
+		}
+		ownerByConv[c.convID] = c.uid
+		if prevUID, ok := ownerByTurn[c.turnID]; ok && prevUID != c.uid {
+			t.Errorf("不同账号 %s 与 %s 共用了 X-Conversation-Request-ID=%q", prevUID, c.uid, c.turnID)
+		}
+		ownerByTurn[c.turnID] = c.uid
+		if prevUID, ok := ownerByMsg[c.msgID]; ok && prevUID != c.uid {
+			t.Errorf("不同账号 %s 与 %s 共用了 X-Conversation-Message-ID=%q", prevUID, c.uid, c.msgID)
+		}
+		ownerByMsg[c.msgID] = c.uid
+		if i%2 == 1 {
+			prev := calls[i-1]
+			if c.uid == prev.uid {
+				t.Fatalf("第 %d 轮失败后应换号重试: %+v", c.turn, calls)
+			}
+			if c.convID == prev.convID || c.turnID == prev.turnID || c.msgID == prev.msgID || c.traceID == prev.traceID || c.tp == prev.tp {
+				t.Errorf("第 %d 轮换号后与上一号共用了头: prev=%+v cur=%+v", c.turn, prev, c)
+			}
+			if !strings.Contains(c.baggage, "codebuddy.session_id="+c.convID) || !strings.Contains(c.baggage, "codebuddy.conversation_request_id="+c.turnID) {
+				t.Errorf("baggage 未跟随本号新 ID: %q", c.baggage)
+			}
+		}
+	}
+}
+
+// TestChatExplicitIDsAndHarnessIsolatedOnRotate 客户端显式传入 conversation_id、X-Conversation-Request-ID、
+// X-Trace-ID 时：
+//  1. 首次接请求的账号原样透传；
+//  2. 换号重试（如 6004 限流换号）时新账号绝不复用原会话/轮次/消息/链路 ID；
+//  3. 同轮工具调用续步换号时，新账号的 extra_vars.harnessMetadata 从 stepIndex=0 起算且不引用旧号的
+//     previous.conversationMessageId；留在新账号继续下一步则正常推进至 stepIndex=1；
+//  4. 同账号内降级重试（11128）仍复用该号自己的同一套会话/轮次/消息 ID。
+func TestChatExplicitIDsAndHarnessIsolatedOnRotate(t *testing.T) {
+	type recCall struct {
+		uid     string
+		convID  string
+		turnID  string
+		msgID   string
+		traceID string
+		stepIdx int
+		prevMsg string
+	}
+	var mu sync.Mutex
+	var calls []recCall
+	statusByUID := map[string]int{"u1": 429, "u2": 200}
+	bodyByUID := map[string]string{"u1": `{"code":6004,"msg":"rate limit"}`, "u2": sseOK}
+	up := &upstream.Client{
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			var payload struct {
+				ExtraVars map[string]string `json:"extra_vars"`
+			}
+			_ = json.Unmarshal(raw, &payload)
+			var hm struct {
+				StepIndex int `json:"stepIndex"`
+				Previous  *struct {
+					ConversationMessageID string `json:"conversationMessageId"`
+				} `json:"previous"`
+			}
+			if s := payload.ExtraVars["harnessMetadata"]; s != "" {
+				_ = json.Unmarshal([]byte(s), &hm)
+			}
+			uid := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer at-")
+			var prevMsg string
+			if hm.Previous != nil {
+				prevMsg = hm.Previous.ConversationMessageID
+			}
+			mu.Lock()
+			calls = append(calls, recCall{
+				uid: uid, convID: r.Header.Get("X-Conversation-ID"),
+				turnID:  r.Header.Get("X-Conversation-Request-ID"),
+				msgID:   r.Header.Get("X-Conversation-Message-ID"),
+				traceID: r.Header.Get("X-Trace-ID"),
+				stepIdx: hm.StepIndex, prevMsg: prevMsg,
+			})
+			st, bd := statusByUID[uid], bodyByUID[uid]
+			mu.Unlock()
+			ct := "text/event-stream"
+			if st != 200 {
+				ct = "application/json"
+			}
+			return &http.Response{StatusCode: st, Header: http.Header{"Content-Type": []string{ct}}, Body: io.NopCloser(strings.NewReader(bd))}, nil
+		})},
+		ChatBaseCN:    "https://fake.example",
+		BillingBaseCN: "https://fake.example",
+	}
+	u1 := &auth.Auth{UID: "u1", AccessToken: "at-u1", ExpiresAt: 9999999999}
+	u2 := &auth.Auth{UID: "u2", AccessToken: "at-u2", ExpiresAt: 9999999999}
+	p := testPoolWith(u1, u2)
+	sess := session.New(session.Config{
+		TTL: time.Hour,
+		AvailableForModel: func(model, realm string, _ map[string]bool) []string {
+			return p.AvailableUIDsForModelRealm(model, realm)
+		},
+	})
+	sess.Bind("conv-explicit", "u1")
+	h := NewHandler(Config{Pool: p, Upstream: up, Session: sess, SoftCooldown: time.Minute, PromptMode: "passthrough"})
+
+	send := func(body, reqTurn, reqTrace string) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
+		if reqTurn != "" {
+			req.Header.Set("X-Conversation-Request-ID", reqTurn)
+		}
+		if reqTrace != "" {
+			req.Header.Set("X-Trace-ID", reqTrace)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
+		}
+	}
+
+	// 场景 A：u1 首次成功（stepIndex=0），随后下一步 u1 撞 6004 换号到 u2。
+	mu.Lock()
+	statusByUID["u1"] = 200
+	bodyByUID["u1"] = sseOK
+	mu.Unlock()
+	baseBody := `{"model":"glm-5.2","messages":[{"role":"user","content":"查日志"}],"metadata":{"conversation_id":"conv-explicit"}}`
+	send(baseBody, "0123456789abcdef0123456789abcdef", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+
+	// 下一步：u1 撞 6004 换号到 u2（客户端继续发同样的显式会话/轮次/链路 ID）。
+	mu.Lock()
+	statusByUID["u1"] = 429
+	bodyByUID["u1"] = `{"code":6004,"msg":"rate limit"}`
+	mu.Unlock()
+	send(baseBody, "0123456789abcdef0123456789abcdef", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+
+	// 再下一步：粘性已跟到 u2，继续在 u2 上跑同轮。
+	send(baseBody, "0123456789abcdef0123456789abcdef", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+
+	mu.Lock()
+	got := append([]recCall(nil), calls...)
+	mu.Unlock()
+	if len(got) != 4 {
+		t.Fatalf("应共 4 次上游请求（u1 成功 + u1 429 + u2 成功 + u2 续步），实际 %d: %+v", len(got), got)
+	}
+	u1Step0, u1Fail, u2Step0, u2Step1 := got[0], got[1], got[2], got[3]
+	if u1Step0.uid != "u1" || u1Step0.convID != "conv-explicit" || u1Step0.turnID != "0123456789abcdef0123456789abcdef" ||
+		u1Step0.traceID != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || u1Step0.stepIdx != 0 || u1Step0.prevMsg != "" {
+		t.Fatalf("u1 首步异常: %+v", u1Step0)
+	}
+	if u1Fail.uid != "u1" || u1Fail.stepIdx != 1 || u1Fail.prevMsg != u1Step0.msgID {
+		t.Fatalf("u1 下一步应推进至 stepIndex=1 且引用 u1 首步消息: %+v", u1Fail)
+	}
+	if u2Step0.uid != "u2" {
+		t.Fatalf("u1 6004 后应换到 u2: %+v", u2Step0)
+	}
+	if u2Step0.convID == u1Step0.convID || !upstreamtest.UUIDv7.MatchString(u2Step0.convID) {
+		t.Errorf("u2 不得复用 u1 的 X-Conversation-ID: u1=%q u2=%q", u1Step0.convID, u2Step0.convID)
+	}
+	if u2Step0.turnID == u1Step0.turnID || !upstreamtest.UUIDv7Hex.MatchString(u2Step0.turnID) {
+		t.Errorf("u2 不得复用 u1 的 X-Conversation-Request-ID: u1=%q u2=%q", u1Step0.turnID, u2Step0.turnID)
+	}
+	if u2Step0.msgID == u1Fail.msgID || u2Step0.msgID == u1Step0.msgID {
+		t.Errorf("u2 不得复用 u1 的 X-Conversation-Message-ID: %+v", u2Step0)
+	}
+	if u2Step0.traceID == u1Step0.traceID || u2Step0.traceID != u2Step0.turnID {
+		t.Errorf("u2 的 X-Trace-ID 应回落 u2 自己的轮次 ID: %+v", u2Step0)
+	}
+	if u2Step0.stepIdx != 0 || u2Step0.prevMsg != "" {
+		t.Errorf("u2 接盘不得继承 u1 的 harnessMetadata（stepIndex 应为 0、无 previous）: %+v", u2Step0)
+	}
+	if u2Step1.uid != "u2" || u2Step1.convID != u2Step0.convID || u2Step1.turnID != u2Step0.turnID ||
+		u2Step1.stepIdx != 1 || u2Step1.prevMsg != u2Step0.msgID {
+		t.Errorf("u2 同号续步应沿用 u2 自己的会话/轮次 ID 并推进 harnessMetadata: step0=%+v step1=%+v", u2Step0, u2Step1)
 	}
 }

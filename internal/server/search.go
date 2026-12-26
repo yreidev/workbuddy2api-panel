@@ -80,20 +80,13 @@ func (h *Handler) searchAdmit(p principal) (settle func(ok bool), d *apikeys.Den
 	}, nil
 }
 
-// searchMeta 出站的会话 id 和轮次 id：客户端带了 X-Conversation-ID / X-Conversation-Request-ID 就原样转，
-// 没带就各生成一个（会话 id 带连字符、轮次 id 去连字符，同官方的形状）。换号重试用同一组。
+// searchMeta 提取客户端显式携带的会话 id 和轮次 id；留空则在 runSearch 内按账号各自生成，
+// 避免换号重试时把同一组 ID 发给两个不同账号。
 func searchMeta(hdr http.Header) upstream.ChatMeta {
-	meta := upstream.ChatMeta{
+	return upstream.ChatMeta{
 		ConversationID:        strings.TrimSpace(hdr.Get("X-Conversation-ID")),
 		ConversationRequestID: strings.TrimSpace(hdr.Get("X-Conversation-Request-ID")),
 	}
-	if meta.ConversationID == "" {
-		meta.ConversationID = session.NewUUIDv7()
-	}
-	if meta.ConversationRequestID == "" {
-		meta.ConversationRequestID = session.NewUUIDv7Hex()
-	}
-	return meta
 }
 
 // searchRealm 在哪个域选号：model 带了域前缀（Claude Code 子请求的 model 是主对话的模型）照前缀；
@@ -233,15 +226,26 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 			h.cfg.Pool.Release(acct.UID)
 			return nil, &searchFailure{status: http.StatusForbidden, code: "target_not_allowed", msg: errDispatchDenied.Error()}
 		}
+		// 每次选定账号后按账号隔离会话/轮次 ID（同号内 401 刷新重试复用，换号绝不复用上一账号的 ID）。
+		acctMeta := upstream.ChatMeta{
+			ConversationID:        h.explicitIDs.ConversationID(acct.UID, meta.ConversationID, nil),
+			ConversationRequestID: h.explicitIDs.TurnID(acct.UID, meta.ConversationRequestID),
+		}
+		if acctMeta.ConversationID == "" {
+			acctMeta.ConversationID = session.NewUUIDv7()
+		}
+		if acctMeta.ConversationRequestID == "" {
+			acctMeta.ConversationRequestID = session.NewUUIDv7Hex()
+		}
 		usedToken := acct.AccessTokenValue()
 		st.attempts++
-		out, err := h.cfg.Upstream.Search(ctx, acct, q, meta)
+		out, err := h.cfg.Upstream.Search(ctx, acct, q, acctMeta)
 		if !refreshed && ctx.Err() == nil && upstream.IsRefreshableError(err) && strings.TrimSpace(acct.RefreshTokenValue()) != "" {
 			if ok, rerr := h.cfg.Upstream.RefreshAfter401(acct, usedToken); ok {
 				h.cfg.Pool.ClearSessionDead(acct.UID)
 				retryToken := acct.AccessTokenValue()
 				st.attempts++
-				out, err = h.cfg.Upstream.Search(ctx, acct, q, meta)
+				out, err = h.cfg.Upstream.Search(ctx, acct, q, acctMeta)
 				if ctx.Err() == nil && upstream.IsRefreshableError(err) {
 					h.cfg.Upstream.NoteRefresh401Rejected(acct, retryToken, "search")
 				}

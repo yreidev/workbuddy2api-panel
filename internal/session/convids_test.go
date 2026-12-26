@@ -17,7 +17,7 @@ func testConvStore() (*convStore, *time.Time) {
 	return s, &now
 }
 
-// 一段对话第一轮记下的 id 之后各轮接着用，换了号也不变。
+// 同一账号下，第一轮记下的 id 之后各轮接着用；换到别的账号则另起独立 UUID v7，绝不跨号共用。
 func TestConvIDsKeepFirstTurnID(t *testing.T) {
 	s, _ := testConvStore()
 	turn1 := Conversation{Opener: "open-1"}
@@ -27,18 +27,25 @@ func TestConvIDsKeepFirstTurnID(t *testing.T) {
 		t.Fatalf("应是带连字符的 UUID v7: %q", id)
 	}
 	if got := s.id("u1", turn1); got != id {
-		t.Fatalf("第一轮重发应沿用同一个 id: %q / %q", id, got)
+		t.Fatalf("同账号第一轮重发应沿用同一个 id: %q / %q", id, got)
 	}
 	if got := s.id("u1", turn2); got != id {
-		t.Fatalf("第二轮应认领第一轮的 id: %q / %q", id, got)
+		t.Fatalf("同账号第二轮应认领第一轮的 id: %q / %q", id, got)
 	}
 	if got := s.id("u1", turn2); got != id {
-		t.Fatalf("之后各轮不变: %q / %q", id, got)
+		t.Fatalf("同账号之后各轮不变: %q / %q", id, got)
 	}
-	if got := s.id("u2", turn2); got != id {
-		t.Fatalf("换了号也沿用同一个 id: %q / %q", id, got)
+	idU2 := s.id("u2", turn2)
+	if idU2 == id || !uuidV7Dashed.MatchString(idU2) {
+		t.Fatalf("换号后应分配独立 UUID v7，不得复用 u1 的 id: u1=%q u2=%q", id, idU2)
 	}
-	if got := s.id("u3", Conversation{Opener: "open-2"}); got == id {
+	if got := s.id("u2", turn2); got != idU2 {
+		t.Fatalf("u2 后续轮应沿用 u2 自己的 id: %q / %q", idU2, got)
+	}
+	if got := s.id("u1", turn2); got != id {
+		t.Fatalf("回到 u1 仍沿用 u1 自己的 id: %q / %q", id, got)
+	}
+	if got := s.id("u3", Conversation{Opener: "open-2"}); got == id || got == idU2 {
 		t.Fatal("别的对话应另起一个 id")
 	}
 	a, b := OutboundConversationID("u1", Conversation{}), OutboundConversationID("u1", Conversation{})
@@ -47,46 +54,27 @@ func TestConvIDsKeepFirstTurnID(t *testing.T) {
 	}
 }
 
-// 1.6.0 按号记的旧记录：对话第一次来时从这个号上的旧记录挪过来接着用，之后换号也不变；别的号
-// 上的旧记录不认，过期的旧记录不认。
-func TestConvIDsAdoptLegacy(t *testing.T) {
+// 不同账号对同一段对话（无论首轮还是续轮）都持有独立会话 id；历史不带 uid 的旧记录不会跨号沿用。
+func TestConvIDsIsolateAcrossAccounts(t *testing.T) {
 	s, now := testConvStore()
-	put := func(kind, uid, digest, id string, last time.Time, claimed bool) {
-		s.m[legacyKey(kind, uid, digest)] = convRecord{id: id, last: last, claimed: claimed}
-	}
-	put("conv", "u1", "seed-A", "id-A-on-u1", *now, false)
-	put("conv", "u2", "seed-A", "id-A-on-u2", *now, false)
-	put("open", "u1", "open-B", "id-B", *now, false)
-	put("open", "u1", "open-C", "id-C", *now, true)
-	put("conv", "u1", "seed-D", "id-D", now.Add(-convIDTTL), false)
+	// 放入旧版不带 uid 的全局记录，验证不会再被任意账号共用。
+	s.m[convKey("conv", "", "seed-A")] = convRecord{id: "legacy-shared", last: *now}
+	s.m[convKey("open", "", "open-B")] = convRecord{id: "legacy-open", last: *now}
 	s.takeDirty()
 
-	if got := s.id("u2", Conversation{Opener: "o", Seed: "seed-A"}); got != "id-A-on-u2" {
-		t.Fatalf("应接着用这个号上的旧 id，got %q", got)
+	id1 := s.id("u1", Conversation{Opener: "open-B"})
+	id2 := s.id("u2", Conversation{Opener: "open-B"})
+	if id1 == "legacy-open" || id2 == "legacy-open" || id1 == id2 {
+		t.Fatalf("首轮应按账号独立分配，不得共用旧记录或跨号撞值: u1=%q u2=%q", id1, id2)
 	}
-	if !s.takeDirty() {
-		t.Fatal("挪旧记录算改动")
+	if got := s.id("u1", Conversation{Opener: "open-B", Seed: "seed-A"}); got != id1 {
+		t.Fatalf("u1 第二轮应认领 u1 自己的首轮 id: got %q want %q", got, id1)
 	}
-	if got := s.id("u1", Conversation{Opener: "o", Seed: "seed-A"}); got != "id-A-on-u2" {
-		t.Fatalf("挪过来以后换号也不变，got %q", got)
+	if got := s.id("u2", Conversation{Opener: "open-B", Seed: "seed-A"}); got != id2 {
+		t.Fatalf("u2 第二轮应认领 u2 自己的首轮 id: got %q want %q", got, id2)
 	}
-	if _, ok := s.m[legacyKey("conv", "u2", "seed-A")]; ok {
-		t.Fatal("挪过的旧记录应删掉")
-	}
-	if got := s.id("u1", Conversation{Opener: "open-B"}); got != "id-B" {
-		t.Fatalf("第一轮的旧记录也认，got %q", got)
-	}
-	if got := s.id("u1", Conversation{Opener: "open-B", Seed: "seed-B"}); got != "id-B" {
-		t.Fatalf("第二轮认领挪过来的第一轮记录，got %q", got)
-	}
-	if got := s.id("u1", Conversation{Opener: "open-C"}); got == "id-C" {
-		t.Fatal("已被认领的第一轮旧记录不能再给新对话用")
-	}
-	if got := s.id("u3", Conversation{Opener: "o", Seed: "seed-X"}); got == "id-A-on-u2" || got == "id-A-on-u1" {
-		t.Fatal("别的对话不受旧记录影响")
-	}
-	if got := s.id("u1", Conversation{Opener: "o", Seed: "seed-D"}); got == "id-D" {
-		t.Fatal("过期的旧记录不认")
+	if id3 := s.id("u3", Conversation{Opener: "open-B", Seed: "seed-A"}); id3 == id1 || id3 == id2 || id3 == "legacy-shared" {
+		t.Fatalf("u3 应分配独立 id: %q", id3)
 	}
 }
 
