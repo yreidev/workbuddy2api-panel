@@ -407,3 +407,69 @@ func TestRefreshAfter401FailureLogsOnce(t *testing.T) {
 		t.Fatalf("WARN refresh_after_401 count = %d, want 1\nlogs:\n%s", got, out)
 	}
 }
+
+// TestRefreshAfter401FreshTokenConcurrent401DoesNotReRotate 复现并回归并发空窗：
+// 请求 1 刚完成 RefreshAfter401 签发新令牌（尚未完成原位重发并调用 NoteRefresh401Rejected）时，
+// 请求 2 带着该新令牌立即撞上 401 并调用 RefreshAfter401，绝不得再次打 /token/refresh 连续轮换 RT；
+// 而仍拿着旧令牌的并发请求（used != curAT）仍允许不刷新原位重发一次。
+func TestRefreshAfter401FreshTokenConcurrent401DoesNotReRotate(t *testing.T) {
+	origReject := refreshAfter401RejectCooldown
+	refreshAfter401RejectCooldown = 10 * time.Second
+	t.Cleanup(func() { refreshAfter401RejectCooldown = origReject })
+
+	var logs syncLogBuf
+	oldLog := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(oldLog) })
+
+	var refreshCalls atomic.Int32
+	f := newUpFake(t)
+	f.onFunc(http.MethodPost, "/v2/plugin/auth/token/refresh", func(r *upReq) (*http.Response, error) {
+		n := refreshCalls.Add(1)
+		return jsonResp(200, fmt.Sprintf(`{"code":0,"data":{"accessToken":"at-%d","refreshToken":"rt-%d","expiresIn":3600}}`, n, n)), nil
+	})
+	f.on(http.MethodGet, "/v2/plugin/account", 200, `{"code":0,"data":{"uid":"u-race"}}`)
+
+	a := &auth.Auth{UID: "u-race", AccessToken: "at-0", RefreshToken: "rt-0", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	c := upClient(f)
+
+	// 1) 请求 1 刷新 at-0 → at-1（尚未调用 NoteRefresh401Rejected）。
+	ok, err := c.RefreshAfter401(a, "at-0")
+	if !ok || err != nil {
+		t.Fatalf("first RefreshAfter401: ok=%v err=%v", ok, err)
+	}
+	if got := refreshCalls.Load(); got != 1 {
+		t.Fatalf("refreshCalls = %d, want 1", got)
+	}
+
+	// 2) 仍拿着旧令牌 at-0 的在途请求：尚未确认新令牌被拒，允许直接复用新令牌重发（不打刷新接口）。
+	okOld, err := c.RefreshAfter401(a, "at-0")
+	if !okOld || err != nil {
+		t.Fatalf("late old-token RefreshAfter401 should allow retry without refresh: ok=%v err=%v", okOld, err)
+	}
+	if got := refreshCalls.Load(); got != 1 {
+		t.Fatalf("late old-token call must not refresh again, got %d", got)
+	}
+
+	// 3) 拿着刚签发的 at-1 撞上 401：立刻被防抖拦截且升级为 rejected，不触发二次刷新。
+	okFresh, err := c.RefreshAfter401(a, "at-1")
+	if okFresh || err != nil {
+		t.Fatalf("fresh-token 401 should be debounced: ok=%v err=%v", okFresh, err)
+	}
+	if got := refreshCalls.Load(); got != 1 {
+		t.Fatalf("fresh-token 401 must not re-rotate RT, got refreshCalls=%d", got)
+	}
+	if got := a.RefreshTokenValue(); got != "rt-1" {
+		t.Fatalf("RT changed unexpectedly: %q", got)
+	}
+
+	// 4) 之后请求 1 重试回包再调用 NoteRefresh401Rejected，不重复刷 WARN，且旧令牌请求也被阻断。
+	c.NoteRefresh401Rejected(a, "at-1", "chat")
+	if got := strings.Count(logs.String(), "WARN: [upstream] refresh_after_401"); got != 1 {
+		t.Fatalf("WARN count = %d, want 1\nlogs:\n%s", got, logs.String())
+	}
+	okLateAfterReject, err := c.RefreshAfter401(a, "at-0")
+	if okLateAfterReject || err != nil {
+		t.Fatalf("after rejected confirmed, old-token should also skip retry: ok=%v err=%v", okLateAfterReject, err)
+	}
+}

@@ -226,7 +226,7 @@ func TestRouteAllAccountMethods(t *testing.T) {
 		"MarketExpertSearch":         func(c *Client) { _, _ = c.MarketExpertSearch(a, "", "关键词") },
 		"RefreshAfter401": func(c *Client) {
 			c.refresh401Fail = nil
-			c.refresh401Reject = nil
+			c.refresh401Guard = nil
 			_, _ = c.RefreshAfter401(a, a.AccessTokenValue())
 		},
 		"RefreshToken": func(c *Client) { _ = c.RefreshToken(a) },
