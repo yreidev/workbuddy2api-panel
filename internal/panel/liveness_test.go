@@ -69,25 +69,28 @@ func TestAccountLiveness(t *testing.T) {
 	}
 }
 
-// TestLivenessAll 全部测活接口：没有调度器或没接上测活 501，开始了回要测的号数，已有一批在跑 409。
+// TestLivenessAll 全部测活接口：没有调度器或没接上测活 501，坏 JSON 400，开始了回要测的号数，
+// 已有一批在跑 409；可带 model 指定测活模型并去掉首尾空白。
 func TestLivenessAll(t *testing.T) {
 	p, _ := newPanelFor(t, Config{})
 	autoWantCode(t, postJSON(t, p, "/panel/api/liveness_all", ``), http.StatusNotImplemented)
 	p.cfg.Pool.Add(&auth.Auth{UID: "u1"})
 	p.cfg.Pool.Add(&auth.Auth{UID: "u2"})
 	p.cfg.Scheduler = scheduler.New(scheduler.Config{Pool: p.cfg.Pool})
+	autoWantCode(t, postJSON(t, p, "/panel/api/liveness_all", `{bad`), http.StatusBadRequest)
 	autoWantCode(t, postJSON(t, p, "/panel/api/liveness_all", ``), http.StatusNotImplemented)
 
 	gate := make(chan struct{})
-	done := make(chan string, 2)
-	p.cfg.Scheduler.SetLiveness(func(_ context.Context, uid, _ string, _ bool) (pool.LivenessResult, string, error) {
+	type call struct{ uid, model string }
+	done := make(chan call, 4)
+	p.cfg.Scheduler.SetLiveness(func(_ context.Context, uid, model string, _ bool) (pool.LivenessResult, string, error) {
 		<-gate
-		done <- uid
+		done <- call{uid, model}
 		return pool.LivenessResult{OK: true}, "", nil
 	})
 	rec := postJSON(t, p, "/panel/api/liveness_all", ``)
 	autoWantCode(t, rec, http.StatusOK)
-	if resp := autoDecode(t, rec); resp["ok"] != true || resp["started"] != true || resp["total"] != float64(2) {
+	if resp := autoDecode(t, rec); resp["ok"] != true || resp["started"] != true || resp["total"] != float64(2) || resp["model"] != nil {
 		t.Fatalf("resp = %v", resp)
 	}
 	rec = postJSON(t, p, "/panel/api/liveness_all", ``)
@@ -97,6 +100,26 @@ func TestLivenessAll(t *testing.T) {
 	}
 	close(gate)
 	for range 2 {
-		<-done
+		if c := <-done; c.model != "" {
+			t.Fatalf("默认全部测活模型应为空，got %+v", c)
+		}
+	}
+	// 等上一批释放批次锁后再测指定模型
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		rec = postJSON(t, p, "/panel/api/liveness_all", `{"model":"  glm-5.2 "}`)
+		if rec.Code != http.StatusConflict || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	autoWantCode(t, rec, http.StatusOK)
+	if resp := autoDecode(t, rec); resp["ok"] != true || resp["started"] != true || resp["total"] != float64(2) || resp["model"] != "glm-5.2" {
+		t.Fatalf("指定模型 resp = %v", resp)
+	}
+	for range 2 {
+		if c := <-done; c.model != "glm-5.2" {
+			t.Fatalf("指定模型全部测活应传 glm-5.2，got %+v", c)
+		}
 	}
 }

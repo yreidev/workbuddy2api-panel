@@ -266,6 +266,25 @@ func TestTestAccountAutoModel(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+
+	t.Run("显式域前缀不重复拼接", func(t *testing.T) {
+		fake := &livenessUpstream{}
+		cn := &auth.Auth{UID: "u1", AccessToken: "at-cn", ExpiresAt: 9999999999}
+		gl := &auth.Auth{UID: "g1", AccessToken: "at-global", ExpiresAt: 9999999999, Domain: "www.workbuddy.ai"}
+		h := NewHandler(Config{Pool: testPoolWith(cn, gl), Upstream: fake.client(), GlobalEnabled: true})
+		res1, _, err := h.TestAccount(context.Background(), "u1", "  cn:m-cheap ", false)
+		if err != nil || !res1.OK || res1.Model != "m-cheap" {
+			t.Fatalf("cn res=%+v err=%v", res1, err)
+		}
+		res2, _, err := h.TestAccount(context.Background(), "g1", " global:m-cheap ", false)
+		if err != nil || !res2.OK || res2.Model != "m-cheap" {
+			t.Fatalf("global res=%+v err=%v", res2, err)
+		}
+		_, hosts, models := fake.calls()
+		if len(hosts) != 2 || hosts[0] != "cn.fake" || hosts[1] != "global.fake" || models[0] != "m-cheap" || models[1] != "m-cheap" {
+			t.Fatalf("hosts=%v models=%v", hosts, models)
+		}
+	})
 }
 
 // TestTestAccountRepicksRefusedModel 自动挑的模型被上游拒了（11158，号本身没问题）：加进号不接的模型名单，换下一个

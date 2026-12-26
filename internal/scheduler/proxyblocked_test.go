@@ -45,7 +45,7 @@ func TestTasksSkipProxyBlocked(t *testing.T) {
 		t.Fatalf("被拦的号不应发请求，实际 %d 次", n)
 	}
 	s.SetLiveness((&livenessRecorder{}).fn)
-	if n, err := s.StartLivenessAll(); err != nil || n != 0 {
+	if n, err := s.StartLivenessAll(""); err != nil || n != 0 {
 		t.Fatalf("全部测活不测被拦的号: %d, %v", n, err)
 	}
 }

@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  accountHealth, accountName, activeRateLimits, batchParam, batchSummary, blockedLabel, cardSortKey, checkinNotice, creditPercent, creditsText, cstDay, filterAccounts, groupLine, isFrozen,
+  accountHealth, accountName, activeRateLimits, batchLivenessModels, batchParam, batchSummary, blockedLabel, cardSortKey, checkinNotice, creditPercent, creditsText, cstDay, filterAccounts, groupLine, isFrozen,
   livenessModels, livenessSummary, MAX_PRIORITY, MIN_PRIORITY, namesOf, NO_GROUP, normalizeRaccoonCredentialInput, normalizeTraeDeviceIdInput, notesOf, parseCardSort, poolCredits,
   providerCheckinDoneToday, providerCheckinSummary, raccoonMobileRewardDone, rateLimitInfo, relabel, sortAccounts, summarizeAccountStates, summarizeWorkBuddyByRealm,
   supportsProviderCheckin, supportsRaccoonMobileReward,
@@ -308,6 +308,36 @@ describe('livenessModels', () => {
     ])
     expect(isProviderAccountModelBlocked('traework:cn:kimi-k3.1-pro', providerAcc, { ...ctx, includeAuto: true })).toBe(true)
     expect(isProviderAccountModelBlocked('traework:cn:doubao-seed', providerAcc, { ...ctx, includeAuto: true })).toBe(false)
+  })
+})
+
+describe('batchLivenessModels', () => {
+  const catalog: Model[] = [
+    { id: 'cn:hy4.1-flash' },
+    { id: 'cn:deepseek-v4.1-flash' },
+    { id: 'cn:claude-ent', enterprise_only: true },
+    { id: 'global:deepseek-v4.1-flash' },
+    { id: 'global:gpt-5' },
+  ]
+  it('单域账号只列该域可用模型并过滤渠道禁用与隐藏模型', () => {
+    const ctx = { channelBlocked: ['cn:hy4.1-flash'], hidden: new Set<string>() }
+    expect(batchLivenessModels(catalog, [{ realm: 'cn' }, { realm: 'cn', enterprise: true }], ctx)).toEqual([
+      { id: 'deepseek-v4.1-flash', realms: ['cn'] },
+      { id: 'claude-ent', realms: ['cn'] },
+    ])
+  })
+  it('国内外混选时按裸模型名去重并标注各自覆盖的域', () => {
+    expect(batchLivenessModels(catalog, [{ realm: 'cn' }, { realm: 'global' }])).toEqual([
+      { id: 'hy4.1-flash', realms: ['cn'] },
+      { id: 'deepseek-v4.1-flash', realms: ['cn', 'global'] },
+      { id: 'gpt-5', realms: ['global'] },
+    ])
+  })
+  it('账号列表为空时回落到全部 WorkBuddy 域目录（仍遵守隐藏和渠道禁用）', () => {
+    const ctx = { channelBlocked: ['global:gpt-*'], hidden: new Set(['cn:hy4.1-flash']) }
+    expect(batchLivenessModels(catalog, [], ctx)).toEqual([
+      { id: 'deepseek-v4.1-flash', realms: ['cn', 'global'] },
+    ])
   })
 })
 

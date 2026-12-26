@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 	"github.com/yreidev/workbuddy2api-panel/internal/pool"
@@ -92,7 +93,8 @@ func TestAccountsBatchRemove(t *testing.T) {
 	}
 }
 
-// TestAccountsBatchLiveness 批量测活：没有调度器或没接上测活 501，开始了回要测的号数，已有一批在跑 409。
+// TestAccountsBatchLiveness 批量测活：没有调度器或没接上测活 501，开始了回要测的号数，已有一批在跑 409；
+// 可带 model 指定测活模型并去掉首尾空白。
 func TestAccountsBatchLiveness(t *testing.T) {
 	p, _ := newPanelFor(t, Config{})
 	const body = `{"action":"liveness","uids":["u1","u2"]}`
@@ -104,21 +106,48 @@ func TestAccountsBatchLiveness(t *testing.T) {
 	autoWantCode(t, postJSON(t, p, "/panel/api/accounts/batch", body), http.StatusNotImplemented)
 
 	gate := make(chan struct{})
-	done := make(chan string, 2)
-	p.cfg.Scheduler.SetLiveness(func(_ context.Context, uid, _ string, _ bool) (pool.LivenessResult, string, error) {
+	type call struct{ uid, model string }
+	done := make(chan call, 4)
+	p.cfg.Scheduler.SetLiveness(func(_ context.Context, uid, model string, _ bool) (pool.LivenessResult, string, error) {
 		<-gate
-		done <- uid
+		done <- call{uid, model}
 		return pool.LivenessResult{OK: true}, "", nil
 	})
 	rec := postJSON(t, p, "/panel/api/accounts/batch", body)
 	autoWantCode(t, rec, http.StatusOK)
-	if resp := autoDecode(t, rec); resp["started"] != true || resp["total"] != float64(2) {
+	if resp := autoDecode(t, rec); resp["started"] != true || resp["total"] != float64(2) || resp["model"] != nil {
 		t.Fatalf("resp = %v", resp)
 	}
 	autoWantCode(t, postJSON(t, p, "/panel/api/accounts/batch", body), http.StatusConflict)
 	close(gate)
-	got := map[string]bool{<-done: true, <-done: true}
-	if !got["u1"] || !got["u2"] {
-		t.Fatalf("应只测选中的 u1、u2，实际 %v", got)
+	got := map[string]string{}
+	for range 2 {
+		c := <-done
+		got[c.uid] = c.model
+	}
+	if len(got) != 2 || got["u1"] != "" || got["u2"] != "" {
+		t.Fatalf("应只测选中的 u1、u2 且模型为空，实际 %v", got)
+	}
+
+	const withModel = `{"action":"liveness","uids":["u1","u3"],"model":"  deepseek-v4.1-flash "}`
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		rec = postJSON(t, p, "/panel/api/accounts/batch", withModel)
+		if rec.Code != http.StatusConflict || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	autoWantCode(t, rec, http.StatusOK)
+	if resp := autoDecode(t, rec); resp["started"] != true || resp["total"] != float64(2) || resp["model"] != "deepseek-v4.1-flash" {
+		t.Fatalf("指定模型 resp = %v", resp)
+	}
+	got2 := map[string]string{}
+	for range 2 {
+		c := <-done
+		got2[c.uid] = c.model
+	}
+	if len(got2) != 2 || got2["u1"] != "deepseek-v4.1-flash" || got2["u3"] != "deepseek-v4.1-flash" {
+		t.Fatalf("应传指定模型给 u1、u3，实际 %v", got2)
 	}
 }

@@ -7,7 +7,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { Alert, Button, Description, Label, ListBox, Modal, Select, Surface } from '@heroui/react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { accountName, livenessModels } from '../../lib/accounts'
+import { accountName, batchLivenessModels, livenessModels } from '../../lib/accounts'
 import { acct, post } from '../../lib/api'
 import { chargeText } from '../../lib/billing'
 import { formatLatency } from '../../lib/format'
@@ -120,5 +120,103 @@ export function LivenessResultView({ data: { result: r, reply } }: { data: Liven
         </div>
       )}
     </div>
+  )
+}
+
+/** 批量测活 / 全部测活弹窗：可选「自动（最便宜）」或指定统一测活模型后后台启动 */
+export function BatchLivenessModal({ open, mode, accounts, busy = false, onClose, onSubmit }: {
+  open: boolean
+  mode: 'all' | 'batch'
+  accounts: readonly Account[]
+  busy?: boolean
+  onClose: () => void
+  onSubmit: (model: string) => void
+}) {
+  const title = mode === 'all' ? '全部测活' : '批量测活'
+  const countLabel = mode === 'all' ? (accounts.length > 0 ? `${accounts.length} 个号` : '') : `已选 ${accounts.length} 个号`
+  const subtitle = mode === 'all'
+    ? '后台同时测 2 个号，测所有未人工禁用且未被代理池拦着的账号，给每个号发一条「hi」，结果会显示在各号卡片上（可能扣一点积分）。'
+    : '后台同时测 2 个号，测选中的账号（人工禁用的也会测，被代理池拦着的跳过），给每个号发一条「hi」，结果会显示在各号卡片上（可能扣一点积分）。'
+
+  return (
+    <Modal.Backdrop isOpen={open} onOpenChange={(v) => { if (!v && !busy) onClose() }}>
+      <Modal.Container scroll="inside">
+        <Modal.Dialog className="sm:max-w-lg">
+          <Modal.CloseTrigger />
+          <Modal.Header>
+            <Modal.Heading>
+              {title}
+              {countLabel && <span className="ml-2 text-sm font-normal text-muted">{countLabel}</span>}
+            </Modal.Heading>
+            <p className="mt-1.5 text-sm text-muted">{subtitle}</p>
+          </Modal.Header>
+          {open && <BatchLivenessBody accounts={accounts} busy={busy} onClose={onClose} onSubmit={onSubmit} />}
+        </Modal.Dialog>
+      </Modal.Container>
+    </Modal.Backdrop>
+  )
+}
+
+function BatchLivenessBody({ accounts, busy, onClose, onSubmit }: {
+  accounts: readonly Account[]
+  busy: boolean
+  onClose: () => void
+  onSubmit: (model: string) => void
+}) {
+  const models = useModels()
+  const config = useConfig()
+  const groups = useGroups()
+  const channelBlocked = useMemo(() => (config.data ? blockedFromConfig(config.data.config) : []), [config.data])
+  const hidden = useMemo(() => hiddenModelSet(config.data ? hiddenFromConfig(config.data.config) : []), [config.data])
+  const [model, setModel] = useState(AUTO)
+  const options = useMemo(
+    () => batchLivenessModels(models.data?.models || [], accounts, { channelBlocked, hidden, groups: groups.data }),
+    [models.data, accounts, channelBlocked, hidden, groups.data],
+  )
+  const hasMixedRealms = useMemo(() => {
+    let hasCN = false
+    let hasGlobal = false
+    for (const a of accounts) {
+      if (a.realm === 'global') hasGlobal = true
+      else hasCN = true
+    }
+    return hasCN && hasGlobal
+  }, [accounts])
+  const selected = model !== AUTO && options.some((o) => o.id === model) ? model : AUTO
+  const hint = models.isPending
+    ? '正在拉模型目录…'
+    : models.isError
+      ? '模型目录拉不到，只能按各号自动挑最便宜模型'
+      : hasMixedRealms
+        ? '自动挑：按积分倍率选每个号目录里最便宜的可用模型；当前包含国内版与国际版账号，指定单域模型时另一域会记为不通'
+        : '自动挑：按积分倍率选每个号目录里最便宜的可用模型（已过滤禁用的模型）；也可指定本批统一使用的测活模型'
+
+  return (
+    <>
+      <Modal.Body className="flex flex-col gap-4">
+        <Select value={selected} onChange={(k) => k != null && setModel(String(k))} isDisabled={busy} className="w-full">
+          <Label>测活模型</Label>
+          <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
+          <Description>{hint}</Description>
+          <Select.Popover>
+            <ListBox>
+              <ListBox.Item id={AUTO} textValue="自动（最便宜）">自动（最便宜）<ListBox.ItemIndicator /></ListBox.Item>
+              {options.map((o) => {
+                const label = hasMixedRealms && o.realms.length === 1
+                  ? `${o.id}（仅${o.realms[0] === 'global' ? '国际版' : '国内版'}）`
+                  : o.id
+                return <ListBox.Item key={o.id} id={o.id} textValue={label}>{label}<ListBox.ItemIndicator /></ListBox.Item>
+              })}
+            </ListBox>
+          </Select.Popover>
+        </Select>
+      </Modal.Body>
+      <Modal.Footer>
+        <Button variant="tertiary" isDisabled={busy} onPress={onClose}>取消</Button>
+        <BusyButton variant="primary" busy={busy} onPress={() => onSubmit(selected === AUTO ? '' : selected)}>
+          {busy ? '启动中…' : '开始测活'}
+        </BusyButton>
+      </Modal.Footer>
+    </>
   )
 }

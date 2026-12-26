@@ -46,20 +46,37 @@ func (p *Panel) accountLiveness(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"result": res, "reply": reply})
 }
 
-// livenessAll 全部测活：后台测所有没被人工禁用的号，已有一批在跑时回 409。
+// livenessAll 全部测活：后台测所有没被人工禁用的号，请求体可带 {"model":"..."}（空 = 按各号自动挑最便宜），
+// 已有一批在跑时回 409。
 func (p *Panel) livenessAll(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Scheduler == nil {
 		writeErr(w, http.StatusNotImplemented, "scheduler not available")
 		return
 	}
-	n, err := p.cfg.Scheduler.StartLivenessAll()
+	var in struct {
+		Model string `json:"model"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	model := strings.TrimSpace(in.Model)
+	n, err := p.cfg.Scheduler.StartLivenessAll(model)
 	switch {
 	case errors.Is(err, scheduler.ErrLivenessBusy):
 		writeErr(w, http.StatusConflict, err.Error())
 	case err != nil:
 		writeErr(w, http.StatusNotImplemented, err.Error())
 	default:
-		log.Printf("panel: 手动全部测活已触发（%d 个号）", n)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true, "total": n})
+		if model != "" {
+			log.Printf("panel: 手动全部测活已触发（%d 个号，model=%s）", n, model)
+		} else {
+			log.Printf("panel: 手动全部测活已触发（%d 个号）", n)
+		}
+		resp := map[string]any{"ok": true, "started": true, "total": n}
+		if model != "" {
+			resp["model"] = model
+		}
+		writeJSON(w, http.StatusOK, resp)
 	}
 }

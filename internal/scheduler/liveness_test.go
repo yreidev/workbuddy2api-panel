@@ -73,7 +73,7 @@ func TestLivenessUnavailable(t *testing.T) {
 	if _, _, err := s.TestAccount(context.Background(), "u1", ""); !errors.Is(err, ErrLivenessUnavailable) {
 		t.Fatalf("TestAccount err = %v", err)
 	}
-	if _, err := s.StartLivenessAll(); !errors.Is(err, ErrLivenessUnavailable) {
+	if _, err := s.StartLivenessAll(""); !errors.Is(err, ErrLivenessUnavailable) {
 		t.Fatalf("StartLivenessAll err = %v", err)
 	}
 	s.RunLivenessNow()
@@ -114,11 +114,11 @@ func TestStartLivenessAll(t *testing.T) {
 	s := New(Config{Pool: p})
 	s.SetLiveness(rec.fn)
 
-	n, err := s.StartLivenessAll()
+	n, err := s.StartLivenessAll("")
 	if err != nil || n != 4 {
 		t.Fatalf("StartLivenessAll = %d, %v；应测 4 个号", n, err)
 	}
-	if _, err := s.StartLivenessAll(); !errors.Is(err, ErrLivenessBusy) {
+	if _, err := s.StartLivenessAll(""); !errors.Is(err, ErrLivenessBusy) {
 		t.Fatalf("跑的时候再点应回 ErrLivenessBusy，got %v", err)
 	}
 	waitUntil(t, "并发测两个号", func() bool { return len(rec.snapshot()) == livenessAllConcurrency })
@@ -154,11 +154,11 @@ func TestStartLivenessFor(t *testing.T) {
 	s := New(Config{Pool: p})
 	s.SetLiveness(rec.fn)
 
-	n, err := s.StartLivenessFor([]string{"a", "b-manual", "c-blocked", "gone"})
+	n, err := s.StartLivenessFor([]string{"a", "b-manual", "c-blocked", "gone"}, "")
 	if err != nil || n != 2 {
 		t.Fatalf("StartLivenessFor = %d, %v；应测 2 个号", n, err)
 	}
-	if _, err := s.StartLivenessAll(); !errors.Is(err, ErrLivenessBusy) {
+	if _, err := s.StartLivenessAll(""); !errors.Is(err, ErrLivenessBusy) {
 		t.Fatalf("批量测活在跑时全部测活应回 ErrLivenessBusy，got %v", err)
 	}
 	close(gate)
@@ -169,6 +169,44 @@ func TestStartLivenessFor(t *testing.T) {
 	want := map[livenessCall]bool{{"a", "", false}: true, {"b-manual", "", false}: true}
 	if got := rec.snapshot(); len(got) != 2 || !want[got[0]] || !want[got[1]] {
 		t.Fatalf("calls = %+v，应只测 a 和 b-manual", got)
+	}
+}
+
+// TestStartLivenessWithModel 全部测活与批量测活指定模型时，去掉首尾空白后传给每个号并在开始日志里注明。
+func TestStartLivenessWithModel(t *testing.T) {
+	logs := captureSchedLog(t)
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "a"})
+	p.Add(&auth.Auth{UID: "b"})
+	rec := &livenessRecorder{}
+	s := New(Config{Pool: p})
+	s.SetLiveness(rec.fn)
+
+	n, err := s.StartLivenessAll("  deepseek-v4.1-flash ")
+	if err != nil || n != 2 {
+		t.Fatalf("StartLivenessAll = %d, %v", n, err)
+	}
+	waitUntil(t, "全部测活完成", func() bool { return !s.livenessRunning.Load() && len(rec.snapshot()) == 2 })
+	wantAll := []livenessCall{{"a", "deepseek-v4.1-flash", false}, {"b", "deepseek-v4.1-flash", false}}
+	if got := rec.snapshot(); len(got) != 2 || got[0] != wantAll[0] || got[1] != wantAll[1] {
+		t.Fatalf("StartLivenessAll calls = %+v, want %+v", got, wantAll)
+	}
+
+	rec2 := &livenessRecorder{}
+	s.SetLiveness(rec2.fn)
+	n, err = s.StartLivenessFor([]string{"a"}, " glm-5.2 ")
+	if err != nil || n != 1 {
+		t.Fatalf("StartLivenessFor = %d, %v", n, err)
+	}
+	waitUntil(t, "批量测活完成", func() bool { return !s.livenessRunning.Load() && len(rec2.snapshot()) == 1 })
+	if got := rec2.snapshot(); len(got) != 1 || got[0] != (livenessCall{"a", "glm-5.2", false}) {
+		t.Fatalf("StartLivenessFor calls = %+v", got)
+	}
+	out := logs.String()
+	for _, want := range []string{"liveness 全部测活开始：2 个号（model=deepseek-v4.1-flash）", "liveness 批量测活开始：1 个号（model=glm-5.2）"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("日志缺 %q:\n%s", want, out)
+		}
 	}
 }
 

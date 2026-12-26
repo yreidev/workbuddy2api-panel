@@ -13,15 +13,16 @@ import { post } from '../../lib/api'
 import { toastError, useLast, useStartedToast } from '../../lib/hooks'
 import { qk, useGroups, useProxies } from '../../lib/queries'
 import { TargetSelect } from '../../components/TargetSelect'
-import type { Group } from '../../lib/types'
+import type { Account, Group } from '../../lib/types'
 import { ModelPatternInput } from '../../components/ModelPatternInput'
 import { useConfirm } from '../../components/useConfirm'
+import { BatchLivenessModal } from './LivenessModal'
 
 /** 要先填参数的批量操作填好的参数，原样放进请求体 */
-interface BatchParams { models?: string[]; group?: string; priority?: number }
+interface BatchParams { model?: string; models?: string[]; group?: string; priority?: number }
 
 /** selected 已选并且在当前筛选结果里的 uid；onRemoved 移除完成后调用（清掉选择） */
-export function BatchMenu({ selected, nameOf, onRemoved, provider = false }: { selected: string[]; nameOf: (uid: string) => string; onRemoved: () => void; provider?: boolean }) {
+export function BatchMenu({ selected, selectedAccounts, nameOf, onRemoved, provider = false }: { selected: string[]; selectedAccounts?: readonly Account[]; nameOf: (uid: string) => string; onRemoved: () => void; provider?: boolean }) {
   const qc = useQueryClient()
   const started = useStartedToast()
   const groups = useGroups().data ?? []
@@ -30,6 +31,7 @@ export function BatchMenu({ selected, nameOf, onRemoved, provider = false }: { s
   const [proxyID, setProxyID] = useState('default')
   const [busy, setBusy] = useState(false)
   const [paramAction, setParamAction] = useState<BatchAction | null>(null)
+  const [livenessOpen, setLivenessOpen] = useState(false)
   const [confirmEl, ask] = useConfirm()
   const baseActions: { id: BatchAction; label: string }[] = provider ? [{ id: 'checkin', label: '签到' }, ...BATCH_ACTIONS] : BATCH_ACTIONS
   const actions = groups.length ? baseActions : baseActions.filter((a) => batchParam(a.id) !== 'group')
@@ -45,8 +47,11 @@ export function BatchMenu({ selected, nameOf, onRemoved, provider = false }: { s
     setBusy(true)
     try {
       if (action === 'liveness' && !provider) {
-        const r = await post<{ total: number }>('accounts/batch', { action, uids: selected })
-        started(`已开始测活 ${r.total} 个号，结果会显示在各号卡片上`)
+        const payload: { action: BatchAction; uids: string[]; model?: string } = { action, uids: selected }
+        if (params?.model) payload.model = params.model
+        const r = await post<{ total: number; model?: string }>('accounts/batch', payload)
+        const via = r.model || params?.model
+        started(via ? `已开始测活 ${r.total} 个号（模型 ${via}），结果会显示在各号卡片上` : `已开始测活 ${r.total} 个号，结果会显示在各号卡片上`)
         return
       }
       const r = await post<BatchResp>(provider ? 'providers/batch' : 'accounts/batch', { action, ...(provider ? { ids: selected } : { uids: selected }), ...params })
@@ -79,6 +84,7 @@ export function BatchMenu({ selected, nameOf, onRemoved, provider = false }: { s
 
   const onAction = (action: BatchAction) => {
     const n = selected.length
+    if (action === 'liveness' && !provider) return setLivenessOpen(true)
     if (batchParam(action)) return setParamAction(action)
     if (action === 'remove') {
       return ask({
@@ -132,6 +138,19 @@ export function BatchMenu({ selected, nameOf, onRemoved, provider = false }: { s
           void exec(action, params)
         }}
       />
+      {!provider && (
+        <BatchLivenessModal
+          open={livenessOpen}
+          mode="batch"
+          accounts={selectedAccounts ?? []}
+          busy={busy}
+          onClose={() => setLivenessOpen(false)}
+          onSubmit={(model) => {
+            setLivenessOpen(false)
+            void exec('liveness', model ? { model } : undefined)
+          }}
+        />
+      )}
     </>
   )
 }

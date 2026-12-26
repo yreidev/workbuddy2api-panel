@@ -10,7 +10,7 @@ import {
   Button, Card, Checkbox, Chip, Dropdown, Label, ListBox, Select, Table, ToggleButton, ToggleButtonGroup, useMediaQuery, type Selection, type SortDescriptor,
 } from '@heroui/react'
 import {
-  accountHealth, accountName, activeRateLimits, CARD_SORT_OPTIONS, cardSortKey, filterAccounts, parseCardSort, poolCredits, sortAccounts,
+  accountHealth, accountName, activeRateLimits, CARD_SORT_OPTIONS, cardSortKey, filterAccounts, MANUAL_DISABLE_REASON, parseCardSort, poolCredits, sortAccounts,
   summarizeAccountStates, type AccountSortKey, type RealmSummary, type StatusFilter,
 } from '../../lib/accounts'
 import { post } from '../../lib/api'
@@ -29,7 +29,7 @@ import { AccountDrawer } from './AccountDrawer'
 import { BindProxyModal } from './BindProxyModal'
 import { ExpiryReminder } from './ExpiryReminder'
 import { ExportActions, SelectionCheckbox } from './ExportBar'
-import { LivenessModal } from './LivenessModal'
+import { BatchLivenessModal, LivenessModal } from './LivenessModal'
 import { ModelLocks } from './ModelLocks'
 import { ProxyReminder } from './ProxyReminder'
 import { TasksModal } from './TasksModal'
@@ -48,7 +48,6 @@ const STATUS_LABELS: Record<StatusFilter, string> = {
 
 const PRIMARY_BATCH: { path: string; label: string; done: string }[] = [
   { path: 'checkin_all', label: '全部签到', done: '全部签到已开始' },
-  { path: 'liveness_all', label: '全部测活', done: '全部测活已开始，结果会显示在各号卡片上' },
 ]
 
 const MORE_BATCH: { path: string; label: string; done: string }[] = [
@@ -131,9 +130,17 @@ export function WorkBuddyAccounts({ filterKey, data, fetchedAt, status: controll
 
   // 多选：仅作用于当前筛选后的账号，分页下跨页保留已选项，避免每次切页丢失勾选
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
-  const selected = useMemo(
-    () => rows.filter((a) => selectedIds.has(a.uid)).map((a) => a.uid),
+  const selectedAccounts = useMemo(
+    () => rows.filter((a) => selectedIds.has(a.uid)),
     [rows, selectedIds],
+  )
+  const selected = useMemo(
+    () => selectedAccounts.map((a) => a.uid),
+    [selectedAccounts],
+  )
+  const allLivenessAccounts = useMemo(
+    () => accounts.filter((a) => !a.proxy_blocked && (!a.disabled || a.disabled_reason !== MANUAL_DISABLE_REASON)),
+    [accounts],
   )
   const pageSelection = useMemo<Selection>(
     () => new Set(pageRows.filter((a) => selectedIds.has(a.uid)).map((a) => a.uid)),
@@ -291,7 +298,7 @@ export function WorkBuddyAccounts({ filterKey, data, fetchedAt, status: controll
           </span>
         }
         desc={description}
-        actions={<BatchButtons />}
+        actions={<BatchButtons livenessAccounts={allLivenessAccounts} />}
         contentClassName="flex flex-col gap-3"
       >
         <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -397,7 +404,7 @@ export function WorkBuddyAccounts({ filterKey, data, fetchedAt, status: controll
         )}
         <Pagination {...paged.controls} label="个账号" />
         <FloatingActionBar open={selected.length > 0} ariaLabel="账号批量操作">
-          <ExportActions selected={selected} onClear={clearSelection} onBind={onBind && (() => onBind(selected))} nameOf={nameOf} />
+          <ExportActions selected={selected} selectedAccounts={selectedAccounts} onClear={clearSelection} onBind={onBind && (() => onBind(selected))} nameOf={nameOf} />
         </FloatingActionBar>
       </Panel>
 
@@ -510,14 +517,28 @@ function AccountTable({ rows, healths, groupNames, now, poolMax, sort, onSort, s
   )
 }
 
-function BatchButtons() {
+function BatchButtons({ livenessAccounts }: { livenessAccounts: readonly Account[] }) {
   const started = useStartedToast()
   const [busy, setBusy] = useState<string | null>(null)
+  const [livenessAllOpen, setLivenessAllOpen] = useState(false)
   const fire = async (b: { path: string; done: string }) => {
     setBusy(b.path)
     try {
       await post(b.path)
       started(b.done)
+    } catch (e) {
+      toastError(e)
+    } finally {
+      setBusy(null)
+    }
+  }
+  const fireLivenessAll = async (model: string) => {
+    setBusy('liveness_all')
+    try {
+      const r = await post<{ total: number; model?: string }>('liveness_all', model ? { model } : {})
+      const via = r.model || model
+      setLivenessAllOpen(false)
+      started(via ? `全部测活已开始（${r.total} 个号，模型 ${via}），结果会显示在各号卡片上` : `全部测活已开始（${r.total} 个号），结果会显示在各号卡片上`)
     } catch (e) {
       toastError(e)
     } finally {
@@ -530,6 +551,7 @@ function BatchButtons() {
       {PRIMARY_BATCH.map((b) => (
         <Button key={b.path} size="sm" variant="secondary" isPending={busy === b.path} onPress={() => void fire(b)}>{b.label}</Button>
       ))}
+      <Button size="sm" variant="secondary" isPending={busy === 'liveness_all'} onPress={() => setLivenessAllOpen(true)}>全部测活</Button>
       <Dropdown>
         <Button size="sm" variant="secondary" isPending={allMoreBusy}>
           更多批量任务
@@ -545,6 +567,14 @@ function BatchButtons() {
           </Dropdown.Menu>
         </Dropdown.Popover>
       </Dropdown>
+      <BatchLivenessModal
+        open={livenessAllOpen}
+        mode="all"
+        accounts={livenessAccounts}
+        busy={busy === 'liveness_all'}
+        onClose={() => setLivenessAllOpen(false)}
+        onSubmit={(model) => void fireLivenessAll(model)}
+      />
     </>
   )
 }

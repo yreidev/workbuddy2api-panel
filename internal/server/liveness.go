@@ -63,6 +63,7 @@ func (h *Handler) TestAccount(ctx context.Context, uid, model string, scheduled 
 		// 被代理池拦着：请求出不去，测了也只是白记一次不通。
 		return pool.LivenessResult{}, "", fmt.Errorf("account %s: %s，先处理好代理再测", uid, before.ProxyBlocked)
 	}
+	model = strings.TrimSpace(model)
 	if model != "" {
 		res, reply := h.testModel(ctx, a, before, model, scheduled)
 		return res, reply, nil
@@ -82,9 +83,13 @@ func (h *Handler) TestAccount(ctx context.Context, uid, model string, scheduled 
 // testModel 用这个模型给号发一次测活请求，记下结果。before 是测之前号的状态。
 func (h *Handler) testModel(ctx context.Context, a *auth.Auth, before pool.Status, model string, scheduled bool) (pool.LivenessResult, string) {
 	uid := a.UID
-	name := model
+	var name string
 	if before.Realm == "global" {
+		model = strings.TrimPrefix(model, "global:")
 		name = "global:" + model
+	} else {
+		model = strings.TrimPrefix(model, "cn:")
+		name = model
 	}
 	body, _ := json.Marshal(map[string]any{
 		"model":      name,

@@ -107,17 +107,18 @@ type batchFailure struct {
 //
 //	POST /panel/api/accounts/batch
 //	Body: {"action":"remove|disable|revive|pause|resume|liveness|block_models|unblock_models|join_group|leave_group|priority",
-//	       "uids":["..."],"models":["..."],"group":"分组 id","priority":0}
+//	       "uids":["..."],"model":"...","models":["..."],"group":"分组 id","priority":0}
 //
 // 返回 {"ok":成功个数,"failed":[{uid,error}],"file_errors":[{uid,error}]}（重复 uid 只做一次）；file_errors 是
 // 移除时凭证文件没删掉的号（号已出池，算成功）。block_models / unblock_models 把 models 加进、删出每个号
 // 不接的模型名单（删的时候自动加的也删）；join_group / leave_group 把号加进、退出 group 这个分组；priority 把
-// 号的优先级都设成 priority（-99～99）。liveness 不等结果：后台测选中的号，回 {"started":true,"total":要测的号数}，
-// 已有一批测活在跑时回 409。
+// 号的优先级都设成 priority（-99～99）。liveness 不等结果：后台测选中的号，可带 model 指定测活模型（空 = 按各号自动挑
+// 最便宜），回 {"started":true,"total":要测的号数}（指定模型时另带 "model"），已有一批测活在跑时回 409。
 func (p *Panel) accountsBatch(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Action   string   `json:"action"`
 		UIDs     []string `json:"uids"`
+		Model    string   `json:"model"`
 		Models   []string `json:"models"`
 		Group    string   `json:"group"`
 		Priority *int     `json:"priority"`
@@ -129,7 +130,7 @@ func (p *Panel) accountsBatch(w http.ResponseWriter, r *http.Request) {
 	do := func(uid string) (string, error) { return p.doAccountAction(body.Action, uid) }
 	switch {
 	case body.Action == "liveness":
-		p.batchLiveness(w, body.UIDs)
+		p.batchLiveness(w, body.UIDs, strings.TrimSpace(body.Model))
 		return
 	case body.Action == "block_models" || body.Action == "unblock_models":
 		models, err := normalizeBlockedModels(body.Models)
@@ -204,19 +205,27 @@ func (p *Panel) accountsBatch(w http.ResponseWriter, r *http.Request) {
 }
 
 // batchLiveness 批量测活：后台测选中的号（见 scheduler.StartLivenessFor）。
-func (p *Panel) batchLiveness(w http.ResponseWriter, uids []string) {
+func (p *Panel) batchLiveness(w http.ResponseWriter, uids []string, model string) {
 	if p.cfg.Scheduler == nil {
 		writeErr(w, http.StatusNotImplemented, "scheduler not available")
 		return
 	}
-	n, err := p.cfg.Scheduler.StartLivenessFor(uids)
+	n, err := p.cfg.Scheduler.StartLivenessFor(uids, model)
 	switch {
 	case errors.Is(err, scheduler.ErrLivenessBusy):
 		writeErr(w, http.StatusConflict, err.Error())
 	case err != nil:
 		writeErr(w, http.StatusNotImplemented, err.Error())
 	default:
-		log.Printf("panel: 批量测活已触发（%d 个号）", n)
-		writeJSON(w, http.StatusOK, map[string]any{"started": true, "total": n})
+		if model != "" {
+			log.Printf("panel: 批量测活已触发（%d 个号，model=%s）", n, model)
+		} else {
+			log.Printf("panel: 批量测活已触发（%d 个号）", n)
+		}
+		resp := map[string]any{"started": true, "total": n}
+		if model != "" {
+			resp["model"] = model
+		}
+		writeJSON(w, http.StatusOK, resp)
 	}
 }

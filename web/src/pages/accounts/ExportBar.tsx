@@ -6,6 +6,7 @@
 // 多选后的批量操作统一由底部悬浮操作栏（FloatingActionBar）承载，滚到任意位置都可直接触发。
 import type { ReactNode } from 'react'
 import { Button, Checkbox } from '@heroui/react'
+import type { Account } from '../../lib/types'
 import { BatchMenu } from './BatchMenu'
 import { useExportCredentials } from './useExportCredentials'
 
@@ -35,14 +36,14 @@ export function SelectionCheckbox({ label, isSelected, isIndeterminate, onChange
 }
 
 /** 已选并且在当前筛选结果里的 uid 的操作；onBind 打开绑定代理的弹窗（没用代理池时不给）；nameOf 给批量操作的结果提示用 */
-export function ExportActions({ selected, onClear, onBind, nameOf }: { selected: string[]; onClear: () => void; onBind?: () => void; nameOf: (uid: string) => string }) {
+export function ExportActions({ selected, selectedAccounts, onClear, onBind, nameOf }: { selected: string[]; selectedAccounts?: readonly Account[]; onClear: () => void; onBind?: () => void; nameOf: (uid: string) => string }) {
   const { busy, run } = useExportCredentials()
   return (
     <>
       <span className="text-sm text-muted">已选 {selected.length} 个</span>
       <Button size="sm" variant="secondary" isPending={busy} onPress={() => void run(selected)}>导出凭证</Button>
       {onBind && <Button size="sm" variant="secondary" onPress={onBind}>绑定代理</Button>}
-      <BatchMenu selected={selected} nameOf={nameOf} onRemoved={onClear} />
+      <BatchMenu selected={selected} selectedAccounts={selectedAccounts} nameOf={nameOf} onRemoved={onClear} />
       <Button size="sm" variant="tertiary" onPress={onClear}>取消选择</Button>
     </>
   )
