@@ -242,7 +242,7 @@ flowchart LR
 | [Web 管理面板](docs/panel.md) | 各视图功能、时间范围、调用来源、更新提醒与一键更新、面板接口、安全响应头 |
 | [API 参考](docs/api.md) | 对外端点、Claude Code 与 Codex 入口、模型名与模型路由、健康检查、请求日志、上游接口 |
 | [官方客户端对照](docs/official-client.md) | 出站请求按官方桌面端对齐的依据、未对齐项、官方升级后怎么核对 |
-| [多平台上游（实验）](docs/multi-platform.md) | TraeWork／Trae Code／Qoder 账号、授权、上游范围、代理、用量与迁移边界 |
+| [多平台上游（实验）](docs/multi-platform.md) | TraeWork／Trae Code／Qoder／商汤小浣熊实验接入与维护边界（主线聚焦 WorkBuddy，暂不新增平台，已有平台低优先级维护） |
 | [同类产品与多平台接入调研](docs/competitor-research.md) | 90 仓库初筛、重点网关与平台适配源码、官方认证与额度来源、多平台设计建议 |
 | [安全与合规](docs/security.md) | 凭证保管、网络暴露、日志敏感度、使用边界 |
 | [常见问题](docs/faq.md) | 权限报错、6004 限额、内容审核误拦、账号恢复等 |
