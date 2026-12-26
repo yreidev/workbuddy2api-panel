@@ -123,15 +123,23 @@ func TestCapacityQueueRequestShape(t *testing.T) {
 		}
 	}
 
-	// 国际版号发到国际版入口，带国际版客户端身份头；没有会话 id 时查询也不带 X-Conversation-ID。
+	// 国际版号发到国际版入口，带国际版客户端身份头；没有会话 id 时查询也不带 X-Conversation-ID；
+	// 配置 device_token 时查询和取消都带 X-Device-Token。
 	got = nil
-	g := &auth.Auth{UID: "g1", AccessToken: "at-g", Domain: "www.workbuddy.ai"}
+	g := &auth.Auth{UID: "g1", AccessToken: "at-g", Domain: "www.workbuddy.ai", DeviceToken: "dev-queue"}
 	if _, err := c.CapacityQueueStatus(context.Background(), g, "m", ChatMeta{ConversationRequestID: "rid"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := c.CancelCapacityQueue(context.Background(), g, "m", ChatMeta{ConversationRequestID: "rid"}); err != nil {
+		t.Fatal(err)
+	}
 	if r := got[0]; r.URL.String() != "https://global.example/v2/chat/queue/status" || r.Header.Get("X-Conversation-ID") != "" ||
-		r.Header.Get("X-Client-Version") != defaultClientVersionGlobal || r.Header.Get("X-Client-Platform") != "macos" || r.Header.Get("X-Client-Product") != "workbuddy-ai" {
+		r.Header.Get("X-Client-Version") != defaultClientVersionGlobal || r.Header.Get("X-Client-Platform") != "macos" || r.Header.Get("X-Client-Product") != "workbuddy-ai" ||
+		r.Header.Get("X-Device-Token") != "dev-queue" {
 		t.Errorf("国际版查询 = %s，头=%v", r.URL, r.Header)
+	}
+	if got[1].Header.Get("X-Device-Token") != "dev-queue" {
+		t.Errorf("取消排队应带 X-Device-Token，头=%v", got[1].Header)
 	}
 }
 

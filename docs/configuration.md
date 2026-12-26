@@ -118,7 +118,7 @@
 | `upstream.client_version` | 空（国内版 `5.13.2`，国际版 `5.13.4`） | UA、`X-IDE-Version` 与 `X-Client-Version` 里的桌面端版本；填了就两个域都用这个值 |
 | `upstream.cli_version` | 空（两域均为 `2.185.0`） | UA 里 `CLI/` 段与 `extra_vars.harnessMetadata.harnessVersion` 的版本，是各域桌面端内置 CLI 的版本；填了就两个域都用这个值。联网搜索的 UA 例外：官方在那里写的是桌面端版本（`client_version`） |
 | `upstream.client_name` | 空（= `WorkBuddy`） | 对话请求的归属头。空或 `WorkBuddy` 时按官方桌面端发送 `X-Agent-Purpose`、`X-IDE-Name`、`X-IDE-Type`、`X-IDE-Version`，并对第一方桌面请求发送 `X-Client-Version`、`X-Client-Platform`、`X-Client-Product`；配 `SaaS` 是旧行为，不发这几组头（联网搜索同样不带 `X-IDE-*` 与 `X-Client-*`），积分、签到这类请求不带 UA。`X-Product` 不受这项影响，带它的请求和官方一样固定为 `SaaS` |
-| `upstream.device_token` | 空 | 设备风控头 `X-Device-Token` 的全局兜底值；单个凭证文件里的 `device_token` 优先。签到、登录的发起授权，以及对话都带（对话只在填了才带——网关在 Linux 做不出真令牌，没填就不发），见[官方客户端对照](official-client.md#几类请求) |
+| `upstream.device_token` | 空 | 设备风控头 `X-Device-Token` 的全局兜底值；单个凭证文件里的 `device_token` 优先。填了时对全部第一方桌面端通道（对话、联网搜索、登录、刷新令牌、模型目录、上报、外观、专家列表、积分与签到、容量排队、网页一次性登录码）统一发送；没填就不发（网关在 Linux 做不出真令牌，绝不造 `X-Device-Token-Error`）；官网网页与小程序不带，见[官方客户端对照](official-client.md#几类请求) |
 | `upstream.device_token_file` | 空 | 从文件读取 device token（5 分钟缓存），优先级低于前两者 |
 | `upstream.passthrough_ip` | `false` | 是否把客户端 IP 透传给上游（`X-Forwarded-For` / `X-Real-IP` / `X-Client-IP`）。官方客户端从不出站发这类头，严格对齐官方请保持默认关闭 |
 | `upstream.model_optimization` | `false` | 是否允许上游用对话做模型优化。关闭时每条对话都带 `X-Private-Data: true`（不允许），等于在桌面端手动关掉「模型优化」：国际版 5.9.4 没动过这个开关时也是这样，国内版 5.9.3 起没动过时个人号发 `false`（允许）。打开时个人号发 `false`，企业号（有企业 id，或账号类型是 `ultimate`、`exclusive`）仍发 `true`，和国内版 5.9.3 没动过开关时一样。面板「上游与高级 → 出站请求」可改，保存即生效 |

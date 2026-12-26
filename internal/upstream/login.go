@@ -213,9 +213,10 @@ func (c *Client) loginRequest(method, rawURL, realm string, kind loginKind, tok 
 }
 
 // loginHeaders 按官方桌面端后台服务的登录请求设头。三种请求的公共头：Accept、
-// X-Requested-With、每个请求新生成的 X-Request-ID（UUID v4 去连字符）、X-Product、后台服务 UA。
-// X-Domain 发起授权为登录域 host，轮询不带，取账号用令牌的 Domain（空则登录域 host）。
-// 发起授权另带 Content-Type、X-Custom-Channel-Id 与（有值时）设备令牌。登录前的
+// X-Requested-With、每个请求新生成的 X-Request-ID（UUID v4 去连字符）、X-Product、后台服务 UA、
+// 客户端身份头（X-Client-*），以及（配置非空时）经统一出站头注册表 device-token.js 注入的
+// X-Device-Token（覆盖登录全部步骤）。X-Domain 发起授权为登录域 host，轮询不带，取账号用令牌的
+// Domain（空则登录域 host）。发起授权另带 Content-Type、X-Custom-Channel-Id 与设备头。登录前的
 // X-No-Authorization / X-No-User-Id / X-No-Enterprise-Id / X-No-Department-Info 见规格：
 // 发起授权与轮询全带，取账号只有国际版带。旧 CLI 的 Origin / Referer、账号头一概不发。
 // 链路头见文件头。
@@ -235,6 +236,7 @@ func (c *Client) loginHeaders(req *http.Request, realm string, kind loginKind, t
 		req.Header.Set("User-Agent", ua)
 	}
 	c.injectClientIdentity(req, realmAuth)
+	c.injectDeviceToken(req, nil)
 	dt := tr.daemon()
 	switch kind {
 	case loginKindState:
@@ -251,9 +253,6 @@ func (c *Client) loginHeaders(req *http.Request, realm string, kind loginKind, t
 			if name := encodeDeviceNameHeader(loginDeviceName); name != "" {
 				req.Header.Set("X-Device-Name", name)
 			}
-		}
-		if t := c.resolveDeviceToken(nil); t != "" {
-			req.Header.Set("X-Device-Token", t)
 		}
 		req.Header.Set("X-No-Authorization", "true")
 		loginNoIdentity(req)

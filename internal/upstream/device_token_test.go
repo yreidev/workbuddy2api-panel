@@ -18,10 +18,11 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 )
 
-// TestDeviceTokenInjected_WhenSet auth.Auth.DeviceToken 非空时签到与对话请求都带（对话对齐官方
-// 后台服务每次提问前加的 X-Device-Token）；积分与小程序（网页在 web-view 里的形状）请求不带。
+// TestDeviceTokenInjected_WhenSet auth.Auth.DeviceToken 非空时，第一方桌面端全链路
+// （对话、联网搜索、后台上报/模型目录、AuthService 积分与签到、刷新令牌、容量排队、登录、
+// 网页一次性登录码）均注入 X-Device-Token；官网网页与小程序（浏览器 / 微信 web-view）不带。
 func TestDeviceTokenInjected_WhenSet(t *testing.T) {
-	a := &auth.Auth{AccessToken: "at", UID: "u1", DeviceToken: "tok-from-auth"}
+	a := &auth.Auth{AccessToken: "at", RefreshToken: "rt", UID: "u1", DeviceToken: "tok-from-auth"}
 	// 用 server 端验证而非 RoundTripper 捕获：更贴近真实注入路径。
 	for _, tc := range []struct {
 		name     string
@@ -30,11 +31,11 @@ func TestDeviceTokenInjected_WhenSet(t *testing.T) {
 		want     string
 	}{
 		{"chat", func(c *Client, req *http.Request) { c.ChatHeaders(req, a, "", ChatMeta{}) }, "/v2/chat/completions", "tok-from-auth"},
-		{"billing", func(c *Client, req *http.Request) { c.BillingHeaders(req, a) }, "/v2/report", ""},
-		{"checkin", func(c *Client, req *http.Request) {
-			c.BillingHeaders(req, a)
-			c.withDeviceToken(a)(req)
-		}, "/v2/billing/meter/checkin", "tok-from-auth"},
+		{"search", func(c *Client, req *http.Request) { c.searchHeaders(req, a, ChatMeta{}) }, "/agenttool/v1/search", "tok-from-auth"},
+		{"billing", func(c *Client, req *http.Request) { c.BillingHeaders(req, a) }, "/v2/report", "tok-from-auth"},
+		{"auth_service", func(c *Client, req *http.Request) { c.authServiceHeaders(req, a) }, "/billing/meter/get-user-resource-summary", "tok-from-auth"},
+		{"refresh", func(c *Client, req *http.Request) { c.RefreshHeaders(req, a) }, "/v2/plugin/auth/token/refresh", "tok-from-auth"},
+		{"web", func(c *Client, req *http.Request) { c.webHeaders(req, a, webPageGrowthCenter) }, "/v2/activity/growth/tasks", ""},
 		{"miniprogram", func(c *Client, req *http.Request) { c.webMPHeaders(req, a) }, "/v2/growth", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,8 +84,7 @@ func TestDeviceTokenNotInjected_WhenEmpty(t *testing.T) {
 		// DeviceToken / DeviceTokenFile 皆空
 	}
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v2/billing/meter/checkin", nil)
-	c.BillingHeaders(req, a)
-	c.withDeviceToken(a)(req)
+	c.authServiceHeaders(req, a)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		t.Fatalf("do: %v", err)
@@ -136,7 +136,7 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 				DeviceTokenFile: fp,
 			}
 			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v2/billing/meter/checkin", nil)
-			c.withDeviceToken(a)(req)
+			c.authServiceHeaders(req, a)
 			resp, err := c.HTTP.Do(req)
 			if err != nil {
 				t.Fatalf("do: %v", err)

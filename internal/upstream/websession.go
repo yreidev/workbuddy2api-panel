@@ -198,6 +198,9 @@ func (c *Client) fetchDeviceAuthCode(a *auth.Auth) (string, error) {
 	if rt := a.RefreshTokenValue(); rt != "" {
 		req.Header.Set("X-Refresh-Token", rt)
 	}
+	// 桌面端 5.13.x 的全局 undici dispatcher 已包装 outbound-headers.js（withOutboundHeaders），
+	// 主进程 fetch 发的 /v2/plugin/device/auth/code 同样对第一方来源补 X-Device-Token（配置非空时）。
+	c.injectDeviceToken(req, a)
 
 	resp, err := doDecoded(c.HTTP, req)
 	if err != nil {

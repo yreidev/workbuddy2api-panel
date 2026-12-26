@@ -35,8 +35,7 @@ func (c *Client) billingJSON(a *auth.Auth, method, path string, body any) (json.
 }
 
 // authServiceJSON 同 billingJSON，请求头换成后台服务 AuthService 的那组（authServiceHeaders）：积分查询、
-// 企业用量、签到状态与签到。extra 在它之后逐个调用，补个别接口才带的头（积分的 Accept-Language、签到的
-// X-Device-Token）。
+// 企业用量、签到状态与签到。extra 在它之后逐个调用，补个别接口才带的头（如积分的 Accept-Language）。
 func (c *Client) authServiceJSON(a *auth.Auth, method, path string, body any, extra ...func(*http.Request)) (json.RawMessage, error) {
 	return c.billingDo(a, method, path, body, c.authServiceHeaders, extra)
 }
@@ -87,11 +86,6 @@ func (c *Client) billingDo(a *auth.Auth, method, path string, body any, headers 
 // withBillingLanguage 积分包查询才带的 Accept-Language（见 billingAcceptLanguage）。
 func withBillingLanguage(a *auth.Auth) func(*http.Request) {
 	return func(req *http.Request) { req.Header.Set("Accept-Language", billingAcceptLanguage(a)) }
-}
-
-// withDeviceToken 签到才带的 X-Device-Token（官方 AuthService 的 buildHeadersWithTuringToken）。
-func (c *Client) withDeviceToken(a *auth.Auth) func(*http.Request) {
-	return func(req *http.Request) { c.injectDeviceToken(req, a) }
 }
 
 // billingRetryDelay 签到/余额等维护类计费调用瞬时错误重试的间隔基数。

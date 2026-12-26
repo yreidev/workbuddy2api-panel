@@ -3321,7 +3321,7 @@ func (c *Client) DailyCheckin(a *auth.Auth) error {
 	var data json.RawMessage
 	err := c.retryBillingTransient(func() error {
 		var e error
-		data, e = c.authServiceJSON(a, http.MethodPost, checkinStatusPath, map[string]any{}, c.withDeviceToken(a))
+		data, e = c.authServiceJSON(a, http.MethodPost, checkinStatusPath, map[string]any{})
 		return e
 	})
 	var st struct {
@@ -3338,7 +3338,7 @@ func (c *Client) DailyCheckin(a *auth.Auth) error {
 	}
 	err = c.retryBillingTransient(func() error {
 		var e error
-		data, e = c.authServiceJSON(a, http.MethodPost, dailyCheckinPath, map[string]any{}, c.withDeviceToken(a))
+		data, e = c.authServiceJSON(a, http.MethodPost, dailyCheckinPath, map[string]any{})
 		return e
 	})
 	if err != nil {

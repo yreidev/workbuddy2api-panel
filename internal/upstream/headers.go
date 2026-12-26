@@ -9,7 +9,9 @@ package upstream
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 	"github.com/yreidev/workbuddy2api-panel/internal/session"
@@ -146,11 +148,14 @@ func (c *Client) resolveDeviceToken(a *auth.Auth) string {
 	return ""
 }
 
-// injectDeviceToken 在 req 注入 X-Device-Token 头（仅当取到非空 token）。用在签到
-// （官方 buildHeadersWithTuringToken）、登录前的 auth/state，以及对话上。官方的对话也带：桌面端后台
-// 服务每次提问前现取图灵盾设备令牌加在模型请求上（取不到时改发 X-Device-Token-Error，两样都没有
-// 时都不发）。网关在 Linux 做不出真令牌，对话只在使用者填了 device_token 时照发，没填就不发——对应
-// 官方「两样都没有」的状态，不造 X-Device-Token-Error，见 docs/official-client.md「几类请求」。
+// injectDeviceToken 在 req 注入 X-Device-Token 头（仅当取到非空 token）。
+// 官方桌面端 5.11.x～5.13.x 已把图灵盾设备令牌迁入全局出站头注册表（app/main/device-token.js →
+// app/main/outbound-headers.js，作用域为 getOrigins() 第一方来源），覆盖后台请求框架（登录全步骤、
+// 刷新令牌、上报、外观、专家列表、模型目录）、AuthService（积分与签到）、全局默认 axios（容量排队）
+// 与全局 undici fetch（网页一次性登录码），内置 CLI 的对话与联网搜索亦经 internalModelRequestHeaders
+// 透传。网关在 Linux 做不出真令牌，只在使用者填了 device_token（账号 / config / 文件）时在上述全部
+// 第一方桌面端通道统一照发，没填就不发、绝不造 X-Device-Token-Error；官网网页与小程序请求不发，
+// 见 docs/official-client.md「几类请求」。
 func (c *Client) injectDeviceToken(req *http.Request, a *auth.Auth) {
 	if tok := c.resolveDeviceToken(a); tok != "" {
 		req.Header.Set("X-Device-Token", tok)
@@ -161,11 +166,12 @@ func (c *Client) injectDeviceToken(req *http.Request, a *auth.Auth) {
 // X-Requested-With，以及各拦截器补的头——CommonHeaderHttpInterceptor 的 X-Request-ID（UUID v4
 // 去连字符，32 位十六进制，每个请求新生成）、ProductEndpointHttpInterceptor 的 X-Product、UA、
 // AuthenticationHttpInterceptor 的账号头（Authorization、X-User-Id、企业号的 X-Enterprise-Id 与同值的
-// X-Tenant-Id、X-Domain，账号有部门全名时的 X-Department-Info）。
+// X-Tenant-Id、X-Domain，账号有部门全名时的 X-Department-Info），以及统一出站头注册表补的客户端身份头
+// （X-Client-*）与设备令牌（X-Device-Token，配置非空时）。
 // Content-Type 只在 GET 以外的请求上设（官方 GET 不带，POST 都带 JSON 体；网关几个不带体的 POST
 // 不是桌面端的接口，保持以前也带的样子）。官方不发的 Origin / Referer / Accept-Language /
 // X-CodeBuddy-Request / X-Machine-ID / X-Session-ID 一概不发；需要的个别请求（积分的
-// Accept-Language、签到的 X-Device-Token、刷新的 X-Refresh-Token）由调用方另加。ua 为空不设 UA。
+// Accept-Language、刷新的 X-Refresh-Token）由调用方另加。ua 为空不设 UA。
 func (c *Client) frameworkHeaders(req *http.Request, a *auth.Auth, ua string) {
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("Accept-Encoding", acceptEncodingAxios)
@@ -195,6 +201,7 @@ func (c *Client) frameworkHeaders(req *http.Request, a *auth.Auth, ua string) {
 		req.Header.Set("X-Domain", d)
 	}
 	c.injectClientIdentity(req, a)
+	c.injectDeviceToken(req, a)
 }
 
 // injectDepartment 账号有部门全名（企业号）时带 X-Department-Info，值原样（官方
@@ -227,6 +234,7 @@ type ChatMeta struct {
 	MessageID             string               // X-Conversation-Message-ID / X-Request-ID：空则 ChatHeaders 内部新生成；指定时与 harnessMetadata 同源
 	HarnessStep           *session.HarnessStep // extra_vars.harnessMetadata 当前轮步骤（stepIndex 与上一步消息 id）；nil 按首步 0 处理
 	TraceID               string               // X-Trace-ID：入站透传值，空则回落 conversationRequestID
+	ClientSendTime        int64                // baggage 里的 workbuddy.client_send_time（Unix 毫秒）；<=0 时由 ChatHeaders 取当前时刻
 	ExpertID              string               // X-Expert-Id：专家对话的专家 id；空 = 普通对话，不发
 	ExpertTeamTask        bool                 // X-Expert-Team-Task：专家团（市场 expert_type=team）为 true，只和 ExpertID 一起发
 	Protected             bool                 // X-Moderation-Type: ["protected"]：云端 / 付费专家的对话才发（见 MarketExpert.Protected）
@@ -362,10 +370,10 @@ func (c *Client) privateDataValue(a *auth.Auth) string {
 //     所有 tool call/重试/换号/降级复用同一个 → 后台按它聚合成一条（不再碎片化）。
 //   - X-Conversation-Message-ID = X-Request-ID：消息级，每条独立（去掉连字符的 UUID v7）。
 //   - X-Trace-ID：入站透传或 = conversationRequestID。
-//   - 链路族：X-B3-TraceId / X-B3-SpanId / X-B3-Sampled，外加官方同发的 W3C traceparent
-//     与单行 b3（同一组 trace/span id）。B3 规范只认 16/32 hex TraceId 与 16 hex SpanId；
-//     入站 conversationRequestID 非法时 TraceId 回落 messageID（恒 32 hex），SpanId 每条消息
-//     随机新生成。traceparent 只认 32 位小写 hex，16 位的左补零。
+//   - 链路族：X-B3-TraceId / X-B3-SpanId / X-B3-Sampled，外加官方同发的 W3C traceparent、
+//     单行 b3（同一组 trace/span id）与 W3C baggage（默认桌面身份发送，client_name="SaaS" 旧行为不发）。
+//     B3 规范只认 16/32 hex TraceId 与 16 hex SpanId；入站 conversationRequestID 非法时 TraceId
+//     回落 messageID（恒 32 hex），SpanId 每条消息随机新生成。traceparent 只认 32 位小写 hex，16 位的左补零。
 //
 // 官方主对话不发 X-Root-Request-ID（只有子代理带），这里也不发。
 func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
@@ -406,6 +414,84 @@ func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
 	}
 	req.Header.Set("traceparent", "00-"+w3cTrace+"-"+spanID+"-01")
 	req.Header.Set("b3", strings.ToLower(b3Trace)+"-"+spanID+"-1")
+	if c.attributionClientName() != "SaaS" {
+		if bag := buildChatBaggage(meta.ConversationID, convReqID, meta.ClientSendTime); bag != "" {
+			req.Header.Set("baggage", bag)
+		}
+	}
+}
+
+// maxBaggageBytes 对齐 OpenTelemetry W3CBaggagePropagator 的 8192 字节上限（codebuddy-lite-wb.mjs 的
+// isOversizedBaggage 与 MAX_BAGGAGE_STRING_LENGTH）。
+const maxBaggageBytes = 8192
+
+// buildChatBaggage 构造官方桌面端 5.13.x 对话请求的 W3C baggage 头。
+// 依据（实包核对国内版 5.13.2 与国际版 5.13.4，两域相同）：
+//  1. 桌面端主进程 app/main/buddy-telemetry-context.js 默认持有 {buddyId:"", buddyName:""}，
+//     app/main/handlers.js（daemon.prompt.forward）与 app/main/node.js（buildDispatchOutboundPromptMeta /
+//     mergeBuddyBaggage）先拼入 buddyId=,buddyName=；
+//  2. app/main/node.js 的 toHarnessPromptMeta 在 promptRequestId 满足 /^[0-9a-f]{32}$/ 时追加
+//     workbuddy.prompt_request_id，在 clientSendTime 为正整数毫秒时追加 workbuddy.client_send_time；
+//  3. 内置 CLI codebuddy-lite-wb.mjs 启动时经 installClientPlatformBaggage 注册默认条目
+//     workbuddy.client_platform=pc；createTurnContext 经 setMissingBaggageEntries 补入
+//     codebuddy.session_id 与 workbuddy.client_platform，bindCurrentTurnContext 补入
+//     codebuddy.conversation_request_id；最终 axiosToFetchAdapter 经 W3CBaggagePropagator 写入请求头。
+func buildChatBaggage(convID, convReqID string, clientSendTimeMs int64) string {
+	if clientSendTimeMs <= 0 {
+		clientSendTimeMs = time.Now().UnixMilli()
+	}
+	parts := make([]string, 0, 7)
+	parts = append(parts, "buddyId=", "buddyName=")
+	if isLowerHex32(convReqID) {
+		parts = append(parts, "workbuddy.prompt_request_id="+convReqID)
+	}
+	parts = append(parts, "workbuddy.client_send_time="+strconv.FormatInt(clientSendTimeMs, 10))
+	if convID != "" {
+		parts = append(parts, "codebuddy.session_id="+encodeBaggageValue(convID))
+	}
+	parts = append(parts, "workbuddy.client_platform=pc")
+	if convReqID != "" {
+		parts = append(parts, "codebuddy.conversation_request_id="+encodeBaggageValue(convReqID))
+	}
+	bag := strings.Join(parts, ",")
+	if len(bag) > maxBaggageBytes {
+		return ""
+	}
+	return bag
+}
+
+// isLowerHex32 判断 s 是否满足官方 toHarnessPromptMeta 的 /^[0-9a-f]{32}$/。
+func isLowerHex32(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for i := 0; i < 32; i++ {
+		ch := s[i]
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// encodeBaggageValue 复刻 JS encodeURIComponent（OpenTelemetry W3CBaggagePropagator 的 getKeyPairs）：
+// 保留 ECMA-262 未转义字符 A-Z a-z 0-9 - _ . ! ~ * ' ( )，其余字节按大写 %XX 百分号编码。
+func encodeBaggageValue(s string) string {
+	const upperHex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '!' || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(upperHex[c>>4])
+			b.WriteByte(upperHex[c&0x0f])
+		}
+	}
+	return b.String()
 }
 
 // validTraceID 判断 B3 TraceId 是否合法：16 或 32 位 hex（大小写均可）。
@@ -611,9 +697,10 @@ const axiosUserAgent = "axios/1.16.1"
 // 签到状态与签到）的请求头。官方这几个请求不走请求框架，用 AuthService 自己的 axios 实例
 // （authority-snapshot.js 的 get http：axios.create，keepAlive、proxy:false），头只有 buildHeaders 的
 // Accept: application/json、Authorization、Content-Type: application/json、X-User-Id（没有 uid 时是
-// 空串）、企业号的 X-Enterprise-Id 与同值的 X-Tenant-Id、X-Domain，加上拦截器补的 X-Request-ID 和
+// 空串）、企业号的 X-Enterprise-Id 与同值的 X-Tenant-Id、X-Domain，加上拦截器补的 X-Request-ID、
+// 统一出站头注册表补的客户端身份头（X-Client-*）与设备令牌（X-Device-Token，配置非空时），以及
 // axios 自带的 User-Agent、Accept-Encoding；没有请求框架的 X-Requested-With、X-Product、
-// X-Department-Info。积分查询另带 Accept-Language、签到另带 X-Device-Token，由调用方加。
+// X-Department-Info。积分查询另带 Accept-Language，由调用方加。
 //
 // 5.8.3 起就是这样（2026-10-31 读 5.8.3、5.9.4 安装包核对，同类项目 misakano7545/workbuddy2api-panel
 // 的真机抓包里这几个请求的 UA 也是 axios/1.16.1）；1.8.0 及以前网关按请求框架发（BillingHeaders）。
@@ -644,6 +731,7 @@ func (c *Client) authServiceHeaders(req *http.Request, a *auth.Auth) {
 		req.Header.Set("X-Domain", d)
 	}
 	c.injectClientIdentity(req, a)
+	c.injectDeviceToken(req, a)
 }
 
 // RefreshHeaders 刷新令牌的请求头（X-Refresh-Token 只允许出现在这里）。官方后台服务的 refreshSession

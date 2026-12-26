@@ -115,6 +115,15 @@ func TestSearchRequestShape(t *testing.T) {
 		t.Errorf("没给会话时：会话 id = %q，轮次 id = %q", id, h.Get("X-Conversation-Request-ID"))
 	}
 
+	// 配置 device_token 时透传 X-Device-Token（官方 buildSearchRequest 透传 internalModelRequestHeaders），不带 baggage。
+	withDT := &auth.Auth{UID: "u1", AccessToken: "at-1", Domain: "www.workbuddy.cn", DeviceToken: "dev-search"}
+	if _, err := c.Search(context.Background(), withDT, SearchQuery{Query: "ab"}, ChatMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Header.Get("X-Device-Token") != "dev-search" || len(got.Header.Values("baggage")) > 0 {
+		t.Errorf("带 device_token 搜索头 = %v", got.Header)
+	}
+
 	// user_agent 整体覆盖 UA；client_version 覆盖版本；client_name=SaaS 不带 X-IDE-* 与 X-Client-*。
 	c.ClientVersion = "9.9.9"
 	if _, err := c.Search(context.Background(), a, SearchQuery{Query: "ab"}, ChatMeta{}); err != nil {

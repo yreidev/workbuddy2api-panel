@@ -89,12 +89,22 @@ func TestBillingHeadersOfficialShape(t *testing.T) {
 				"X-Client-Version":  tc.cliVer,
 				"X-Client-Platform": "macos",
 				"X-Client-Product":  tc.cliPrd,
+				// 5.11.x～5.13.x 全局 device-token.js 覆盖所有第一方 restOperations（配置非空时带）。
+				"X-Device-Token": "dev-tok",
 				// 官方后台服务的请求里没有这些。
 				"Origin": "", "Referer": "", "Accept-Language": "", "X-CodeBuddy-Request": "",
-				"X-Machine-ID": "", "X-Session-ID": "", "X-Device-Token": "",
+				"X-Machine-ID": "", "X-Session-ID": "",
 				"X-Refresh-Token": "",
 			})
 			prevID = wantUUIDv4RequestID(t, req.Header, prevID)
+
+			// 未配置 device_token 时不发 X-Device-Token。
+			a.DeviceToken = ""
+			reqNoDT, _ := http.NewRequest(tc.method, "https://x/v2/report", nil)
+			(&Client{}).BillingHeaders(reqNoDT, a)
+			if v := reqNoDT.Header.Values("X-Device-Token"); len(v) > 0 {
+				t.Errorf("未配置 device_token 时不应发 X-Device-Token: %q", v)
+			}
 		})
 	}
 }
@@ -109,7 +119,7 @@ func TestFrameworkHeadersKeepsRequestID(t *testing.T) {
 	}
 }
 
-// TestBillingExtraHeaders 积分查询另带 Accept-Language（zh / en），签到另带 X-Device-Token。
+// TestBillingExtraHeaders 积分查询另带 Accept-Language（zh / en）。
 func TestBillingExtraHeaders(t *testing.T) {
 	auth.SetGlobalEnabled(true)
 	t.Cleanup(func() { auth.SetGlobalEnabled(true) })
@@ -122,13 +132,6 @@ func TestBillingExtraHeaders(t *testing.T) {
 		if got := req.Header.Get("Accept-Language"); got != tc.lang {
 			t.Errorf("Accept-Language = %q, want %q", got, tc.lang)
 		}
-	}
-	a := cnAuth()
-	a.DeviceToken = "dev-tok"
-	req, _ := http.NewRequest(http.MethodPost, "https://x/", nil)
-	(&Client{}).withDeviceToken(a)(req)
-	if got := req.Header.Get("X-Device-Token"); got != "dev-tok" {
-		t.Errorf("签到 X-Device-Token = %q, want dev-tok", got)
 	}
 }
 
@@ -151,6 +154,7 @@ func TestRefreshHeadersOfficialShape(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := tc.a
 			a.RefreshToken = "rt"
+			a.DeviceToken = "dev-refresh"
 			req, _ := http.NewRequest(http.MethodPost, "https://x/v2/plugin/auth/token/refresh", nil)
 			(&Client{}).RefreshHeaders(req, a)
 			wantHeaders(t, req.Header, map[string]string{
@@ -167,6 +171,7 @@ func TestRefreshHeadersOfficialShape(t *testing.T) {
 				"X-Client-Version":      tc.cliVer,
 				"X-Client-Platform":     "macos",
 				"X-Client-Product":      tc.cliPrd,
+				"X-Device-Token":        "dev-refresh",
 				"Origin":                "", "Referer": "", "Accept-Language": "", "X-CodeBuddy-Request": "",
 				"X-Machine-ID": "", "X-Session-ID": "",
 			})
@@ -176,9 +181,9 @@ func TestRefreshHeadersOfficialShape(t *testing.T) {
 }
 
 // TestAuthServiceHeadersOfficialShape 积分查询、企业用量、签到是后台服务 AuthService 自己的 axios 实例发的：
-// 只有 buildHeaders 那几个头 + X-Request-ID + 客户端身份头（5.11.x 挂了统一出站头注入器）+ axios 的 UA 与
-// Accept-Encoding，没有请求框架的 X-Requested-With、X-Product、X-Department-Info；Accept-Language、
-// X-Device-Token 由调用方另加。
+// 只有 buildHeaders 那几个头 + X-Request-ID + 统一出站头注入器补的客户端身份头（X-Client-*）与设备令牌
+// （X-Device-Token，配置非空时）+ axios 的 UA 与 Accept-Encoding，没有请求框架的 X-Requested-With、
+// X-Product、X-Department-Info；Accept-Language 由调用方另加。
 func TestAuthServiceHeadersOfficialShape(t *testing.T) {
 	auth.SetGlobalEnabled(true)
 	t.Cleanup(func() { auth.SetGlobalEnabled(true) })
@@ -219,12 +224,21 @@ func TestAuthServiceHeadersOfficialShape(t *testing.T) {
 				"X-Client-Version":  tc.cliVer,
 				"X-Client-Platform": tc.cliPlt,
 				"X-Client-Product":  tc.prd,
+				"X-Device-Token":    "dev-tok",
 				// AuthService 的请求里没有请求框架的头，也没有部门全名。
 				"X-Requested-With": "", "X-Product": "", "X-Department-Info": "",
 				"Origin": "", "Referer": "", "Accept-Language": "", "X-CodeBuddy-Request": "",
-				"X-Machine-ID": "", "X-Session-ID": "", "X-Device-Token": "", "X-Refresh-Token": "",
+				"X-Machine-ID": "", "X-Session-ID": "", "X-Refresh-Token": "",
 			})
 			prevID = wantRequestID(t, req.Header, prevID)
+
+			// 未配置 device_token 时不发 X-Device-Token。
+			a.DeviceToken = ""
+			reqNoDT, _ := http.NewRequest(http.MethodPost, "https://x/billing/meter/get-user-resource-summary", nil)
+			tc.c.authServiceHeaders(reqNoDT, a)
+			if v := reqNoDT.Header.Values("X-Device-Token"); len(v) > 0 {
+				t.Errorf("未配置 device_token 时不应发 X-Device-Token: %q", v)
+			}
 		})
 	}
 }
@@ -271,6 +285,7 @@ func TestMiniProgramWebViewShape(t *testing.T) {
 		{"client_name=SaaS 不改变 UA", &Client{GlobalEnabled: true, ClientName: "SaaS"}, cnAuth(), "zh-CN", miniProgramUA, "", cnProductEndpoint},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			tc.a.DeviceToken = "dev-tok"
 			req, _ := http.NewRequest(http.MethodPost, tc.base+"/activity/growth/tasks/accept", strings.NewReader("{}"))
 			tc.c.webMPHeaders(req, tc.a)
 			wantHeaders(t, req.Header, map[string]string{

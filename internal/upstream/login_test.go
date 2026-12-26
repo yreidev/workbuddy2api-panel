@@ -355,34 +355,46 @@ func TestLoginTraceHelpers(t *testing.T) {
 	}
 }
 
-// TestLoginDeviceTokenOnlyOnState 设备令牌只出现在发起授权上。
-func TestLoginDeviceTokenOnlyOnState(t *testing.T) {
-	f := newUpFake(t)
-	f.on(http.MethodPost, loginTestStatePathCN, 200, loginTestStateBody)
-	f.on(http.MethodGet, loginTestTokenPath, 200, loginTestPending)
-	f.on(http.MethodGet, loginTestAccountCN, 200, loginTestAcctBody)
-	c := loginTestClient(f)
-	c.DeviceToken = "dev-123"
+// TestLoginDeviceTokenAllSteps 桌面端 5.13.x 全局 device-token.js 覆盖所有第一方登录请求：
+// 配置了 device_token 时发起授权、轮询令牌、取账号（及国际版账号列表）全部带 X-Device-Token。
+func TestLoginDeviceTokenAllSteps(t *testing.T) {
+	for _, tc := range []struct {
+		realm    string
+		acctPath string
+		wantReqs int
+	}{
+		{"cn", loginTestAccountCN, 3},
+		{"global", loginTestAccountGlobal, 4},
+	} {
+		t.Run(tc.realm, func(t *testing.T) {
+			f := newUpFake(t)
+			f.on(http.MethodPost, loginTestStatePathCN, 200, loginTestStateBody)
+			f.on(http.MethodGet, loginTestTokenPath, 200, loginTestPending)
+			f.on(http.MethodGet, tc.acctPath, 200, loginTestAcctBody)
+			f.on(http.MethodGet, "/v2/plugin/accounts", 200, `{"code":0,"data":{"accounts":[{"uid":"u-1"}]}}`)
+			c := loginTestClient(f)
+			c.DeviceToken = "dev-123"
 
-	if _, err := c.LoginAuthState("cn", ""); err != nil {
-		t.Fatal(err)
-	}
-	_, pending, err := c.LoginPollToken("cn", "st-1", LoginTrace{})
-	if err != nil || !pending {
-		t.Fatalf("pending=%v err=%v", pending, err)
-	}
-	if _, err := c.LoginFetchAccount("cn", "st-1", LoginToken{AccessToken: "at-1"}, LoginTrace{}); err != nil {
-		t.Fatal(err)
-	}
-	reqs := f.seen()
-	if got := reqs[0].header.Get("X-Device-Token"); got != "dev-123" {
-		t.Errorf("发起授权 X-Device-Token = %q", got)
-	}
-	if got := reqs[1].header.Get("X-Device-Token"); got != "" {
-		t.Errorf("轮询不应带 X-Device-Token: %q", got)
-	}
-	if got := reqs[2].header.Get("X-Device-Token"); got != "" {
-		t.Errorf("取账号不应带 X-Device-Token: %q", got)
+			if _, err := c.LoginAuthState(tc.realm, ""); err != nil {
+				t.Fatal(err)
+			}
+			_, pending, err := c.LoginPollToken(tc.realm, "st-1", LoginTrace{})
+			if err != nil || !pending {
+				t.Fatalf("pending=%v err=%v", pending, err)
+			}
+			if _, err := c.LoginFetchAccount(tc.realm, "st-1", LoginToken{AccessToken: "at-1"}, LoginTrace{}); err != nil {
+				t.Fatal(err)
+			}
+			reqs := f.seen()
+			if len(reqs) != tc.wantReqs {
+				t.Fatalf("请求数 = %d, want %d", len(reqs), tc.wantReqs)
+			}
+			for i, r := range reqs {
+				if got := r.header.Get("X-Device-Token"); got != "dev-123" {
+					t.Errorf("第 %d 步 %s X-Device-Token = %q, want dev-123", i+1, r.path, got)
+				}
+			}
+		})
 	}
 }
 

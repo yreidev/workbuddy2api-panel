@@ -1197,7 +1197,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	//     轮转内捕获一次即共享；
 	//   - messageID 在 ChatHeaders 内每条消息生成（消息级独立，无需外部可见）。
 	convID := session.ResolveConversationID(body)
-	chatMeta := upstream.ChatMeta{ConversationID: convID}
+	chatMeta := upstream.ChatMeta{ConversationID: convID, ClientSendTime: time.Now().UnixMilli()}
 	// rememberTurn 开轮请求成功转出回复后，记下回复里的工具调用 id，轮内后续请求凭它找回本轮 ID。
 	rememberTurn := false
 	if v := r.Header.Get("X-Conversation-Request-ID"); v != "" {

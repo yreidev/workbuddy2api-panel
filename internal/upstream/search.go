@@ -190,13 +190,15 @@ func httpURL(s string) bool {
 }
 
 // searchHeaders 官方 WebSearch 工具的请求头。和对话不同：没有 X-Domain、企业头、X-Agent-Type、
-// X-Private-Data、X-Agent-Purpose、X-Stainless-*、链路头，也不带设备令牌（官方只加在模型请求上）；
+// X-Private-Data、X-Agent-Purpose、X-Stainless-*、链路头与 baggage；
 // UA 是 `CLI/<桌面端版本>`（工具自己拼的，不是请求框架那个三段的）。
 //   - X-Agent-Intent 取会话的模式，桌面端没设时是 craft；X-Agent-Runtime 同对话（见 agentRuntime）。
 //   - 会话 id、轮次 id 同这一轮的对话；X-Conversation-Message-ID 与 X-Request-ID 是同一个新生成的
 //     去连字符 UUID v7。
 //   - X-Department-Info 总是带，账号没有部门全名时是空值。官方另在腾讯内网版（IOA）上加企业头、
 //     在专家会话里加专家头，SaaS 的普通搜索都没有。
+//   - X-Device-Token：内置 CLI 2.185.0（5.13.x）的 buildSearchRequest 会从
+//     requestOptions.internalModelRequestHeaders 透传 x-device-token；网关在配置了 device_token 时照发。
 //   - Accept-Language、Sec-Fetch-Mode、Accept-Encoding 是 Node 内置 fetch 自己补的（同网页登录码请求）。
 //
 // upstream.user_agent 照样整体覆盖 UA；client_name 配成 SaaS 时不带 X-IDE-*，同对话。
@@ -231,6 +233,7 @@ func (c *Client) searchHeaders(req *http.Request, a *auth.Auth, meta ChatMeta) {
 	h.Set("X-User-Id", a.UID)
 	h.Set("X-Department-Info", a.DepartmentValue())
 	c.injectClientIdentity(req, a)
+	c.injectDeviceToken(req, a)
 	h.Set("Accept-Language", "*")
 	h.Set("Sec-Fetch-Mode", "cors")
 	h.Set("Accept-Encoding", acceptEncodingNodeFetch)

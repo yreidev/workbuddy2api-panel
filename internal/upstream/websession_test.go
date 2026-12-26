@@ -75,16 +75,24 @@ func TestWebSessionLoginCodeShape(t *testing.T) {
 	t.Run("企业号", func(t *testing.T) {
 		f := newUpFake(t)
 		f.on(http.MethodGet, "/x", 200, `{"code":0,"data":{}}`)
-		a := &auth.Auth{UID: "u-ent", AccessToken: "at", RefreshToken: "rt", EnterpriseID: "ent-9"}
+		a := &auth.Auth{UID: "u-ent", AccessToken: "at", RefreshToken: "rt", EnterpriseID: "ent-9", DeviceToken: "dev-code"}
 		if _, err := upClient(f).webJSON(a, http.MethodGet, "/x", webPageGrowthCenter, nil); err != nil {
 			t.Fatalf("webJSON: %v", err)
 		}
-		r := f.seen()[0]
+		reqs := f.seen()
+		r := reqs[0]
 		wantHeaders(t, r.header, map[string]string{
 			"X-Enterprise-Id": "ent-9",
 			"X-Tenant-Id":     "ent-9",
 			"X-Domain":        "", // 账号令牌没有 domain 时不带
+			"X-Device-Token":  "dev-code",
 		})
+		// 后续浏览器打开 client-login 与官网网页 XHR 均不带 X-Device-Token。
+		for _, wr := range reqs[1:] {
+			if got := wr.header.Get("X-Device-Token"); got != "" {
+				t.Errorf("%s 网页请求不应带 X-Device-Token: %q", wr.path, got)
+			}
+		}
 	})
 }
 
