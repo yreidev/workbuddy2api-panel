@@ -14,7 +14,7 @@ import { logArchiveQuery, type LevelFilter, type LogChannel } from './logs'
 import { rangeKey, rangeQuery, type TimeRange } from './timerange'
 import { SEEN_VERSION_KEY, readStored, updateBusy } from './update'
 import type {
-  CompensationResp, ConfigResp, CreditLogResp, GroupsResp, KeysResp, LogArchiveResp, LogEntry, LogStorage, Model, Overview, PackageAccount, ProbesResp, ProxiesResp, QueueState,
+  CompensationResp, ConfigResp, CreditLogResp, DeviceTokenStatus, GroupsResp, KeysResp, LogArchiveResp, LogEntry, LogStorage, Model, Overview, PackageAccount, ProbesResp, ProxiesResp, QueueState,
   ProviderAccount, ProviderQuotaStatus, ProvidersResp, RequestEvent, RequestMetrics, Task, UsageResp, VersionResp, VoucherAccount,
 } from './types'
 
@@ -54,6 +54,7 @@ export const qk = {
   vouchers: ['vouchers'] as const,
   compensation: ['compensation'] as const,
   version: ['version'] as const,
+  deviceToken: ['device_token'] as const,
 }
 
 /** 按号池规模放宽轮询间隔：小号池 5s，50+ 号 15s，200+ 号 30s，避免大号池高频整表刷新导致卡顿 */
@@ -351,6 +352,16 @@ export function useCompensation(enabled: boolean) {
     queryKey: qk.compensation,
     queryFn: () => api<CompensationResp>('compensation'),
     enabled,
+  })
+}
+
+/** 外部设备令牌（X-Device-Token）脱敏状态：仅添加国内版账号弹窗打开时查询 */
+export function useDeviceToken(enabled: boolean) {
+  return useQuery({
+    queryKey: qk.deviceToken,
+    queryFn: () => api<DeviceTokenStatus>('device_token'),
+    enabled,
+    staleTime: 10_000,
   })
 }
 

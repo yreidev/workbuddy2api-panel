@@ -129,8 +129,15 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	p.loginMu.Lock()
 	sess, known := p.logins[state]
+	expired := known && time.Since(sess.created) > loginTTL
+	if expired {
+		delete(p.logins, state)
+	}
 	p.loginMu.Unlock()
-	if !known {
+	if !known || expired {
+		if expired {
+			p.releaseLogin(sess.hold)
+		}
 		writeErr(w, http.StatusNotFound, "unknown or expired state（请重新发起添加账号）")
 		return
 	}
@@ -156,6 +163,10 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	// （filepath.Join("./auths", "workbuddy-../../evil.json") → auths/evil.json）。
 	// UID 是腾讯侧账号标识，实测为 UUID（十六进制与连字符），故只放行 [A-Za-z0-9_-]。
 	if !validUID(acct.UID) {
+		p.loginMu.Lock()
+		delete(p.logins, state)
+		p.loginMu.Unlock()
+		p.releaseLogin(sess.hold)
 		writeErr(w, http.StatusBadGateway, "上游返回的 uid 含非法字符，拒绝落盘（防路径穿越）")
 		return
 	}
@@ -238,7 +249,8 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 				log.Printf("panel: global trial uid=%s 已领", acct.UID)
 			}
 		}
-		if !a.IsEnterprise() {
+		if p.checkinOnAdd() && !a.IsEnterprise() {
+			// 仅当 schedule.checkin_on_add=true 时在登录后立即签到；默认关闭，交由定时签到错峰执行。
 			// 企业版跳过签到：上游 POST /v2/billing/meter/daily-checkin 对企业号
 			// 400 code 10001「企业账号不支持该操作」，发了只会把该错误写进登录返回。
 			// 今日已签到（幂等拒绝）同样视为已签并打标，不写入 checkin_message（避免阻断登录弹窗自动关闭）。

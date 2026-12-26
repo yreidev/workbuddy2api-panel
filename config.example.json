@@ -41,6 +41,7 @@
     "keepalive_hours": [22],
     "blackcat_hours": [23],
     "checkin_enabled": true,
+    "checkin_on_add": false,
     "growth_enabled": true,
     "travel_enabled": true,
     "activity_enabled": true,

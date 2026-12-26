@@ -100,6 +100,7 @@ func TestImportInputErrors(t *testing.T) {
 func TestImportCNBranches(t *testing.T) {
 	t.Run("成功导入并刷新余额", func(t *testing.T) {
 		p, up, dir := newLoginPanel(t)
+		p.cfg.Live = livecfg.New(livecfg.Snapshot{CheckinOnAdd: true})
 		p.cfg.Scheduler = scheduler.New(scheduler.Config{Pool: p.cfg.Pool, ExpiringSoonWindow: 48 * time.Hour})
 		endStr := time.Now().In(time.FixedZone("CST", 8*3600)).Add(24 * time.Hour).Format("2006-01-02 15:04:05")
 		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoOK(autoEnvelope("{}")))
@@ -131,6 +132,7 @@ func TestImportCNBranches(t *testing.T) {
 		t.Cleanup(func() { log.SetOutput(oldLog) })
 
 		p, up, _ := newLoginPanel(t)
+		p.cfg.Live = livecfg.New(livecfg.Snapshot{CheckinOnAdd: true})
 		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoFail(400, `{"code":10001,"msg":"今天已签到"}`))
 		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(loginResourceBody(66, 100)))
 		item := `{"auth":{"accessToken":"at-imp2","refreshToken":"rt-imp2","domain":"www.codebuddy.cn"},` +
@@ -149,6 +151,7 @@ func TestImportCNBranches(t *testing.T) {
 
 	t.Run("签到失败不误标已签", func(t *testing.T) {
 		p, up, _ := newLoginPanel(t)
+		p.cfg.Live = livecfg.New(livecfg.Snapshot{CheckinOnAdd: true})
 		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoFail(400, `{"code":10001,"msg":"checkin boom"}`))
 		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(loginResourceBody(55, 100)))
 		item := `{"auth":{"accessToken":"at-imp3","refreshToken":"rt-imp3","domain":"www.codebuddy.cn"},` +
@@ -194,6 +197,7 @@ func TestImportGlobalBranches(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(oldLog) })
 
 	p, up, _ := newLoginPanel(t)
+	p.cfg.Live = livecfg.New(livecfg.Snapshot{CheckinOnAdd: true})
 	up.on(http.MethodGet, loginGlobalHost, globalRegisterStatus, "", autoOK(`{"code":200}`))
 	// 试用改走官网网页形状（webBase 国际版固定 www.workbuddy.ai，带 X-Client-Platform: web）。
 	up.on(http.MethodPost, loginGlobalHost, globalTrialPath, "web", autoOK(autoEnvelope("{}")))

@@ -88,6 +88,7 @@ export const CONFIG_TABS: ConfigTab[] = [
         title: '自动签到',
         fields: [
           toggle('checkin_enabled', ['schedule', 'checkin_enabled'], '自动签到', '同时覆盖 WorkBuddy 账号与 Trae 国内版账号（当日已签自动跳过）；Qoder 与商汤小浣熊暂不支持自动签到'),
+          toggle('checkin_on_add', ['schedule', 'checkin_on_add'], '添加 / 导入账号后立即签到', '默认关闭：新号入池后不立即紧接着发签到请求，交由定时签到错峰执行；手动单号签到不受影响'),
           hours('checkin_hours', 'checkin_hours', '签到时点', '9, 21'),
         ],
       },

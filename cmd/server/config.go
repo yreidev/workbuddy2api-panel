@@ -144,7 +144,11 @@ type Config struct {
 		//   - 开关与取值解耦：禁用时仍保留用户显式配的小时，重新启用无需补配。
 		//   - 无需猜测哨兵（[-1] 之类），非法小时一律报错并提示改用本开关。
 		// 旧 config 里的该键因 JSON 未知字段而自然忽略，不报错。
-		CheckinEnabled   bool `json:"checkin_enabled"`   // 缺省 true；false = 关签到
+		CheckinEnabled bool `json:"checkin_enabled"` // 缺省 true；false = 关签到
+		// CheckinOnAdd 面板添加 / 导入账号完成后是否立即触发一次每日签到（缺省 false）。
+		// 默认关闭：新号入池后不再立刻紧接着发签到请求，交由定时签到错峰执行；
+		// 手动单号签到、余额查询与国际版注册/试用激活不受影响。热生效。
+		CheckinOnAdd     bool `json:"checkin_on_add"`
 		TravelEnabled    bool `json:"travel_enabled"`    // 缺省 true；false = 完全停猫猫旅行
 		ActivityEnabled  bool `json:"activity_enabled"`  // 缺省 true；false = 停活跃上报
 		KeepaliveEnabled bool `json:"keepalive_enabled"` // 缺省 true；false = 关 token 保活
@@ -227,10 +231,11 @@ type Config struct {
 		// 桌面端（带 X-Agent-Purpose 与 X-IDE-*）；配 "SaaS" 还原旧行为：对话不带这几个头，
 		// 后台服务的请求不设 UA。X-Product 不受影响，固定为官方的 "SaaS"。
 		ClientName string `json:"client_name"`
-		// DeviceToken 设备风控 Token（X-Device-Token 头）全局兜底；空 = 不注入。官方只在签到请求上
-		// 带它，网关同样只在签到（和小程序接口）上带。每号 auth 文件的 device_token 键优先于本项。
+		// DeviceToken 设备令牌（X-Device-Token 头）静态全局兜底；空 = 不注入。
+		// 解析按实时源优先：按号推送 API > device_token_file（外部实时文件/按号目录）>
+		// 全局推送 API > 账号文件里的 device_token > 本项。未配置时不发，绝不伪造。
 		DeviceToken string `json:"device_token"`
-		// DeviceTokenFile device token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
+		// DeviceTokenFile 外部实时设备令牌路径（5 秒热读缓存，单文件上限 4096 字节，支持单文件与按号目录 <dir>/<uid>.txt）。
 		DeviceTokenFile string `json:"device_token_file"`
 		// PassthroughIP 是否透传客户端 IP 给上游（默认 false，反代安全边界）。
 		PassthroughIP bool `json:"passthrough_ip"`

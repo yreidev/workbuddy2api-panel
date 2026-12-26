@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yreidev/workbuddy2api-panel/internal/livecfg"
 	"github.com/yreidev/workbuddy2api-panel/internal/pool"
 	"github.com/yreidev/workbuddy2api-panel/internal/scheduler"
 	"github.com/yreidev/workbuddy2api-panel/internal/upstream"
@@ -361,9 +362,10 @@ func TestLoginPollBadAccount(t *testing.T) {
 	})
 }
 
-// 国内版个人号成功：落盘 cn、进池、签到一次、查余额，会话删除。
+// 国内版个人号成功（开启 checkin_on_add）：落盘 cn、进池、签到一次、查余额，会话删除。
 func TestLoginPollCNPersonalSuccess(t *testing.T) {
 	p, up, dir := newLoginPanel(t)
+	p.cfg.Live = livecfg.New(livecfg.Snapshot{CheckinOnAdd: true})
 	p.cfg.Scheduler = scheduler.New(scheduler.Config{Pool: p.cfg.Pool, ExpiringSoonWindow: 48 * time.Hour})
 	endStr := time.Now().In(time.FixedZone("CST", 8*3600)).Add(24 * time.Hour).Format("2006-01-02 15:04:05")
 	loginRouteState(up, loginCNHost, "st-cn", "https://auth.example/c")
@@ -442,9 +444,10 @@ func TestLoginPollCNEnterpriseSuccess(t *testing.T) {
 	}
 }
 
-// 国际版成功：落盘 global，走注册激活 + trial + 每日签到（走 global 端点，不碰 CN）。
+// 国际版成功（开启 checkin_on_add）：落盘 global，走注册激活 + trial + 每日签到（走 global 端点，不碰 CN）。
 func TestLoginPollGlobalSuccess(t *testing.T) {
 	p, up, dir := newLoginPanel(t)
+	p.cfg.Live = livecfg.New(livecfg.Snapshot{CheckinOnAdd: true})
 	loginRouteToken(up, loginGlobalHost, `{"accessToken":"at-glb","refreshToken":"rt-glb","expiresIn":3600,"domain":"www.workbuddy.ai"}`)
 	loginRouteAccount(up, loginGlobalHost, `{"uid":"u-glb","nickname":"国际号"}`)
 	up.on(http.MethodGet, loginGlobalHost, globalRegisterStatus, "", autoOK(`{"code":200}`))
@@ -483,6 +486,7 @@ func TestLoginPollGlobalSuccess(t *testing.T) {
 func TestLoginPollAuxFailures(t *testing.T) {
 	t.Run("CN 签到失败仍完成", func(t *testing.T) {
 		p, up, _ := newLoginPanel(t)
+		p.cfg.Live = livecfg.New(livecfg.Snapshot{CheckinOnAdd: true})
 		loginRouteToken(up, loginCNHost, `{"accessToken":"at-cn","refreshToken":"rt-cn","expiresIn":3600,"domain":"copilot.tencent.com"}`)
 		loginRouteAccount(up, loginCNHost, `{"uid":"u-cn","nickname":"新号"}`)
 		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoFail(400, `{"code":10001,"msg":"checkin boom"}`))
@@ -508,6 +512,7 @@ func TestLoginPollAuxFailures(t *testing.T) {
 
 	t.Run("CN 今日已签按幂等成功且不写 checkin_message", func(t *testing.T) {
 		p, up, _ := newLoginPanel(t)
+		p.cfg.Live = livecfg.New(livecfg.Snapshot{CheckinOnAdd: true})
 		loginRouteToken(up, loginCNHost, `{"accessToken":"at-cn2","refreshToken":"rt-cn2","expiresIn":3600,"domain":"copilot.tencent.com"}`)
 		loginRouteAccount(up, loginCNHost, `{"uid":"u-cn2","nickname":"已签新号"}`)
 		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoFail(400, `{"code":10001,"msg":"今天已签到"}`))
@@ -530,6 +535,7 @@ func TestLoginPollAuxFailures(t *testing.T) {
 
 	t.Run("global 注册激活与 trial 失败用分号连接", func(t *testing.T) {
 		p, up, _ := newLoginPanel(t)
+		p.cfg.Live = livecfg.New(livecfg.Snapshot{CheckinOnAdd: true})
 		loginRouteToken(up, loginGlobalHost, `{"accessToken":"at-glb","refreshToken":"rt-glb","expiresIn":3600,"domain":"www.workbuddy.ai"}`)
 		loginRouteAccount(up, loginGlobalHost, `{"uid":"u-glb","nickname":"国际号"}`)
 		up.on(http.MethodGet, loginGlobalHost, globalRegisterStatus, "", autoOK(`{"code":1,"msg":"register boom"}`))

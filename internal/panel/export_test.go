@@ -29,6 +29,11 @@ func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r)
 // 只会失败记日志，不联网），凭证落到临时目录。
 func newIOPanel(t *testing.T, auths ...*auth.Auth) (*Panel, string) {
 	t.Helper()
+	oldDelay, oldJitter := importAccountDelay, importAccountJitter
+	importAccountDelay, importAccountJitter = 0, 0
+	t.Cleanup(func() {
+		importAccountDelay, importAccountJitter = oldDelay, oldJitter
+	})
 	p := pool.New("")
 	for _, a := range auths {
 		p.Add(a)

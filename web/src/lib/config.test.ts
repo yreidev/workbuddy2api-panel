@@ -175,4 +175,13 @@ describe('配置表单', () => {
     expect((fromForm(form) as { debug?: boolean }).debug).toBe(true)
     expect((fromForm(toForm({})) as { debug?: boolean }).debug).toBe(false)
   })
+
+  it('添加/导入立即签到在定时任务页：默认关闭、热生效、原样回填与提交', () => {
+    expect(tabOfField('checkin_on_add')).toBe('schedule')
+    expect(field('checkin_on_add').path).toEqual(['schedule', 'checkin_on_add'])
+    expect(field('checkin_on_add').kind).toBe('switch')
+    expect(field('checkin_on_add').restart).toBeFalsy()
+    expect((fromForm(toForm({})) as { schedule: Record<string, unknown> }).schedule.checkin_on_add).toBe(false)
+    expect((fromForm(toForm({ schedule: { checkin_on_add: true } })) as { schedule: Record<string, unknown> }).schedule.checkin_on_add).toBe(true)
+  })
 })

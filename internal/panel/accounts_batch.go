@@ -68,6 +68,9 @@ func (p *Panel) doAccountAction(action, uid string) (fileErr string, err error) 
 		if p.cfg.Proxies != nil {
 			p.cfg.Proxies.Untrack(uid) // 号走了，它占的代理空出来给等代理的号
 		}
+		if p.cfg.Upstream != nil {
+			p.cfg.Upstream.ClearPushedDeviceToken(uid) // 同步清理该号内存中的推送设备令牌
+		}
 		if a.FilePath != "" {
 			if err := os.Remove(a.FilePath); err != nil && !os.IsNotExist(err) {
 				fileErr = err.Error()

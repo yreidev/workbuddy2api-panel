@@ -1053,3 +1053,23 @@ export interface ProxyInput {
   expires_at: string | null
   clear_expiry: boolean
 }
+
+/** 外部设备令牌（X-Device-Token）脱敏状态快照，绝不包含完整令牌正文 */
+export interface DeviceTokenStatus {
+  mode?: 'push_per_account' | 'push_global' | 'dir' | 'file' | 'config' | 'none'
+  source: 'push' | 'file' | 'config' | 'none'
+  ready: boolean
+  stale?: boolean
+  token_prefix?: string
+  token_len?: number
+  updated_at?: string
+  expires_at?: string
+  active_accounts?: number
+  hint?: string
+}
+
+export interface DeviceTokenRefreshResp {
+  ok: boolean
+  error?: string
+  status?: DeviceTokenStatus
+}
