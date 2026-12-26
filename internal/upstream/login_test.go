@@ -90,8 +90,8 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 		loginWantHeader(t, h, "X-Client-Product", "WorkBuddy")
 	}
 	loginWantHeader(t, h, "X-Client-Platform", "macos")
-	if id := h.Get("X-Request-ID"); len(id) != 32 || strings.ToLower(id) != id || !isHexText(id) {
-		t.Errorf("X-Request-ID = %q，应为 32 位小写十六进制", id)
+	if id := h.Get("X-Request-ID"); len(id) != 32 || strings.ToLower(id) != id || !isHexText(id) || id[12] != '4' || (id[16] != '8' && id[16] != '9' && id[16] != 'a' && id[16] != 'b') {
+		t.Errorf("X-Request-ID = %q，应为去掉连字符的 UUID v4（32 位小写十六进制，第 13 位 4、第 17 位 8～b）", id)
 	}
 	loginWantHeaderAbsent(t, h, "Origin", "Referer", "X-User-Id", "X-Enterprise-Id", "X-Tenant-Id",
 		"Accept-Language", "X-Device-Id-List")
@@ -105,16 +105,12 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 		loginWantHeader(t, h, "X-No-Enterprise-Id", "true")
 		loginWantHeader(t, h, "X-No-Department-Info", "true")
 		loginWantHeaderAbsent(t, h, "Authorization")
-		if !global {
-			devID := h.Get("X-Device-Id")
-			if !loginDeviceUUIDRe.MatchString(devID) {
-				t.Errorf("X-Device-Id = %q，应为小写 UUID v4", devID)
-			}
-			loginWantHeader(t, h, "X-Channel-Device-Id", devID)
-			loginWantHeader(t, h, "X-Device-Name", "MacBook%20Pro")
-		} else {
-			loginWantHeaderAbsent(t, h, "X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
+		devID := h.Get("X-Device-Id")
+		if !loginDeviceUUIDRe.MatchString(devID) {
+			t.Errorf("X-Device-Id = %q，应为小写 UUID v4", devID)
 		}
+		loginWantHeader(t, h, "X-Channel-Device-Id", devID)
+		loginWantHeader(t, h, "X-Device-Name", "MacBook%20Pro")
 	case loginKindToken:
 		loginWantHeaderAbsent(t, h, "Content-Type", "X-Domain", "Authorization", "X-Custom-Channel-Id", "X-Device-Token",
 			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
@@ -663,7 +659,7 @@ func TestLoginTransportAndHelpers(t *testing.T) {
 		}
 	})
 
-	t.Run("国内版 5.13.1 设备头编码与 SaaS 豁免", func(t *testing.T) {
+	t.Run("5.13.2 设备头编码与 SaaS 豁免", func(t *testing.T) {
 		if got := encodeDeviceNameHeader("   "); got != "" {
 			t.Fatalf("空白设备名应返回空串，实际 %q", got)
 		}

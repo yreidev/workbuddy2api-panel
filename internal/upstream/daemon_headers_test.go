@@ -13,15 +13,28 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 )
 
-// hex32 官方 X-Request-ID 的形状：去掉横线的 UUID。
+// hex32 形状：32 位小写十六进制。
 var hex32 = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// wantRequestID 请求框架给每个请求补的 X-Request-ID：32 位十六进制，每次新生成。
+// uuidV4Hex32 官方请求框架 X-Request-ID 的形状：crypto.randomUUID() 去连字符（第 13 位 4、第 17 位 8～b）。
+var uuidV4Hex32 = regexp.MustCompile(`^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$`)
+
+// wantRequestID 随机 16 字节十六进制的 X-Request-ID（AuthService / 容量排队），每次新生成。
 func wantRequestID(t *testing.T, h http.Header, prev string) string {
 	t.Helper()
 	id := h.Get("X-Request-ID")
 	if !hex32.MatchString(id) || id == prev {
 		t.Errorf("X-Request-ID = %q，应为每次新生成的 32 位十六进制（上一次 %q）", id, prev)
+	}
+	return id
+}
+
+// wantUUIDv4RequestID 请求框架的 X-Request-ID：去掉横线的 UUID v4（第 13 位 4、第 17 位 8～b），每次新生成。
+func wantUUIDv4RequestID(t *testing.T, h http.Header, prev string) string {
+	t.Helper()
+	id := h.Get("X-Request-ID")
+	if !uuidV4Hex32.MatchString(id) || id == prev {
+		t.Errorf("X-Request-ID = %q，应为每次新生成的 UUID v4 去连字符形状（上一次 %q）", id, prev)
 	}
 	return id
 }
@@ -51,9 +64,9 @@ func TestBillingHeadersOfficialShape(t *testing.T) {
 		ent, ctype     string
 		cliVer, cliPrd string
 	}{
-		{"国内版个人号 POST", http.MethodPost, cnAuth(), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "www.codebuddy.cn", "", "application/json", "5.13.1", "WorkBuddy"},
-		{"国内版企业号 POST", http.MethodPost, cnEnt, "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "www.codebuddy.cn", "corp-cn", "application/json", "5.13.1", "WorkBuddy"},
-		{"国际版个人号 GET", http.MethodGet, globalAuth(), "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0", "www.workbuddy.ai", "", "", "5.12.5", "workbuddy-ai"},
+		{"国内版个人号 POST", http.MethodPost, cnAuth(), "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0", "www.codebuddy.cn", "", "application/json", "5.13.2", "WorkBuddy"},
+		{"国内版企业号 POST", http.MethodPost, cnEnt, "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0", "www.codebuddy.cn", "corp-cn", "application/json", "5.13.2", "WorkBuddy"},
+		{"国际版个人号 GET", http.MethodGet, globalAuth(), "workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0", "www.workbuddy.ai", "", "", "5.13.4", "workbuddy-ai"},
 	}
 	prevID := ""
 	for _, tc := range cases {
@@ -81,7 +94,7 @@ func TestBillingHeadersOfficialShape(t *testing.T) {
 				"X-Machine-ID": "", "X-Session-ID": "", "X-Device-Token": "",
 				"X-Refresh-Token": "",
 			})
-			prevID = wantRequestID(t, req.Header, prevID)
+			prevID = wantUUIDv4RequestID(t, req.Header, prevID)
 		})
 	}
 }
@@ -131,9 +144,9 @@ func TestRefreshHeadersOfficialShape(t *testing.T) {
 		ua, domain     string
 		cliVer, cliPrd string
 	}{
-		{"国内版", cnAuth(), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "www.codebuddy.cn", "5.13.1", "WorkBuddy"},
-		{"国内版没有登录域", &auth.Auth{UID: "u-cn", AccessToken: "tok"}, "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "www.workbuddy.cn", "5.13.1", "WorkBuddy"},
-		{"国际版", globalAuth(), "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0", "www.workbuddy.ai", "5.12.5", "workbuddy-ai"},
+		{"国内版", cnAuth(), "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0", "www.codebuddy.cn", "5.13.2", "WorkBuddy"},
+		{"国内版没有登录域", &auth.Auth{UID: "u-cn", AccessToken: "tok"}, "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0", "www.workbuddy.cn", "5.13.2", "WorkBuddy"},
+		{"国际版", globalAuth(), "workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0", "www.workbuddy.ai", "5.13.4", "workbuddy-ai"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := tc.a
@@ -157,7 +170,7 @@ func TestRefreshHeadersOfficialShape(t *testing.T) {
 				"Origin":                "", "Referer": "", "Accept-Language": "", "X-CodeBuddy-Request": "",
 				"X-Machine-ID": "", "X-Session-ID": "",
 			})
-			wantRequestID(t, req.Header, "")
+			wantUUIDv4RequestID(t, req.Header, "")
 		})
 	}
 }
@@ -180,10 +193,10 @@ func TestAuthServiceHeadersOfficialShape(t *testing.T) {
 		ent                 string
 		cliVer, cliPlt, prd string
 	}{
-		{"国内版个人号", &Client{}, cnAuth(), axiosUserAgent, "www.codebuddy.cn", "", "5.13.1", "macos", "WorkBuddy"},
-		{"国内版企业号", &Client{}, cnEnt, axiosUserAgent, "www.codebuddy.cn", "corp-cn", "5.13.1", "macos", "WorkBuddy"},
-		{"国际版个人号", &Client{}, globalAuth(), axiosUserAgent, "www.workbuddy.ai", "", "5.12.5", "macos", "workbuddy-ai"},
-		{"显式 user_agent", &Client{UserAgent: "MyUA/1"}, cnAuth(), "MyUA/1", "www.codebuddy.cn", "", "5.13.1", "macos", "WorkBuddy"},
+		{"国内版个人号", &Client{}, cnAuth(), axiosUserAgent, "www.codebuddy.cn", "", "5.13.2", "macos", "WorkBuddy"},
+		{"国内版企业号", &Client{}, cnEnt, axiosUserAgent, "www.codebuddy.cn", "corp-cn", "5.13.2", "macos", "WorkBuddy"},
+		{"国际版个人号", &Client{}, globalAuth(), axiosUserAgent, "www.workbuddy.ai", "", "5.13.4", "macos", "workbuddy-ai"},
+		{"显式 user_agent", &Client{UserAgent: "MyUA/1"}, cnAuth(), "MyUA/1", "www.codebuddy.cn", "", "5.13.2", "macos", "WorkBuddy"},
 		{"client_name=SaaS 不带 UA 与客户端身份头", &Client{ClientName: "SaaS"}, cnAuth(), "", "www.codebuddy.cn", "", "", "", ""},
 	}
 	prevID := ""
@@ -226,9 +239,9 @@ func TestRefreshUserAgent(t *testing.T) {
 		c    *Client
 		want string
 	}{
-		{"默认", &Client{}, "workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"},
+		{"默认", &Client{}, "workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0"},
 		{"显式 user_agent", &Client{UserAgent: "MyUA/1"}, "MyUA/1"},
-		{"client_name=SaaS", &Client{ClientName: "SaaS"}, "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"},
+		{"client_name=SaaS", &Client{ClientName: "SaaS"}, "WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0"},
 	} {
 		if got := tc.c.refreshUserAgent(globalAuth()); got != tc.want {
 			t.Errorf("%s: refreshUserAgent = %q, want %q", tc.name, got, tc.want)

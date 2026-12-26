@@ -159,12 +159,12 @@ func TestFetchModelsUsesConfiguredUA(t *testing.T) {
 
 // --- A 段：UA 对齐官方 WorkBuddy 三段式 ---
 
-// 国内版桌面端 5.13.1 内置 CLI 2.185.0；国内版后台服务的 UA 两段同名，与 CLI 的一样。
+// 国内版桌面端 5.13.2 内置 CLI 2.185.0；国内版后台服务的 UA 两段同名，与 CLI 的一样。
 const (
-	defaultUAString      = "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"
+	defaultUAString      = "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
 	explicitString       = "MyCustomAgent/3.1"
 	clientVerUAString    = "WorkBuddy/6.0.0 WorkBuddy/6.0.0 CLI/2.185.0"
-	billingUAWorkBuddy   = "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"
+	billingUAWorkBuddy   = "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
 	billingUACustomVer   = "WorkBuddy/6.0.0 WorkBuddy/6.0.0 CLI/2.185.0"
 	billingUAAgentString = "BillingAgent/1"
 )
@@ -254,7 +254,7 @@ func TestUserAgentClientVersionOverride(t *testing.T) {
 // 不随 client_version 变；显式 user_agent 仍优先。
 func TestBillingUA_WhenClientNameSet(t *testing.T) {
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
-	// 默认 client_version → 5.13.1
+	// 默认 client_version → 5.13.2
 	c := &Client{
 		HTTP: &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 			if got := r.Header.Get("User-Agent"); got != axiosUserAgent {

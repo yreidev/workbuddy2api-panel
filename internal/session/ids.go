@@ -54,9 +54,10 @@ func ResolveConversationID(body []byte) string {
 // cryptoRandRead 供测试替换（默认 crypto/rand.Read），用于覆盖熵源故障回退。
 var cryptoRandRead = cryptorand.Read
 
-// NewMessageID 生成消息级 ID：32 位 hex（UUID v4 去横线的长度形态），对齐官方
-// X-Request-ID / X-Conversation-Message-ID。crypto/rand 失败（理论上不可能）时回落
-// math/rand/v2 双 uint64 拼 32 hex——恒 32 hex、恒合法，可安全用作 B3 TraceId。
+// NewMessageID 生成 32 位随机十六进制 ID（16 个随机字节）。对齐桌面端 tls-verification.js
+// 的 generateRequestId（randomBytes(16).toString("hex")，用于 AuthService 与容量排队），也用作
+// 链路 span id 等随机 ID。crypto/rand 失败（理论上不可能）时回落 math/rand/v2 双 uint64 拼
+// 32 hex——恒 32 hex、恒合法，可安全用作 B3 TraceId。
 func NewMessageID() string {
 	b := make([]byte, 16)
 	if _, err := cryptoRandRead(b); err == nil {
@@ -64,6 +65,20 @@ func NewMessageID() string {
 	}
 	// 熵源故障的极端兜底：仍保证 32 hex（fallbackID 不 panic、不空串）。
 	return fmt.Sprintf("%016x%016x", uint64(rand.Uint64())|1, rand.Uint64())
+}
+
+// NewUUIDv4Hex 生成去掉连字符的 UUID v4（32 位小写十六进制，第 13 位固定 4、第 17 位 8～b）。
+// 对齐官方 crypto.randomUUID().replace(/-/g, "")：请求框架 CommonHeaderHttpInterceptor 的
+// X-Request-ID（登录、刷新、上报、外观、专家列表、模型目录）就是它。
+func NewUUIDv4Hex() string {
+	var b [16]byte
+	if _, err := cryptoRandRead(b[:]); err != nil {
+		binary.BigEndian.PutUint64(b[8:], rand.Uint64())
+		binary.BigEndian.PutUint64(b[:8], rand.Uint64())
+	}
+	b[6] = 0x40 | b[6]&0x0f // 版本 4
+	b[8] = 0x80 | b[8]&0x3f // RFC 9562 变体
+	return hex.EncodeToString(b[:])
 }
 
 // NewUUIDv7 官方内置 CLI 的 uuidv7()（RFC 9562 版本 7：前 48 位是毫秒时间戳，其余随机），带连字符

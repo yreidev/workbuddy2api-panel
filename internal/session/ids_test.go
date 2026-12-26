@@ -67,6 +67,24 @@ func TestNewMessageIDFormat(t *testing.T) {
 	}
 }
 
+// TestNewUUIDv4HexFormat 去掉连字符的 UUID v4：32 位小写十六进制，第 13 位 4、第 17 位 8～b。
+func TestNewUUIDv4HexFormat(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 50; i++ {
+		id := NewUUIDv4Hex()
+		if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+			t.Fatalf("NewUUIDv4Hex() = %q，应为 32 位小写十六进制", id)
+		}
+		if id[12] != '4' || (id[16] != '8' && id[16] != '9' && id[16] != 'a' && id[16] != 'b') {
+			t.Fatalf("NewUUIDv4Hex() = %q，版本/变体位不对", id)
+		}
+		if seen[id] {
+			t.Fatalf("NewUUIDv4Hex() 重复 %q", id)
+		}
+		seen[id] = true
+	}
+}
+
 // TestRequestIDForKeyStability 同 key 恒稳定、异 key 各不同、空 key 每次新值。
 func TestRequestIDForKeyStability(t *testing.T) {
 	// 预热清空包级缓存，避免其他测试污染 key（测试隔离）。

@@ -29,34 +29,30 @@ func TestChatHeadersOfficialShape(t *testing.T) {
 		ent            string
 		cliVer, cliPrd string
 	}{
-		{"国内版个人号", cnAuth(), "www.codebuddy.cn", "", "5.13.1", "WorkBuddy"},
-		{"国内版企业号", cnEnt, "www.codebuddy.cn", "corp-cn", "5.13.1", "WorkBuddy"},
-		{"国内版没有登录域", &auth.Auth{UID: "u-cn", AccessToken: "tok"}, "", "", "5.13.1", "WorkBuddy"},
-		{"国际版个人号", globalAuth(), "www.workbuddy.ai", "", "5.12.5", "workbuddy-ai"},
-		{"国际版企业号", glEnt, "www.workbuddy.ai", "corp-g", "5.12.5", "workbuddy-ai"},
+		{"国内版个人号", cnAuth(), "www.codebuddy.cn", "", "5.13.2", "WorkBuddy"},
+		{"国内版企业号", cnEnt, "www.codebuddy.cn", "corp-cn", "5.13.2", "WorkBuddy"},
+		{"国内版没有登录域", &auth.Auth{UID: "u-cn", AccessToken: "tok"}, "", "", "5.13.2", "WorkBuddy"},
+		{"国际版个人号", globalAuth(), "www.workbuddy.ai", "", "5.13.4", "workbuddy-ai"},
+		{"国际版企业号", glEnt, "www.workbuddy.ai", "corp-g", "5.13.4", "workbuddy-ai"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			req, _ := http.NewRequest(http.MethodPost, "https://x/v2/chat/completions", nil)
 			(&Client{}).ChatHeaders(req, tc.a, "", ChatMeta{})
 			want := map[string]string{
-				"Content-Type":     "application/json",
-				"Accept":           "application/json",
-				"X-Requested-With": "XMLHttpRequest",
-				"Authorization":    "Bearer tok",
-				"X-User-Id":        tc.a.UID,
-				"X-Domain":         tc.domain,
-				"X-Enterprise-Id":  tc.ent,
-				"X-Tenant-Id":      tc.ent,
-				"X-Agent-Intent":   "craft",
-				"X-Agent-Type":     "main",
-				"X-Agent-Runtime":  "local-agent",
-				"X-Agent-Core": func() string {
-					if tc.a.IsGlobal() {
-						return ""
-					}
-					return "agent-cli"
-				}(),
+				"Content-Type":      "application/json",
+				"Accept":            "application/json",
+				"X-Requested-With":  "XMLHttpRequest",
+				"Authorization":     "Bearer tok",
+				"X-User-Id":         tc.a.UID,
+				"X-Domain":          tc.domain,
+				"X-Enterprise-Id":   tc.ent,
+				"X-Tenant-Id":       tc.ent,
+				"X-Agent-Intent":    "craft",
+				"X-Agent-Type":      "main",
+				"X-Agent-Runtime":   "local-agent",
+				"X-Agent-Core":      "agent-cli",
+				"X-Feature-Module":  "",
 				"X-Agent-Purpose":   "conversation",
 				"X-Private-Data":    "true",
 				"X-Product":         "SaaS",
@@ -76,14 +72,16 @@ func TestChatHeadersOfficialShape(t *testing.T) {
 			}
 			for k, v := range want {
 				got, present := req.Header.Get(k), len(req.Header.Values(k)) > 0
-				if got != v || present != (v != "") {
-					t.Errorf("%s = %q（发了=%v），want %q", k, got, present, v)
+				// X-Feature-Module 官方发空值头：值为空但仍要存在。
+				wantPresent := v != "" || k == "X-Feature-Module"
+				if got != v || present != wantPresent {
+					t.Errorf("%s = %q（发了=%v），want %q（发了=%v）", k, got, present, v, wantPresent)
 				}
 			}
 			for _, k := range []string{
 				"Origin", "Referer", "Accept-Language", "X-CodeBuddy-Request", "X-Machine-ID", "X-Session-ID",
 				"X-No-Enterprise-Id", "X-No-Department-Info", "X-No-User-Id", "X-No-Authorization", "X-Root-Request-ID",
-				"X-Refresh-Token", "X-Expert-Id", "X-Device-Token", "X-Moderation-Type", "X-Feature-Module",
+				"X-Refresh-Token", "X-Expert-Id", "X-Device-Token", "X-Moderation-Type",
 			} {
 				if v := req.Header.Values(k); len(v) > 0 {
 					t.Errorf("官方对话请求不带 %s，实际 %q", k, v)
@@ -188,7 +186,7 @@ func TestChatHeadersSDKHeaders(t *testing.T) {
 	for _, k := range []string{
 		"X-Stainless-Retry-Count", "X-Stainless-Timeout", "X-Stainless-Lang", "X-Stainless-Package-Version",
 		"X-Stainless-OS", "X-Stainless-Arch", "X-Stainless-Runtime", "X-Stainless-Runtime-Version",
-		"X-Client-Version", "X-Client-Platform", "X-Client-Product",
+		"X-Client-Version", "X-Client-Platform", "X-Client-Product", "X-Feature-Module",
 	} {
 		if v := req.Header.Values(k); len(v) > 0 {
 			t.Errorf("SaaS 旧行为不应发 %s，实际 %q", k, v)
