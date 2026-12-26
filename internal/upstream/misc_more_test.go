@@ -65,7 +65,7 @@ func TestReadDeviceTokenFileCache(t *testing.T) {
 	if err := os.WriteFile(fp, []byte("tok-1"), 0o600); err != nil {
 		t.Fatalf("写文件: %v", err)
 	}
-	save := resetDeviceTokenFileCache(fp)
+	save := resetDeviceTokenFileCache()
 	defer save()
 
 	if got := readDeviceTokenFile(fp); got != "tok-1" {
@@ -80,7 +80,7 @@ func TestReadDeviceTokenFileCache(t *testing.T) {
 	}
 	// 过期后重读。
 	dtFileCache.mu.Lock()
-	dtFileCache.readAt = time.Now().Add(-deviceTokenFileTTL - time.Minute)
+	dtFileCache.entries[fp].readAt = time.Now().Add(-deviceTokenFileTTL - time.Minute)
 	dtFileCache.mu.Unlock()
 	if got := readDeviceTokenFile(fp); got != "tok-2" {
 		t.Errorf("过期后应重读，got %q", got)
@@ -92,7 +92,7 @@ func TestReadDeviceTokenFileCache(t *testing.T) {
 		t.Errorf("缺失文件应返回空串，got %q", got)
 	}
 	dtFileCache.mu.Lock()
-	if dtFileCache.lastErr == nil {
+	if ent := dtFileCache.entries[missing]; ent == nil || ent.lastErr == nil {
 		t.Error("读失败应记录 lastErr")
 	}
 	dtFileCache.mu.Unlock()
@@ -102,13 +102,13 @@ func TestReadDeviceTokenFileCache(t *testing.T) {
 		t.Fatalf("写文件: %v", err)
 	}
 	dtFileCache.mu.Lock()
-	dtFileCache.readAt = time.Now().Add(-deviceTokenFileTTL - time.Minute)
+	dtFileCache.entries[missing].readAt = time.Now().Add(-deviceTokenFileTTL - time.Minute)
 	dtFileCache.mu.Unlock()
 	if got := readDeviceTokenFile(missing); got != "tok-3" {
 		t.Errorf("恢复后 = %q", got)
 	}
 	dtFileCache.mu.Lock()
-	lastErr := dtFileCache.lastErr
+	lastErr := dtFileCache.entries[missing].lastErr
 	dtFileCache.mu.Unlock()
 	if lastErr != nil {
 		t.Errorf("成功后应清空 lastErr，got %v", lastErr)

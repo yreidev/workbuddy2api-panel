@@ -8,6 +8,8 @@
 package upstream
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -133,29 +135,46 @@ func (c *Client) refreshUserAgent(a *auth.Auth) string {
 }
 
 // resolveDeviceToken 解析本次请求的 X-Device-Token 取值。
-// 优先级：auth.Auth.DeviceToken（每号）> Client.DeviceToken（config 全局）> 文件兜底。
-// 三者皆空/读失败则返回空串（调用方不注入该头，优雅降级）。
+// 优先级（实时源优先，避免账号文件里落盘的陈旧静态值挡住新鲜外部令牌）：
+//  1. 按号 HTTP 推送（PUT /panel/api/accounts/{uid}/device_token）
+//  2. Client.DeviceTokenFile（外部实时单文件或按号目录 <dir>/<uid>.txt，5 秒热读；目录模式缺号绝不跨号回退）
+//  3. 全局 HTTP 推送（PUT /panel/api/device_token）
+//  4. auth.Auth.DeviceToken（账号级静态覆盖）
+//  5. Client.DeviceToken（config 全局静态兜底；当已启用按号推送且未设全局推送时不跨号兜底）
+//
+// 全部为空或未配置时返回空串（调用方不注入该头，绝不伪造）。
 func (c *Client) resolveDeviceToken(a *auth.Auth) string {
+	uid := ""
+	if a != nil {
+		uid = a.UID
+	}
+	perPush, globalPush, hasPerPush := c.resolvePushedDeviceToken(uid)
+	if perPush != "" {
+		return perPush
+	}
+	if c != nil && c.DeviceTokenFile != "" {
+		if isDeviceTokenDir(c.DeviceTokenFile) {
+			tok, _ := readDeviceTokenSource(c.DeviceTokenFile, uid)
+			return tok
+		}
+		if tok, _ := readDeviceTokenSource(c.DeviceTokenFile, uid); tok != "" {
+			return tok
+		}
+	}
+	if globalPush != "" {
+		return globalPush
+	}
 	if a != nil && a.DeviceToken != "" {
 		return a.DeviceToken
 	}
-	if c != nil && c.DeviceToken != "" {
+	if c != nil && c.DeviceToken != "" && (!hasPerPush || uid == "") {
 		return c.DeviceToken
-	}
-	if c != nil && c.DeviceTokenFile != "" {
-		return readDeviceTokenFile(c.DeviceTokenFile)
 	}
 	return ""
 }
 
-// injectDeviceToken 在 req 注入 X-Device-Token 头（仅当取到非空 token）。
-// 官方桌面端 5.11.x～5.13.x 已把图灵盾设备令牌迁入全局出站头注册表（app/main/device-token.js →
-// app/main/outbound-headers.js，作用域为 getOrigins() 第一方来源），覆盖后台请求框架（登录全步骤、
-// 刷新令牌、上报、外观、专家列表、模型目录）、AuthService（积分与签到）、全局默认 axios（容量排队）
-// 与全局 undici fetch（网页一次性登录码），内置 CLI 的对话与联网搜索亦经 internalModelRequestHeaders
-// 透传。网关在 Linux 做不出真令牌，只在使用者填了 device_token（账号 / config / 文件）时在上述全部
-// 第一方桌面端通道统一照发，没填就不发、绝不造 X-Device-Token-Error；官网网页与小程序请求不发，
-// 见 docs/official-client.md「几类请求」。
+// injectDeviceToken 在 req 注入 X-Device-Token 头（仅当取到非空外部或静态配置值）。
+// 未配置时不发，绝不凭空构造 X-Device-Token-Error；官网网页与小程序请求不发。
 func (c *Client) injectDeviceToken(req *http.Request, a *auth.Auth) {
 	if tok := c.resolveDeviceToken(a); tok != "" {
 		req.Header.Set("X-Device-Token", tok)
@@ -286,23 +305,23 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	req.Header.Set("X-Agent-Type", "main")
 	req.Header.Set("X-Agent-Runtime", agentRuntime)
 	req.Header.Set("X-Agent-Core", agentCore)
-	// 官方 axiosToFetchAdapter 对模型请求固定 setHeaderCaseInsensitive(X-Feature-Module, eh ?? "")：
-	// 桌面端主进程从未配置 featureModule，ideType/ideName 也不是 cli，eh 为 undefined，因此实际发出
-	// 空值头。独立 CLI 模式才会是 cli_local；联网搜索的 buildConversationHeaders 仅在非空时设置，
-	// 所以 searchHeaders 不带。client_name="SaaS" 旧行为保持不发。
+	// 桌面端 5.13.2 本地任务主对话携带 X-Feature-Module: local-task、X-Auth-Method: bearer 与 X-Userinfo；
+	// client_name="SaaS" 旧行为保持不发。
 	if c.attributionClientName() != "SaaS" {
-		req.Header.Set("X-Feature-Module", "")
+		req.Header.Set("X-Feature-Module", "local-task")
+		req.Header.Set("X-Auth-Method", "bearer")
+		if ui := encodeChatUserinfo(a); ui != "" {
+			req.Header.Set("X-Userinfo", ui)
+		}
 	}
 	req.Header.Set("X-Private-Data", c.privateDataValue(a))
 	req.Header.Set("X-Product", deploymentType)
 	// 用量归属头（X-Agent-Purpose / X-IDE-*）、客户端身份头（X-Client-*）与 OpenAI SDK 的对话头
-	// （Accept、X-Stainless-*）：默认都伪装官方桌面端；client_name="SaaS" 还原旧行为（见各自函数注释）。
+	// （Accept、X-Stainless-*）：默认对齐桌面端；client_name="SaaS" 还原旧行为（见各自函数注释）。
 	c.injectAttribution(req, a)
 	c.injectClientIdentity(req, a)
 	c.injectSDKHeaders(req, a)
-	// X-Device-Token：官方后台服务每次提问前现取图灵盾设备令牌加在模型请求上；网关在 Linux
-	// 做不出真令牌，只在使用者填了 device_token（账号 / config / 文件）时照发，没填就不发——
-	// 对应官方「令牌和错误码都没有时都不发」的状态，不凭空造 X-Device-Token-Error。
+	// X-Device-Token：按实时源优先注入（外部推送 / 文件或按号目录 / 静态配置），未配置时不发。
 	c.injectDeviceToken(req, a)
 	// X-Expert-Id 是官方专家插件激活时追加的内部请求头，专家团另带 X-Expert-Team-Task: true
 	// （桌面端 applyPreparedExpertSettings：expertType === "team"）；普通对话都不带。
@@ -392,6 +411,9 @@ func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
 		req.Header.Set("X-Conversation-ID", meta.ConversationID)
 	}
 	req.Header.Set("X-Conversation-Request-ID", convReqID)
+	if c.attributionClientName() != "SaaS" {
+		req.Header.Set("X-Root-Request-ID", convReqID)
+	}
 	req.Header.Set("X-Conversation-Message-ID", messageID)
 	req.Header.Set("X-Request-ID", messageID)
 	traceID := meta.TraceID
@@ -435,11 +457,34 @@ const maxBaggageBytes = 8192
 //     workbuddy.client_platform=pc；createTurnContext 经 setMissingBaggageEntries 补入
 //     codebuddy.session_id 与 workbuddy.client_platform，bindCurrentTurnContext 补入
 //     codebuddy.conversation_request_id；最终 axiosToFetchAdapter 经 W3CBaggagePropagator 写入请求头。
+//
+// encodeChatUserinfo 构造 X-Userinfo 的 base64 值（键顺序 { uin, [owner_uin], token_source: "bearer" }）。
+func encodeChatUserinfo(a *auth.Auth) string {
+	if a == nil || a.UID == "" {
+		return ""
+	}
+	type userinfoPayload struct {
+		UIN         string `json:"uin"`
+		OwnerUIN    string `json:"owner_uin,omitempty"`
+		TokenSource string `json:"token_source"`
+	}
+	p := userinfoPayload{
+		UIN:         a.UID,
+		OwnerUIN:    a.EnterpriseID,
+		TokenSource: "bearer",
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
 func buildChatBaggage(convID, convReqID string, clientSendTimeMs int64) string {
 	if clientSendTimeMs <= 0 {
 		clientSendTimeMs = time.Now().UnixMilli()
 	}
-	parts := make([]string, 0, 7)
+	parts := make([]string, 0, 8)
 	parts = append(parts, "buddyId=", "buddyName=")
 	if isLowerHex32(convReqID) {
 		parts = append(parts, "workbuddy.prompt_request_id="+convReqID)
@@ -452,6 +497,7 @@ func buildChatBaggage(convID, convReqID string, clientSendTimeMs int64) string {
 	if convReqID != "" {
 		parts = append(parts, "codebuddy.conversation_request_id="+encodeBaggageValue(convReqID))
 	}
+	parts = append(parts, "x-agent-intent=craft")
 	bag := strings.Join(parts, ",")
 	if len(bag) > maxBaggageBytes {
 		return ""

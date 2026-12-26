@@ -10,6 +10,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -741,12 +743,18 @@ type Client struct {
 	// 缺省 false（反代安全边界）；handler 在 chat 路径按请求把 clientIP 传入 ChatStream。
 	PassthroughIP bool
 
-	// DeviceToken 设备风控 Token（X-Device-Token 头）全局兜底来源：config upstream.device_token。
-	// 解析优先级：auth.Auth.DeviceToken > DeviceToken（config）> DeviceTokenFile（文件）。
+	// DeviceToken 设备令牌（X-Device-Token 头）静态全局兜底来源：config upstream.device_token。
+	// 解析优先级（实时源优先）：按号推送 API > DeviceTokenFile（单文件/按号目录）> 全局推送 API >
+	// auth.Auth.DeviceToken > DeviceToken（config 全局静态兜底）。
 	DeviceToken string
 
-	// DeviceTokenFile 设备 token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
+	// DeviceTokenFile 外部实时设备令牌路径（5 秒热读缓存，上限 4096 字节；支持单文件与按号目录 <dir>/<uid>.txt）。
 	DeviceTokenFile string
+
+	// dtPushMu 保护通过面板 API 推送的外部实时设备令牌（仅驻留进程内存，绝不落盘）。
+	dtPushMu     sync.Mutex
+	dtPushGlobal *pushedDeviceToken
+	dtPushByUID  map[string]pushedDeviceToken
 
 	// ChatBaseCN / BillingBaseCN 国内版上游 base，默认都是官方产品入口 https://www.workbuddy.cn
 	// （桌面端 product.json 的 endpoint；copilot.tencent.com 是官方的备用入口）。1.1.2 以前分别是
@@ -1164,6 +1172,8 @@ func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, a
 	if err == nil {
 		postAT = strings.TrimSpace(a.AccessTokenValue())
 		postRT = strings.TrimSpace(a.RefreshTokenValue())
+	} else if arm401Guard {
+		postRT = strings.TrimSpace(a.RefreshTokenValue())
 	}
 
 	c.refreshMu.Lock()
@@ -1188,6 +1198,16 @@ func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, a
 			}
 		} else {
 			delete(c.refresh401Guard, key)
+		}
+	} else if arm401Guard && refreshAfter401Cooldown > 0 && postRT != "" {
+		// 释放单飞锁的同时原子写入失败冷却，消除并发 401 之间滑过单飞空窗重复打 /token/refresh 的竞态。
+		if c.refresh401Fail == nil {
+			c.refresh401Fail = make(map[string]refresh401FailEntry)
+		}
+		c.refresh401Fail[key] = refresh401FailEntry{
+			rt:    postRT,
+			until: time.Now().Add(refreshAfter401Cooldown),
+			err:   err,
 		}
 	}
 	// 持锁移除 in-flight 后再写结果并关 channel，避免被唤醒方或新请求抢先再次命中刚结束的旧票据。
@@ -1366,25 +1386,19 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 	c.refreshMu.Unlock()
 
 	expBefore := authExpiresAt(a)
+	var cachedFailErr error
 	ran, leader, err := c.refreshTokenSingleFlight(a, func() bool {
+		curRT := strings.TrimSpace(a.RefreshTokenValue())
+		if fail, ok := c.refresh401Fail[key]; ok &&
+			(fail.rt == rtBefore || (curRT != "" && fail.rt == curRT)) &&
+			time.Now().Before(fail.until) {
+			cachedFailErr = fail.err
+			return false
+		}
 		cur := strings.TrimSpace(a.AccessTokenValue())
 		return cur == "" || used == "" || cur == used
 	}, true)
 	if err != nil {
-		if refreshAfter401Cooldown > 0 {
-			c.refreshMu.Lock()
-			if c.refresh401Fail == nil {
-				c.refresh401Fail = make(map[string]refresh401FailEntry)
-			}
-			if strings.TrimSpace(a.RefreshTokenValue()) == rtBefore {
-				c.refresh401Fail[key] = refresh401FailEntry{
-					rt:    rtBefore,
-					until: time.Now().Add(refreshAfter401Cooldown),
-					err:   err,
-				}
-			}
-			c.refreshMu.Unlock()
-		}
 		if leader {
 			if refreshAfter401Cooldown > 0 {
 				log.Printf("WARN: [upstream] refresh_after_401 acct=%s: 收到 401 后按需刷新失败（%s 内同刷新令牌不再重试）: %v",
@@ -1397,6 +1411,9 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 		return false, err
 	}
 	if !ran {
+		if cachedFailErr != nil {
+			return false, cachedFailErr
+		}
 		curAT := strings.TrimSpace(a.AccessTokenValue())
 		curRT := strings.TrimSpace(a.RefreshTokenValue())
 		c.refreshMu.Lock()
@@ -1597,6 +1614,10 @@ func (c *Client) refreshTokenOnce(a *auth.Auth) error {
 	res := c.refreshTokenCall(req, cn)
 	data := res.data
 	if res.err != nil {
+		if isSessionDead(res.err) {
+			log.Printf("WARN: [upstream] refresh acct=%s: 上游返回 12153 会话已吊销（rt_fp=%s；若同账号在其他客户端/工具登录刷新，旧 RT 会被挤兑作废）",
+				logfmt.Label(a.UID, a.Nickname), rtFingerprint(rtSnapshot))
+		}
 		return res.err
 	}
 	var tok struct {
@@ -1769,7 +1790,21 @@ func (c *Client) commitRefreshedTokens(a *auth.Auth, atBefore, rtSnapshot, newAT
 			c.markRefreshSaved(refreshKey(a), strings.TrimSpace(newAT))
 		}
 	}
+	if newRT != "" && newRT != rtSnapshot {
+		log.Printf("INFO: [upstream] refresh acct=%s: RT 已轮换 rt_fp=%s→%s",
+			logfmt.Label(a.UID, a.Nickname), rtFingerprint(rtSnapshot), rtFingerprint(newRT))
+	}
 	return true
+}
+
+// rtFingerprint 返回刷新令牌的 12 位 SHA-256 短指纹，用于日志关联 RT 轮换而不暴露令牌原文。
+func rtFingerprint(rt string) string {
+	rt = strings.TrimSpace(rt)
+	if rt == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(rt))
+	return hex.EncodeToString(sum[:6])
 }
 
 // refreshTokenCall 发刷新请求；国内版仅在请求尚未写出到上游连接（DNS / 拨号 / TLS 握手失败）时

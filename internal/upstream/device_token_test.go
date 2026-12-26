@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
-// device_token_test.go X-Device-Token 注入 + 文件兜底读取单测。
+// device_token_test.go X-Device-Token 注入、文件/按号目录热读与内存推送单测。
 package upstream
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,11 +20,9 @@ import (
 )
 
 // TestDeviceTokenInjected_WhenSet auth.Auth.DeviceToken 非空时，第一方桌面端全链路
-// （对话、联网搜索、后台上报/模型目录、AuthService 积分与签到、刷新令牌、容量排队、登录、
-// 网页一次性登录码）均注入 X-Device-Token；官网网页与小程序（浏览器 / 微信 web-view）不带。
+// 均注入 X-Device-Token；官网网页与小程序不带。
 func TestDeviceTokenInjected_WhenSet(t *testing.T) {
 	a := &auth.Auth{AccessToken: "at", RefreshToken: "rt", UID: "u1", DeviceToken: "tok-from-auth"}
-	// 用 server 端验证而非 RoundTripper 捕获：更贴近真实注入路径。
 	for _, tc := range []struct {
 		name     string
 		apply    func(c *Client, req *http.Request)
@@ -66,9 +65,9 @@ func TestDeviceTokenInjected_WhenSet(t *testing.T) {
 	}
 }
 
-// TestDeviceTokenNotInjected_WhenEmpty 所有来源皆空时签到请求也不注入该头。
+// TestDeviceTokenNotInjected_WhenEmpty 所有来源皆空时不注入该头。
 func TestDeviceTokenNotInjected_WhenEmpty(t *testing.T) {
-	a := &auth.Auth{AccessToken: "at", UID: "u1"} // DeviceToken 空
+	a := &auth.Auth{AccessToken: "at", UID: "u1"}
 	var got string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Get("X-Device-Token")
@@ -81,7 +80,6 @@ func TestDeviceTokenNotInjected_WhenEmpty(t *testing.T) {
 		ChatHTTP:      srv.Client(),
 		ChatBaseCN:    srv.URL,
 		BillingBaseCN: srv.URL,
-		// DeviceToken / DeviceTokenFile 皆空
 	}
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v2/billing/meter/checkin", nil)
 	c.authServiceHeaders(req, a)
@@ -95,8 +93,7 @@ func TestDeviceTokenNotInjected_WhenEmpty(t *testing.T) {
 	}
 }
 
-// TestDeviceTokenFromConfigOrFile_Overrides 优先级：auth > config > 文件。
-// auth 有值时覆盖 config；auth 空时 config 兜底；auth 与 config 皆空时读文件。
+// TestDeviceTokenFromConfigOrFile_Overrides 实时源优先：外部文件 > 账号静态 > 全局静态。
 func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "device_token")
@@ -108,16 +105,17 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 		name string
 		auth string
 		cfg  string
+		file string
 		want string
 	}{
-		{"auth_over_config", "tok-auth", "tok-config", "tok-auth"},
-		{"config_when_auth_empty", "", "tok-config", "tok-config"},
-		{"file_when_auth_and_config_empty", "", "", "tok-from-file"},
+		{"file_over_auth_and_config", "tok-auth", "tok-config", fp, "tok-from-file"},
+		{"auth_over_config_when_no_file", "tok-auth", "tok-config", "", "tok-auth"},
+		{"config_when_auth_and_file_empty", "", "tok-config", "", "tok-config"},
+		{"file_when_auth_and_config_empty", "", "", fp, "tok-from-file"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// 每个用例用独立缓存：device token 文件缓存 5 分钟，case 间会串扰。
-			save := resetDeviceTokenFileCache(fp)
+			save := resetDeviceTokenFileCache()
 			defer save()
 			a := &auth.Auth{AccessToken: "at", UID: "u1", DeviceToken: tc.auth}
 			var got string
@@ -133,7 +131,7 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 				ChatBaseCN:      srv.URL,
 				BillingBaseCN:   srv.URL,
 				DeviceToken:     tc.cfg,
-				DeviceTokenFile: fp,
+				DeviceTokenFile: tc.file,
 			}
 			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v2/billing/meter/checkin", nil)
 			c.authServiceHeaders(req, a)
@@ -149,43 +147,170 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	}
 }
 
-// TestDeviceTokenFileTooLarge 文件超过 1KB 时忽略不注入。
+// TestDeviceTokenDirStrictIsolation 目录模式下严格按 <dir>/<uid>.txt 隔离、绝不跨号回退，并拒绝非法路径 UID。
+func TestDeviceTokenDirStrictIsolation(t *testing.T) {
+	save := resetDeviceTokenFileCache()
+	defer save()
+
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "u1.txt"), []byte("v3:token-for-account-u1\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "u2"), []byte("v3:token-for-account-u2"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "default.txt"), []byte("v3:default-probe-token"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "README.md"), []byte("not-a-token"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, ".hidden.txt"), []byte("hidden"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "u3.txt.tmp"), []byte("temp"), 0o600)
+
+	c := &Client{
+		DeviceTokenFile: dir,
+		DeviceToken:     "v3:static-global-should-not-leak",
+	}
+	if _, err := c.SetPushedDeviceToken("", "v3:global-push-should-not-leak-in-dir-mode", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := c.resolveDeviceToken(&auth.Auth{UID: "u1", DeviceToken: "old-static"}); got != "v3:token-for-account-u1" {
+		t.Fatalf("u1 = %q", got)
+	}
+	if got := c.resolveDeviceToken(&auth.Auth{UID: "u2"}); got != "v3:token-for-account-u2" {
+		t.Fatalf("u2 = %q", got)
+	}
+	// 缺失账号文件的 u3 在目录模式下必须返回空，绝不回落 default.txt / 全局推送 / 静态配置。
+	if got := c.resolveDeviceToken(&auth.Auth{UID: "u3", DeviceToken: "old-u3"}); got != "" {
+		t.Fatalf("目录模式下缺号应返回空，实际 %q", got)
+	}
+	// 路径穿越 UID 必须返回空。
+	if got := c.resolveDeviceToken(&auth.Auth{UID: "../default"}); got != "" {
+		t.Fatalf("路径穿越 UID 应返回空，实际 %q", got)
+	}
+	// 无 UID 时读取显式 default.txt。
+	if got := c.resolveDeviceToken(nil); got != "v3:default-probe-token" {
+		t.Fatalf("nil auth = %q", got)
+	}
+
+	st := c.DeviceTokenStatus()
+	if st.Mode != "dir" || st.Source != "file" || !st.Ready || st.ActiveAccounts != 2 {
+		t.Fatalf("目录状态异常: %+v", st)
+	}
+	if strings.Contains(st.TokenPrefix, "account-u1") || strings.Contains(st.TokenPrefix, "account-u2") {
+		t.Fatalf("TokenPrefix 不得泄露完整正文: %q", st.TokenPrefix)
+	}
+}
+
+// TestDeviceTokenPushedAPI 验证按号推送、全局推送、优先级、TTL 过期、校验与脱敏状态。
+func TestDeviceTokenPushedAPI(t *testing.T) {
+	save := resetDeviceTokenFileCache()
+	defer save()
+
+	c := &Client{DeviceToken: "v3:static-global-fallback"}
+
+	// 非法输入均拒绝。
+	if _, err := c.SetPushedDeviceToken("", "   ", 0); !errors.Is(err, ErrDeviceTokenInvalid) {
+		t.Fatalf("空令牌应拒绝，got %v", err)
+	}
+	if _, err := c.SetPushedDeviceToken("", "v3:bad\r\nX-Injected: 1", 0); !errors.Is(err, ErrDeviceTokenInvalid) {
+		t.Fatalf("含控制字符应拒绝，got %v", err)
+	}
+	if _, err := c.SetPushedDeviceToken("", strings.Repeat("a", deviceTokenFileMaxLen+1), 0); !errors.Is(err, ErrDeviceTokenInvalid) {
+		t.Fatalf("超长令牌应拒绝，got %v", err)
+	}
+	if _, err := c.SetPushedDeviceToken("../escape", "v3:valid-token-1234567890", 0); !errors.Is(err, ErrDeviceTokenUIDInvalid) {
+		t.Fatalf("非法 UID 应拒绝，got %v", err)
+	}
+	if _, err := c.SetPushedDeviceToken("", "v3:valid-token-1234567890", 25*time.Hour); !errors.Is(err, ErrDeviceTokenTTLInvalid) {
+		t.Fatalf("超上限 TTL 应拒绝，got %v", err)
+	}
+
+	// 全局推送生效并覆盖静态兜底。
+	st, err := c.SetPushedDeviceToken("", "v3:global-pushed-secret-value-12345", 10*time.Minute)
+	if err != nil {
+		t.Fatalf("全局推送失败: %v", err)
+	}
+	if st.Mode != "push_global" || st.Source != "push" || !st.Ready || st.ExpiresAt.IsZero() {
+		t.Fatalf("全局推送状态异常: %+v", st)
+	}
+	if strings.Contains(st.TokenPrefix, "secret-value") {
+		t.Fatalf("TokenPrefix 泄露敏感正文: %q", st.TokenPrefix)
+	}
+	if got := c.resolveDeviceToken(&auth.Auth{UID: "u1"}); got != "v3:global-pushed-secret-value-12345" {
+		t.Fatalf("u1 应命中全局推送，got %q", got)
+	}
+
+	// 按号推送优先于全局推送与文件。
+	st, err = c.SetPushedDeviceToken("u1", "v3:acct-u1-pushed-secret-999999", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("按号推送失败: %v", err)
+	}
+	if st.Mode != "push_per_account" || st.ActiveAccounts != 1 {
+		t.Fatalf("按号推送状态异常: %+v", st)
+	}
+	if got := c.resolveDeviceToken(&auth.Auth{UID: "u1"}); got != "v3:acct-u1-pushed-secret-999999" {
+		t.Fatalf("u1 应命中按号推送，got %q", got)
+	}
+	// 清空全局推送后，未推送的 u2 在按号推送模式下不得回落全局静态 config。
+	c.ClearPushedDeviceToken("")
+	if got := c.resolveDeviceToken(&auth.Auth{UID: "u2"}); got != "" {
+		t.Fatalf("按号推送模式下缺号 u2 不得回落全局静态配置，got %q", got)
+	}
+
+	// TTL 过期后自动失效。
+	c.dtPushMu.Lock()
+	ent := c.dtPushByUID["u1"]
+	ent.ExpiresAt = time.Now().Add(-time.Second)
+	c.dtPushByUID["u1"] = ent
+	c.dtPushMu.Unlock()
+	if got := c.resolveDeviceToken(&auth.Auth{UID: "u1"}); got != "v3:static-global-fallback" {
+		t.Fatalf("过期后应回退静态兜底，got %q", got)
+	}
+	st = c.RefreshDeviceToken()
+	if st.Mode != "config" || st.Source != "config" {
+		t.Fatalf("刷新清除过期项后应回到 config，got %+v", st)
+	}
+
+	// ClearAll 清空全部推送项。
+	_, _ = c.SetPushedDeviceToken("u1", "v3:acct-u1-pushed-secret-999999", 0)
+	_, _ = c.SetPushedDeviceToken("", "v3:global-pushed-secret-value-12345", 0)
+	st = c.ClearAllPushedDeviceTokens()
+	if st.Mode != "config" {
+		t.Fatalf("清空后状态异常: %+v", st)
+	}
+}
+
+// TestDeviceTokenFileTooLarge 文件超过 4KB 或含换行控制字符时忽略不注入。
 func TestDeviceTokenFileTooLarge(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "device_token")
-	if err := os.WriteFile(fp, []byte(strings.Repeat("x", 2048)), 0o600); err != nil {
+	if err := os.WriteFile(fp, []byte(strings.Repeat("x", deviceTokenFileMaxLen+1)), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
-	save := resetDeviceTokenFileCache(fp)
+	save := resetDeviceTokenFileCache()
 	defer save()
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
 	c := &Client{DeviceTokenFile: fp}
 	if tok := c.resolveDeviceToken(a); tok != "" {
 		t.Errorf("resolveDeviceToken() = %q want empty (file too large)", tok)
 	}
+
+	bad := filepath.Join(dir, "bad_token")
+	if err := os.WriteFile(bad, []byte("line1\nline2"), 0o600); err != nil {
+		t.Fatalf("write bad file: %v", err)
+	}
+	c.DeviceTokenFile = bad
+	if tok := c.resolveDeviceToken(a); tok != "" {
+		t.Errorf("含内部换行的文件应拒绝注入，got %q", tok)
+	}
 }
 
 // resetDeviceTokenFileCache 替换全局 device token 文件缓存并返回恢复函数。
-// 文件缓存 5 分钟 TTL，测试间需清空避免串扰。
-func resetDeviceTokenFileCache(path string) (restore func()) {
+func resetDeviceTokenFileCache() (restore func()) {
 	dtFileCache.mu.Lock()
-	origPath := dtFileCache.path
-	origTok := dtFileCache.token
-	origRead := dtFileCache.readAt
-	origErr := dtFileCache.lastErr
-	dtFileCache.path = path
-	dtFileCache.token = ""
-	dtFileCache.readAt = time.Time{}
-	dtFileCache.lastErr = nil
+	orig := dtFileCache.entries
+	dtFileCache.entries = make(map[string]*dtFileEntry)
 	dtFileCache.mu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			dtFileCache.mu.Lock()
-			dtFileCache.path = origPath
-			dtFileCache.token = origTok
-			dtFileCache.readAt = origRead
-			dtFileCache.lastErr = origErr
+			dtFileCache.entries = orig
 			dtFileCache.mu.Unlock()
 		})
 	}
