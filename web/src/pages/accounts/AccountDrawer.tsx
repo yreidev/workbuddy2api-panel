@@ -13,7 +13,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { activeRateLimits, creditsText, livenessSummary, NOTE_MAX, rateLimitInfo, type Health } from '../../lib/accounts'
 import { acct, post } from '../../lib/api'
 import { chargeText } from '../../lib/billing'
-import { ago, dateTime, formatLatency, formatRate, formatTokenCount, fmtTok, timeMs, until } from '../../lib/format'
+import { ago, dateTime, formatLatency, formatRate, formatTokenCount, fmtTok, timeMs, untilBeijingDay } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
 import { qk, useGroups } from '../../lib/queries'
 import type { Account, BlockedModel, Overview, ProxyAccount } from '../../lib/types'
@@ -368,7 +368,7 @@ function Body({ a, health, proxy, now, busy, run, onBind, onNoteDirty, onPriorit
           <Row label={a.enterprise ? '剩余 / 分配额度' : '剩余 / 总额'}>{creditsText(a.credits, a.credits_total)}</Row>
           {a.enterprise && <p className="text-xs text-muted">企业版额度按周期重置，未用完即作废；这里只能看到分配给这个号的额度，企业池总额只有管理员可见。</p>}
           {earliest != null && earliest > now && (
-            <Row label="最早到期">{fmtTok(a.credits_earliest_remaining)} 分 · {until(earliest, now)}（{dateTime(earliest)}）</Row>
+            <Row label="最早到期">{fmtTok(a.credits_earliest_remaining)} 分 · {untilBeijingDay(earliest, now)}（{dateTime(earliest)}）</Row>
           )}
           {!!a.credits_expiring && <Row label="快过期窗口内">{fmtTok(a.credits_expiring)} 分</Row>}
         </Section>

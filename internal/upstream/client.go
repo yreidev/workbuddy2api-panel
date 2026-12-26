@@ -3098,7 +3098,7 @@ func (c *Client) UserResourceDetailedWithExpiry(a *auth.Auth, soon time.Duration
 	}
 	now := time.Now()
 	var earliestDay string // 最早一批的北京时间日期：同一天到期的合成一批，和面板「检查」一致
-	for _, p := range packs {
+	for _, p := range activeResourcePackages(packs, summary) {
 		_, left := p.capacity()
 		r := credits(left)
 		if r <= 0 {
@@ -3130,6 +3130,9 @@ func (c *Client) UserResourceDetailedWithExpiry(a *auth.Auth, soon time.Duration
 	remain, total = credits(sumLeft), credits(sumSize)
 	expiring = min(expiring, remain)
 	earliestRemaining = min(earliestRemaining, remain)
+	if earliestRemaining == 0 {
+		earliestAt = time.Time{}
+	}
 	return remain, total, expiring, earliestAt, earliestRemaining, nil
 }
 

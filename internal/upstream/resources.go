@@ -242,19 +242,61 @@ func (r resourceAccount) planBase() bool {
 	return ok || !r.global && r.PackageCode == "TCACA_code_008_cfWoLwvjU4"
 }
 
-// packageTotals 逐包合计（汇总没查到时用，官方 getPersonalUsage 的回退）：同时有几个订阅档只算排在
-// 最前的一个（excludeSuppressedPlanBase），其余包照算。官方 5.9.4 起两域都这样，5.9.3 及以前只有国内版。
-func packageTotals(packs []resourceAccount) (total, left float64) {
+// excludeSuppressedPlanBase 按官方规则压低多余订阅档：同时有几个订阅档只留排在最前的一个，
+// 其余非订阅档包全部保留。官方 5.9.4 起两域都这样，5.9.3 及以前只有国内版。
+func excludeSuppressedPlanBase(packs []resourceAccount) []resourceAccount {
 	best := -1
 	for i, p := range packs {
 		if p.planBase() && (best < 0 || planBaseAhead(p, packs[best])) {
 			best = i
 		}
 	}
+	if best < 0 {
+		return packs
+	}
+	out := make([]resourceAccount, 0, len(packs))
 	for i, p := range packs {
 		if p.planBase() && i != best {
 			continue
 		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// activeResourcePackages 选出计入余额、快过期窗口与最早到期批次的有效资源包：
+// 汇总返回了非空包代码时，仅保留汇总列出的包（排除刚升级套餐时免费包明细里仍残留的体验版等
+// 未计入汇总的包）；汇总失败或未返回有效包代码时，回退到压低多余订阅档后的逐包集合，与
+// packageTotals 保持同一口径。
+func activeResourcePackages(packs []resourceAccount, summary *resourceSummary) []resourceAccount {
+	if summary != nil {
+		var codes map[string]bool
+		for _, code := range summary.codes {
+			if code == "" {
+				continue
+			}
+			if codes == nil {
+				codes = make(map[string]bool, len(summary.codes))
+			}
+			codes[code] = true
+		}
+		if len(codes) > 0 {
+			out := make([]resourceAccount, 0, len(packs))
+			for _, p := range packs {
+				if codes[p.PackageCode] {
+					out = append(out, p)
+				}
+			}
+			return out
+		}
+	}
+	return excludeSuppressedPlanBase(packs)
+}
+
+// packageTotals 逐包合计（汇总没查到时用，官方 getPersonalUsage 的回退）：同时有几个订阅档只算排在
+// 最前的一个（excludeSuppressedPlanBase），其余包照算。官方 5.9.4 起两域都这样，5.9.3 及以前只有国内版。
+func packageTotals(packs []resourceAccount) (total, left float64) {
+	for _, p := range excludeSuppressedPlanBase(packs) {
 		t, l := p.capacity()
 		total += t
 		left += l

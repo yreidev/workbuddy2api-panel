@@ -6,7 +6,7 @@
 import { Chip, ProgressBar } from '@heroui/react'
 import { activeRateLimits, creditPercent, groupLine, isUnlimited, livenessSummary, rateLimitInfo, type Health } from '../../lib/accounts'
 import { chargeText } from '../../lib/billing'
-import { ago, dateTime, dur, formatLatency, formatRate, formatTokenCount, fmtTok, timeMs, until } from '../../lib/format'
+import { ago, dateTime, dur, formatLatency, formatRate, formatTokenCount, fmtTok, timeMs, untilBeijingDay } from '../../lib/format'
 import type { Account, ProxyAccount } from '../../lib/types'
 import { Hint } from '../../components/Hint'
 
@@ -140,7 +140,7 @@ export function RateLimitList({ a, now }: { a: Account; now: number }) {
 export function EarliestExpiry({ a, now }: { a: Account; now: number }) {
   const at = timeMs(a.credits_earliest_expiry)
   if (at == null || at <= now || !a.credits_earliest_remaining) return null
-  return <span className="text-xs leading-5 text-muted">{until(at, now)}到期 {fmtTok(a.credits_earliest_remaining)} 分</span>
+  return <span className="text-xs leading-5 text-muted">{untilBeijingDay(at, now)}到期 {fmtTok(a.credits_earliest_remaining)} 分</span>
 }
 
 export function CreditsCell({ a, poolMax, now }: { a: Account; poolMax: number; now: number }) {

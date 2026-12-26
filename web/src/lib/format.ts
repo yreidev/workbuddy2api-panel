@@ -108,6 +108,13 @@ export function dateTime(ms: number | null | undefined): string {
   })
 }
 
+const BJ_OFFSET_MS = 8 * 3600_000
+const DAY_MS = 86400_000
+
+function bjDayIndex(ms: number): number {
+  return Math.floor((ms + BJ_OFFSET_MS) / DAY_MS)
+}
+
 /** 距离某个将来时刻还有多久：「3 天后」「5 小时后」「12 分钟后」 */
 export function until(ms: number, now = Date.now()): string {
   const diff = ms - now
@@ -117,6 +124,22 @@ export function until(ms: number, now = Date.now()): string {
   const h = Math.ceil(diff / 3600000)
   if (h < 24) return h + ' 小时后'
   return Math.ceil(diff / 86400000) + ' 天后'
+}
+
+/**
+ * 积分到期倒计时：24 小时内按分钟/小时展示，跨天按北京时间自然日差展示（与到期提醒卡片同口径，
+ * 避免 Math.ceil 把 7.58 天算成 8 天）。
+ */
+export function untilBeijingDay(ms: number, now = Date.now()): string {
+  const diff = ms - now
+  if (diff <= 0) return '已到期'
+  const m = Math.ceil(diff / 60000)
+  if (m < 60) return m + ' 分钟后'
+  const h = Math.ceil(diff / 3600000)
+  if (h < 24) return h + ' 小时后'
+  const days = bjDayIndex(ms) - bjDayIndex(now)
+  if (days <= 0) return Math.floor(diff / 3600000) + ' 小时后'
+  return days + ' 天后'
 }
 
 /** 本地时间 yyyy-MM-dd HH:mm（与旧版面板的限流解封时间同格式） */
