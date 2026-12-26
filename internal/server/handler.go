@@ -195,6 +195,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.cfg.RequestLog.Begin()
 		defer func() {
 			status := obs.status
+			if status == 0 && trace.stat != nil && trace.stat.status != 0 {
+				status = trace.stat.status
+			}
 			if status == 0 {
 				status = http.StatusOK
 			}
@@ -1436,6 +1439,19 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 			status = uerr.Status
 		}
 		if uerr == nil && terr != nil {
+			if cerr := r.Context().Err(); cerr != nil && errors.Is(terr, cerr) {
+				// 客户端（或前端反代）在等上游响应头期间先取消了请求，导致出站直接返回
+				// context canceled：不是上游故障也不是账号问题——不喂 NoteFailures、
+				// 不解绑粘性、不进 rotateBackoff，也不伪造成 503 no_healthy_account。
+				var rerr *upstream.RouteError
+				if !errors.As(terr, &rerr) || !rerr.Blocked {
+					recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
+				}
+				st.status = 499
+				st.errMsg = cerr.Error()
+				st.outcome = reqlog.OutcomeInterrupted
+				return
+			}
 			// 号的线路出了问题（号的代理连不上，或号此刻被代理池拦着，见 upstream/route.go）：不是这个号的
 			// 问题，也不是上游的问题——不罚号、不喂连败，换个号再试。连不上的代理已经标成不通，绑在上面的号
 			// 不会再被选中。放在超时判定之前：连代理超时也是 net.Error 超时，不能当成上游慢而止损。
@@ -1707,8 +1723,8 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 						upstream.IsIdleWatchdog(sErr), interrupted.Frames, interrupted.Wrote, interrupted.TerminalWritten)
 					st.errMsg = sErr.Error()
 					if interrupted.Wrote {
-						// 已经向客户端写出过帧：StreamHint 补了截断终态（finish_reason=length +
-						// [DONE]），HTTP 头早已是 200，请求日志按流中途出错记。
+						// 已经向客户端写出过响应字节：HTTP 头早已是 200，StreamHint 已按需要
+						// 补发流式终态（finish_reason=length + [DONE]），请求日志按流中途出错记。
 						st.status = http.StatusBadGateway
 						st.outcome = reqlog.OutcomeStreamError
 					} else {
@@ -1726,9 +1742,17 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 						st.status = status
 						st.outcome = reqlog.OutcomeHTTPError
 					}
+				} else if interrupted != nil && !interrupted.Wrote {
+					// 客户端在收到任何流字节之前先取消了请求：人已走，且尚未确认流里没有
+					// error 帧，按 499 interrupted 记账，不提前 NoteSuccess / Commit / 绑粘性。
+					st.status = 499
+					st.outcome = reqlog.OutcomeInterrupted
+					if cerr := r.Context().Err(); cerr != nil {
+						st.errMsg = cerr.Error()
+					}
 				} else {
-					// 客户端写失败（断连）或请求 ctx 已取消：上游帧无恙，账号健康——账号侧
-					// 照常记成功（与 default 同语义），请求日志归为 Interrupted（人已走，未完成）。
+					// 客户端写失败（断连）或写出过帧后请求 ctx 被取消：上游帧无恙，账号健康——
+					// 账号侧照常记成功（与 default 同语义），请求日志归为 Interrupted（人已走，未完成）。
 					st.outcome = reqlog.OutcomeInterrupted
 					h.harness.Commit(chatMeta.ConversationRequestID, chatMeta.MessageID)
 					h.cfg.Pool.NoteSuccess(acct.UID)
@@ -1820,6 +1844,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 			writeOpenAIError(w, http.StatusBadGateway, "upstream_parse", err.Error())
 			st.status = http.StatusBadGateway
 			st.outcome = reqlog.OutcomeHTTPError
+			st.errMsg = err.Error()
 			return
 		}
 		// 标记修复（非流式）：把正文里的原生工具调用标记还原成 message.tool_calls。

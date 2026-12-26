@@ -184,10 +184,15 @@ func (h *Handler) dispatchCandidates(w http.ResponseWriter, r *http.Request, bod
 	}
 
 	if bestWriter == nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		writeOpenAIError(w, http.StatusServiceUnavailable, "no_healthy_account", "all candidate models are temporarily unavailable")
 		return
 	}
-	bestWriter.flushTo(w)
+	if r.Context().Err() == nil || bestWriter.status != 0 {
+		bestWriter.flushTo(w)
+	}
 	if bestStat != nil {
 		bestStat.attempts = totalAttempts
 		if tr := requestTraceFrom(r); tr != nil {

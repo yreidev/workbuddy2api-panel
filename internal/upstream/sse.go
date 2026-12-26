@@ -38,17 +38,18 @@ var errOrphanMarkupStream = errors.New("upstream stream contained only orphan na
 func IsOrphanMarkupError(err error) bool { return errors.Is(err, errOrphanMarkupStream) }
 
 // StreamInterruptedError 上游 SSE 流中途读失败（不是写客户端失败）：空闲看门狗
-// 到点掐流（读错误链里带 ErrIdleWatchdog）、上游连接被对端重置等。此时客户端
+// 到点掐流（读错误链里带 ErrIdleWatchdog）、上游连接被对端重置等。此时若客户端
 // 请求 ctx 仍然完好（客户端还在等），不能当成「客户端断开」处理。
 //
-// StreamHint 在客户端还在且已写出过帧时补发截断终态（finish_reason=length +
-// [DONE]，TerminalWritten=true）；还没写出任何字节时 Wrote=false，调用方仍可
-// 回普通 JSON 错误；客户端已走（请求 ctx 已取消）不补终态。
+// StreamHint 在客户端还在且已写出过任何响应字节时补发截断终态（若上游尚未发出
+// finish_reason 或 error 帧则补 finish_reason=length，并补 [DONE]，成功后置
+// TerminalWritten=true）；还没写出任何字节时 Wrote=false，调用方仍可回普通 JSON
+// 错误；客户端已走（请求 ctx 已取消）不补终态。
 type StreamInterruptedError struct {
 	Err             error // 底层读错误（空闲看门狗触发时 errors.Is(err, ErrIdleWatchdog) 为真）
 	Frames          int   // 中断前已成功透传的有效帧数
-	Wrote           bool  // 中断前是否已向客户端写出过任何字节
-	TerminalWritten bool  // 是否已补发截断终态（finish_reason=length + [DONE]）
+	Wrote           bool  // 中断前是否已向客户端写出过任何响应字节
+	TerminalWritten bool  // 是否已成功补发流式终态
 }
 
 func (e *StreamInterruptedError) Error() string { return e.Err.Error() }
@@ -581,12 +582,15 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 	var deferredTail []map[string]any
 
 	// wrote 是否已向客户端写出过任何字节：读失败时据此判断响应是否已提交（没写过
-	// 还能回普通 JSON 错误；写过只能补发 SSE 截断终态）。
-	// finishSent 是否已写出过带 finish_reason 的收尾帧；lastModel/lastCreated 取自
-	// 最近一帧，供补发的收尾帧沿用同一 model/created。
+	// 还能回普通 JSON 错误；写过只能补发 SSE 终态）。
+	// pendingSep 透传非 data 行（如注释行、event 行）后尚未结束的事件分隔符：
+	// 追加合成终态前先补齐，避免终态被吞进未换行的注释行或挂在上一条 event 下。
+	// finishSent / sawErrorFrame 记上游是否已经给出终态；lastModel/lastCreated 供
+	// 合成截断终态沿用同流字段。
 	wrote := false
+	pendingSep := ""
 	finishSent := false
-	sawErrorFrame := false // 上游已以 error 帧报错：它本身就是终态，断流时不再补 length
+	sawErrorFrame := false
 	var lastModel, lastCreated any
 
 	// writeSSE 原样写出一帧并 flush。
@@ -595,6 +599,7 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 			return werr
 		}
 		wrote = true
+		pendingSep = ""
 		if fl != nil {
 			fl.Flush()
 		}
@@ -785,13 +790,13 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 		// 计入有效帧（避免误判空流补写 "empty upstream stream"）。
 		if _, hasErr := obj["error"]; hasErr {
 			// 旁路通知（账号处置用）：原始 payload 交给观察者，透传字节不变。
-			sawErrorFrame = true
 			if o.onErrorFrame != nil {
 				o.onErrorFrame(payload)
 			}
 			if werr := writeRaw(payload); werr != nil {
 				return 0, werr
 			}
+			sawErrorFrame = true
 			return 1, nil
 		}
 		for _, ch := range repairFrame(obj) {
@@ -802,26 +807,44 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 		return 1, nil
 	}
 
+	// flushPendingSep 在写出合成 SSE 帧前补齐上一条透传行缺失的换行/空行边界，
+	// 保证合成帧始终是独立、可解析的 SSE 事件。
+	flushPendingSep := func() error {
+		if pendingSep == "" {
+			return nil
+		}
+		if _, werr := io.WriteString(w, pendingSep); werr != nil {
+			return werr
+		}
+		pendingSep = ""
+		return nil
+	}
+
 	// finishInterrupted 上游读失败（非 EOF）的收尾。上游断流不是客户端断开：
-	// 客户端还在（请求 ctx 未取消）且已经写出过帧时，补一帧 finish_reason=length
-	// 与 [DONE]，让客户端知道回答被截断、而不是流正常结束或继续干等；还没写出过
-	// 任何字节就不补（调用方还能回普通 JSON 错误）；客户端已走（请求 ctx 已取消）
-	// 也不补——人已走，补了也没人看。
+	// 客户端还在（请求 ctx 未取消）且已经写出过响应字节时，补齐事件边界并写
+	// [DONE]（若上游尚未发过 finish_reason 或 error 帧，先补一帧 finish_reason=length），
+	// 让客户端知道回答被截断而不是正常结束或继续干等；还没写出过任何字节就不补
+	// （调用方还能回普通 JSON 错误）；客户端已走（请求 ctx 已取消）也不补。
 	finishInterrupted := func(readErr error, frames int) error {
 		se := &StreamInterruptedError{Err: readErr, Frames: frames, Wrote: wrote}
 		if !wrote || (o.requestCtx != nil && o.requestCtx.Err() != nil) {
 			return se
 		}
+		if werr := flushPendingSep(); werr != nil {
+			return se
+		}
 		// 标记修复暂存的尾巴先原样回吐（与 EOF 收尾同口径，绝不吞字节）。
 		if repair != nil && repair.Enabled() {
 			if tail := repair.Flush(); tail != "" {
-				_ = writeChunk(map[string]any{
+				if werr := writeChunk(map[string]any{
 					"object": "chat.completion.chunk",
 					"choices": []any{map[string]any{
 						"index": 0,
 						"delta": map[string]any{"content": tail},
 					}},
-				}, "")
+				}, ""); werr != nil {
+					return se
+				}
 			}
 		}
 		if !finishSent && !sawErrorFrame {
@@ -832,11 +855,7 @@ func StreamHint(w http.ResponseWriter, r io.Reader, hintFn func(string) string, 
 			if lastCreated != nil {
 				src["created"] = lastCreated
 			}
-			terminal := finishOnlyFrame(src, "length")
-			if firstID != "" {
-				terminal["id"] = firstID
-			}
-			if werr := writeChunk(terminal, ""); werr != nil {
+			if werr := writeChunk(finishOnlyFrame(src, "length"), ""); werr != nil {
 				return se
 			}
 		}
@@ -873,6 +892,11 @@ readLoop:
 				return werr
 			}
 			wrote = true
+			if strings.HasSuffix(line, "\n") {
+				pendingSep = "\n"
+			} else {
+				pendingSep = "\n\n"
+			}
 			if fl != nil {
 				fl.Flush()
 			}
@@ -884,6 +908,9 @@ readLoop:
 			}
 			return finishInterrupted(err, validFrames)
 		}
+	}
+	if werr := flushPendingSep(); werr != nil {
+		return werr
 	}
 	// 标记修复的尾部收尾：流结束时仍未判定的字节一律原文回吐（绝不吞字节，未闭合
 	// 的块连起始标记一起交还）；若本流还原过调用、但上游从未给出收尾帧，补一帧

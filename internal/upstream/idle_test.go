@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -41,6 +42,25 @@ func TestMonitorBodyIdleCutoffMarksIdleWatchdog(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err=%v 应仍然 errors.Is(context.Canceled)", err)
+	}
+}
+
+// TestMonitorBodyDoesNotWrapEOFWhenFired 即使底层 Read 返回 io.EOF 时看门狗恰好触发，
+// 也不得包装正常 EOF（否则正常完成的流会被误判成断流）。
+func TestMonitorBodyDoesNotWrapEOFWhenFired(t *testing.T) {
+	m := &idleMonitoringBody{
+		rc:       io.NopCloser(strings.NewReader("")),
+		lastRead: time.Now(),
+		stopCh:   make(chan struct{}),
+		cancel:   func() {},
+	}
+	m.fired.Store(true)
+	_, err := m.Read(make([]byte, 16))
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("err=%v，应保持 io.EOF", err)
+	}
+	if IsIdleWatchdog(err) {
+		t.Fatalf("正常 io.EOF 不应被包成 ErrIdleWatchdog：%v", err)
 	}
 }
 

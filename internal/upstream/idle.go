@@ -17,7 +17,7 @@ import (
 
 // ErrIdleWatchdog 空闲看门狗到点掐流：上游静默超过 idle_timeout，cancel 的是本次
 // 请求派生的上游 ctx（chatStreamOnce 里的 reqCtx），不是客户端请求 ctx。
-// Read 遇到读错误且看门狗已触发时把它包进错误链，上层据此区分「上游停滞」与
+// Read 遇到非 EOF 读错误且看门狗已触发时把它包进错误链，上层据此区分「上游停滞」与
 // 「客户端断开」——两者都会让 Read 返回 context canceled，只看读错误分不出来。
 var ErrIdleWatchdog = errors.New("upstream idle watchdog: stream silent past idle_timeout")
 
@@ -44,9 +44,9 @@ func (b *idleMonitoringBody) Read(p []byte) (int, error) {
 		b.lastRead = time.Now()
 		b.mu.Unlock()
 	}
-	if err != nil && b.fired.Load() {
-		// 两个 %w：errors.Is(err, ErrIdleWatchdog) 与 errors.Is(err, context.Canceled)
-		// 都要成立（后者是上层超时判定在用的口径）。
+	if err != nil && !errors.Is(err, io.EOF) && b.fired.Load() {
+		// 排除正常 io.EOF，防止流刚好读完与看门狗触发竞态时把成功收尾误判成断流；
+		// 两个 %w 同时保留 ErrIdleWatchdog 与 context.Canceled（供上层超时判定沿用）。
 		return n, fmt.Errorf("%w: %w", ErrIdleWatchdog, err)
 	}
 	return n, err

@@ -82,11 +82,11 @@ Claude Code、Codex 等客户端的系统提示词里有固定模板句，可能
 
 ## 长回答（SSE 流）中途被切断、日志出现 context canceled
 
-先看是谁先断的。网关给聊天流出站请求派生的上游 ctx 在空闲看门狗到点（`upstream.idle_timeout_seconds`，默认 `300` 秒无数据）时才取消，只影响这一个上游请求；客户端请求的 ctx 只有客户端自己（或它前面的反向代理）断开才会取消。
+先看是谁先断的。网关给聊天流出站请求派生的上游 ctx 在空闲超时到点（`upstream.idle_timeout_seconds`，默认 `300` 秒无数据）时才取消，只影响这一个上游请求；客户端请求的 ctx 只有客户端自己（或它前面的反向代理）断开才会取消。
 
-- **日志写 `upstream stream interrupted ... idle_watchdog=true`**：上游静默超过 `idle_timeout_seconds`，看门狗掐流。客户端还在时会收到流尾补发的 `finish_reason: "length"` 截断终态与 `[DONE]`（见[网关与选号 · 流式输出](gateway.md#流式输出)），请求记录记 `stream_error`。长上下文复杂推理确实可能长时间无输出，可适当调大 `upstream.idle_timeout_seconds`。
-- **日志写 `rotate backoff aborted: ctx cancelled`，或请求记录是 `interrupted`**：请求的 ctx 已取消，是客户端那一侧先断开了，不是看门狗。常见原因是 Nginx / 1Panel 等反向代理的 `proxy_read_timeout` / `proxy_send_timeout` 还是默认的 60 秒，在网关之前切断了 SSE。把这两个值调到不低于 `upstream.idle_timeout_seconds`（建议 `300s` 或以上，并保持关闭 `proxy_buffering`），客户端（piagent 等）自己的请求超时 / 空闲超时也要不低于网关侧。
-- **日志写 `upstream_timeout`（503）**：请求还没收到第一帧或非流式聚合途中的上游停滞 / 超时，不会换号也不会罚号，稍后重试即可。
+- **日志写 `upstream stream interrupted ... idle_watchdog=true`**：上游静默超过 `idle_timeout_seconds`，网关掐断该流。已写出过响应字节且客户端还在时，流尾会补发截断终态（上游未给过 `finish_reason` 或 `error` 帧时补 `finish_reason: "length"`）与 `[DONE]`（见[网关与选号 · 流式输出](gateway.md#流式输出)），请求记录记 `stream_error`。长上下文复杂推理确实可能长时间无输出，可适当调大 `upstream.idle_timeout_seconds`。
+- **日志写 `request canceled by caller`、`rotate backoff aborted: ctx cancelled`，或请求记录为 `interrupted`（499）**：请求的 ctx 已取消，是客户端那一侧先断开了，不是网关超时，也不会因此惩罚健康账号。常见原因是 Nginx / 1Panel 等反向代理的 `proxy_read_timeout` / `proxy_send_timeout` 还是默认的 60 秒，在网关之前切断了连接。把这两个值调到不低于 `upstream.idle_timeout_seconds`（建议 `300s` 或以上，并保持关闭 `proxy_buffering`），客户端自己的请求超时 / 空闲超时也要不低于网关侧。
+- **日志写 `upstream_timeout`（503）**：请求还没写出首字节或非流式聚合途中的上游停滞 / 超时，不会换号也不会罚号，稍后重试即可。
 
 ## 账号被禁用了怎么恢复
 

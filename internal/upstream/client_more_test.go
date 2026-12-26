@@ -5,6 +5,7 @@
 package upstream
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -332,6 +333,20 @@ func TestChatStreamGlobalAndErrors(t *testing.T) {
 		}
 		if rt.closed != 1 {
 			t.Errorf("CloseIdleConnections 调用 %d 次，应为 1", rt.closed)
+		}
+	})
+
+	t.Run("调用方取消不清空闲池", func(t *testing.T) {
+		rt := &ctxCancelClosingRT{}
+		c := &Client{HTTP: &http.Client{Transport: rt}, ChatBaseCN: upBase}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, _, _, err := c.ChatStreamContext(ctx, upAuth(), body, "", ChatMeta{})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v，应为 context.Canceled", err)
+		}
+		if rt.closed != 0 {
+			t.Errorf("调用方取消不应清空共享空闲连接池：CloseIdleConnections 调用 %d 次", rt.closed)
 		}
 	})
 
@@ -843,3 +858,14 @@ func TestTruncate(t *testing.T) {
 		t.Errorf("超长 = %q", got)
 	}
 }
+
+type ctxCancelClosingRT struct{ closed int }
+
+func (r *ctxCancelClosingRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("unexpected")
+}
+
+func (r *ctxCancelClosingRT) CloseIdleConnections() { r.closed++ }

@@ -3,8 +3,8 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 // stream_interrupted_test.go 钉住「上游读失败 ≠ 客户端断开」：客户端请求 ctx 没取消
-// 时，StreamHint 要给已开流的客户端补 finish_reason=length 的截断终态；客户端已走
-// （请求 ctx 已取消）或还没写出过帧时不补。
+// 时，StreamHint 要给已开流的客户端补齐 SSE 边界与 finish_reason=length 截断终态；
+// 客户端已走（请求 ctx 已取消）或还没写出过字节时不补。
 package upstream
 
 import (
@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -73,8 +74,9 @@ func TestStreamHintReadErrorEmitsTruncatedTerminal(t *testing.T) {
 	if strings.Count(body, "data: [DONE]") != 1 {
 		t.Fatalf("[DONE] 应恰好一个：%q", body)
 	}
-	if !strings.Contains(body, `"id":"chatcmpl-9"`) || !strings.Contains(body, `"model":"glm-5.2"`) {
-		t.Fatalf("截断终态应沿用同流 id/model：%q", body)
+	terminalFrame := body[finishAt:doneAt]
+	if !strings.Contains(terminalFrame, `"id":"chatcmpl-9"`) || !strings.Contains(terminalFrame, `"model":"glm-5.2"`) {
+		t.Fatalf("截断终态本身应沿用同流 id/model：%q", terminalFrame)
 	}
 }
 
@@ -137,5 +139,105 @@ func TestStreamHintReadErrorAfterUpstreamFinishKeepsFinish(t *testing.T) {
 	}
 	if strings.Count(body, "data: [DONE]") != 1 {
 		t.Fatalf("[DONE] 应恰好一个：%q", body)
+	}
+}
+
+// TestStreamHintReadErrorAfterErrorFrameKeepsError 上游已发过 error 帧之后再断流：
+// 不补 finish_reason=length，只补 [DONE]。
+func TestStreamHintReadErrorAfterErrorFrameKeepsError(t *testing.T) {
+	const first = `data: {"error":{"message":"rate limit","code":"6004"}}` + "\n\n"
+	rec := httptest.NewRecorder()
+	err := StreamHint(rec, &ssePrefixThenErr{prefix: strings.NewReader(first), err: context.Canceled}, nil,
+		WithRequestContext(context.Background()))
+	var interrupted *StreamInterruptedError
+	if !errors.As(err, &interrupted) {
+		t.Fatalf("err=%T %v，应为 *StreamInterruptedError", err, err)
+	}
+	if !interrupted.Wrote || !interrupted.TerminalWritten {
+		t.Fatalf("interrupted=%+v", interrupted)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, `"finish_reason":"length"`) {
+		t.Fatalf("上游已给 error 帧时不应再补 length：%q", body)
+	}
+	if strings.Count(body, "data: [DONE]") != 1 {
+		t.Fatalf("[DONE] 应恰好一个：%q", body)
+	}
+}
+
+// TestStreamHintReadErrorAfterPartialCommentSeparatesTerminal 截断发生在未换行的 SSE
+// 注释行中间时，补发的截断终态前必须先补齐事件边界，不能被注释行吞掉。
+func TestStreamHintReadErrorAfterPartialCommentSeparatesTerminal(t *testing.T) {
+	const first = sseInterruptedFirstFrame + ": ping"
+	rec := httptest.NewRecorder()
+	err := StreamHint(rec, &ssePrefixThenErr{prefix: strings.NewReader(first), err: context.Canceled}, nil,
+		WithRequestContext(context.Background()))
+	var interrupted *StreamInterruptedError
+	if !errors.As(err, &interrupted) {
+		t.Fatalf("err=%T %v，应为 *StreamInterruptedError", err, err)
+	}
+	if !interrupted.Wrote || !interrupted.TerminalWritten {
+		t.Fatalf("interrupted=%+v", interrupted)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, ": ping\n\ndata: ") {
+		t.Fatalf("未换行的注释行后应先补齐空行再写截断终态：%q", body)
+	}
+	if !strings.Contains(body, `"finish_reason":"length"`) || strings.Count(body, "data: [DONE]") != 1 {
+		t.Fatalf("应包含独立截断终态与 [DONE]：%q", body)
+	}
+}
+
+// TestStreamHintReadErrorCommentOnlyTerminates 仅写出过 SSE 注释行（0 数据帧）时
+// 响应头已提交，Wrote=true 且应补齐空行、写截断终态与 [DONE]。
+func TestStreamHintReadErrorCommentOnlyTerminates(t *testing.T) {
+	rec := httptest.NewRecorder()
+	err := StreamHint(rec, &ssePrefixThenErr{prefix: strings.NewReader(": keepalive\n"), err: context.Canceled}, nil,
+		WithRequestContext(context.Background()))
+	var interrupted *StreamInterruptedError
+	if !errors.As(err, &interrupted) {
+		t.Fatalf("err=%T %v，应为 *StreamInterruptedError", err, err)
+	}
+	if !interrupted.Wrote || interrupted.Frames != 0 || !interrupted.TerminalWritten {
+		t.Fatalf("interrupted=%+v", interrupted)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, ": keepalive\n\ndata: ") || !strings.Contains(body, `"finish_reason":"length"`) {
+		t.Fatalf("仅注释行后断流应补齐空行并输出独立截断终态：%q", body)
+	}
+}
+
+type failAfterNWrites struct {
+	h      http.Header
+	remain int
+}
+
+func (w *failAfterNWrites) Header() http.Header {
+	if w.h == nil {
+		w.h = http.Header{}
+	}
+	return w.h
+}
+func (w *failAfterNWrites) WriteHeader(int) {}
+func (w *failAfterNWrites) Write(p []byte) (int, error) {
+	if w.remain <= 0 {
+		return 0, errors.New("write failed")
+	}
+	w.remain--
+	return len(p), nil
+}
+
+// TestStreamHintReadErrorWriteFailureDoesNotMarkTerminalWritten 补写终态时写出失败，
+// TerminalWritten 必须保持 false。
+func TestStreamHintReadErrorWriteFailureDoesNotMarkTerminalWritten(t *testing.T) {
+	w := &failAfterNWrites{remain: 1} // 只放行首帧，补写终态时失败
+	err := StreamHint(w, &ssePrefixThenErr{prefix: strings.NewReader(sseInterruptedFirstFrame), err: context.Canceled}, nil,
+		WithRequestContext(context.Background()))
+	var interrupted *StreamInterruptedError
+	if !errors.As(err, &interrupted) {
+		t.Fatalf("err=%T %v，应为 *StreamInterruptedError", err, err)
+	}
+	if !interrupted.Wrote || interrupted.TerminalWritten {
+		t.Fatalf("补写终态失败时 TerminalWritten 应为 false：%+v", interrupted)
 	}
 }
