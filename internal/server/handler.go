@@ -157,6 +157,10 @@ type Handler struct {
 	harness *session.HarnessTracker
 	// explicitIDs 按账号隔离客户端显式传入的会话 / 轮次 / 链路 ID（session/isolate.go）。进程内状态、重启清零。
 	explicitIDs *session.AccountIDIsolator
+	// gateway401 同一账号短窗口内并发 401（非 12153）只记一次连败，避免并发请求瞬间打满降权阈值。
+	err401Mu     sync.Mutex
+	err401At     map[string]time.Time
+	err401Window time.Duration
 }
 
 // NewHandler 构建 handler。
@@ -2510,12 +2514,49 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 	default:
 		// 其余（ErrClient/ErrNone）：只换号不罚（防雪崩），不喂熔断。
 		// ErrClient（未知 4xx）喂连败计数（issue #114）：连续 N 次该形态失败 →
-		// 账号临时出池（NoteFailures 达阈降权），单次/偶发不罚（不误伤）。ErrNone
-		// 到这里属防御路径（status>=400 但分类成功），语义不明不喂。
+		// 账号临时出池（NoteFailures 达阈降权），单次/偶发不罚（不误伤）。
+		// 对非 12153 的网关 401 做短窗口（5s）按账号合并，防止并发在途请求同批 401 瞬间打满降权阈值。
+		// ErrNone 到这里属防御路径（status>=400 但分类成功），语义不明不喂。
 		if kind == upstream.ErrClient {
+			if uerr != nil && uerr.Status == http.StatusUnauthorized && !h.claimGateway401Strike(uid) {
+				return
+			}
 			h.cfg.Pool.NoteFailures(uid)
 		}
 	}
+}
+
+// gateway401Window 同一账号短窗口内并发 401 合并计数时长。
+const gateway401Window = 5 * time.Second
+
+// claimGateway401Strike 报告 uid 在当前合并窗口内是否应当记入一次网关 401 连败。
+// 同一账号在窗口内并发返回多条 401 只放行首条，后续同窗 401 仍会换号但不重复累加连败计数。
+func (h *Handler) claimGateway401Strike(uid string) bool {
+	if uid == "" {
+		return true
+	}
+	win := h.err401Window
+	if win <= 0 {
+		win = gateway401Window
+	}
+	now := time.Now()
+	h.err401Mu.Lock()
+	defer h.err401Mu.Unlock()
+	if h.err401At == nil {
+		h.err401At = make(map[string]time.Time)
+	}
+	if last, ok := h.err401At[uid]; ok && now.Sub(last) < win {
+		return false
+	}
+	if len(h.err401At) > 1000 {
+		for k, ts := range h.err401At {
+			if now.Sub(ts) >= win {
+				delete(h.err401At, k)
+			}
+		}
+	}
+	h.err401At[uid] = now
+	return true
 }
 
 // ---------------------------------------------------------------------------
