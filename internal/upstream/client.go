@@ -2017,9 +2017,13 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 	}
 	prepStart := time.Now()
 	prepared := c.prepareBodyWithOpts(body, a.Realm(), OfficialBodyOpts{
-		CliVersion:     c.cliVersion(a),
-		CacheRetention: defaultCacheRetention,
-		HarnessStep:    meta.HarnessStep,
+		CliVersion:            c.cliVersion(a),
+		CacheRetention:        defaultCacheRetention,
+		HarnessStep:           meta.HarnessStep,
+		AccountUID:            a.UID,
+		ConversationID:        meta.ConversationID,
+		ConversationRequestID: meta.ConversationRequestID,
+		PromptCacheKey:        meta.PromptCacheKey,
 	})
 	prepDone := time.Now()
 	if c.globalOn(a) {
