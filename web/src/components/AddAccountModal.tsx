@@ -11,7 +11,8 @@ import {
 } from '@heroui/react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { accountName, creditsText, MANUAL_DISABLE_REASON } from '../lib/accounts'
-import { api, errorMessage, post, upload } from '../lib/api'
+import { api, ApiError, errorMessage, post, upload } from '../lib/api'
+import { accountImportForm } from '../lib/importAccounts'
 import { copyText } from '../lib/clipboard'
 import { deviceTokenMetaParts, deviceTokenModeLabel } from '../lib/deviceToken'
 import { defaultPoolOf, poolSummary } from '../lib/proxies'
@@ -366,21 +367,22 @@ function ImportPanel() {
   const [result, setResult] = useState<ImportResp | null>(null)
   const [error, setError] = useState('')
 
-  const onFile = async (file: File) => {
-    setBusy(true)
+  const onFiles = async (files: File[]) => {
     setResult(null)
     setError('')
-    const fd = new FormData()
-    fd.append('file', file)
-    fd.append('proxy_pool', poolParam(pool))
+    if (!files.length) return
+    setBusy(true)
     try {
+      const fd = accountImportForm(files, poolParam(pool))
       const r = await upload<ImportResp>('import', fd)
       setResult(r)
       void qc.invalidateQueries({ queryKey: qk.overview })
       void qc.invalidateQueries({ queryKey: qk.proxies })
       if (r.imported > 0) void qc.invalidateQueries({ queryKey: qk.packages, refetchType: 'none' })
     } catch (e) {
-      setError('导入失败：' + errorMessage(e))
+      const reason = e instanceof RangeError || (e instanceof ApiError && [400, 401, 404, 413].includes(e.status))
+        ? e.message : '未收到有效结果，请检查账号池后再重试'
+      setError('导入失败：' + reason)
     } finally {
       setBusy(false)
     }
@@ -388,6 +390,7 @@ function ImportPanel() {
 
   const errors = result?.errors ?? []
   const notes = result?.notes ?? []
+  const failed = result ? result.skipped - result.duplicates : 0
   return (
     <div className="flex flex-col gap-3">
       <p className="text-sm text-muted">选择账号池「导出凭证」得到的 JSON 文件（单个或批量都行），或 cockpit tools 导出的账号数组。网关导出的文件会原样保留企业版、国际版等信息；cockpit tools 的文件没有这些，按域名判断国内版 / 国际版。</p>
@@ -401,10 +404,10 @@ function ImportPanel() {
       <FileDropZone
         accept=".json,application/json"
         title="拖拽 JSON 凭证文件到这里"
-        hint="支持网关导出的单个／批量文件或 cockpit tools 账号数组"
-        buttonLabel="选择 JSON 文件"
+        hint="可按 ⌘ 或 Shift 多选，也可拖入多个文件。支持单对象、嵌套或连续数组。每批合计 ≤ 32 MiB；相同 UID 只保存首个成功项。"
+        buttonLabel="选择 JSON 文件（可多选）"
         busy={busy}
-        onFile={onFile}
+        onFiles={onFiles}
       />
       {error && <p className="text-sm text-danger">{error}</p>}
       {result && (
@@ -412,12 +415,14 @@ function ImportPanel() {
           <Alert.Indicator />
           <Alert.Content>
             <Alert.Title>
-              导入完成：成功 {result.imported} 个{result.skipped ? '，跳过 ' + result.skipped + ' 个' : ''}
-              {errors.length ? '，' + errors.length + ' 个出错' : ''}
+              {result.imported ? '导入完成' : '未导入账号'}：成功 {result.imported} 项
+              {failed > 0 && `，失败 ${failed} 项`}
+              {result.duplicates > 0 && `，跳过重复 ${result.duplicates} 项`}
+              {result.failed_files > 0 && `，另有 ${result.failed_files} 个文件无法读取或解析`}
             </Alert.Title>
             {(errors.length > 0 || notes.length > 0) && (
               <Alert.Description>
-                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs">
+                <ul className="mt-1 max-h-48 overflow-auto list-disc space-y-0.5 pl-4 text-xs">
                   {errors.map((e, i) => <li key={'e' + i} className="break-all">{e}</li>)}
                   {notes.map((n, i) => <li key={'n' + i} className="break-all">{n}</li>)}
                 </ul>

@@ -576,6 +576,8 @@ export interface LoginPoll {
 }
 
 export interface ImportResp {
+  duplicates: number
+  failed_files: number
   total: number
   imported: number
   skipped: number
