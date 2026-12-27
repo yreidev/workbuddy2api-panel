@@ -8,6 +8,7 @@ package pool
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"sort"
@@ -20,12 +21,35 @@ import (
 // ManualDisableReason 面板上点「禁用」写的原因。测活测通后不解除这种禁用（见 RecoverAfterLiveness）。
 const ManualDisableReason = "manual disable (panel)"
 
+var (
+	// ErrAccountChanged 重新登录落盘前原账号已被移除、替换或切换域。
+	ErrAccountChanged = errors.New("原账号已变更，请刷新后重新登录")
+	// ErrSaveAuth 凭证文件落盘失败（底层包装 auth.SaveAtomic 的详细原因）。
+	ErrSaveAuth = errors.New("保存凭证失败")
+)
+
 func (p *Pool) Disable(uid, reason string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.byUID[uid]; ok {
 		p.disableLocked(e, reason)
 	}
+}
+
+// DisableAuth 仅在池中当前凭证对象仍为 a 时禁用账号，防止并发重新登录或替换凭证后，
+// 旧在途请求的失效错误误杀新凭证。a 为 nil 或已不是当前对象时返回 false。
+func (p *Pool) DisableAuth(a *auth.Auth, reason string) bool {
+	if a == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[a.UID]
+	if !ok || e.a != a {
+		return false
+	}
+	p.disableLocked(e, reason)
+	return true
 }
 
 // NoteSessionDead 记录一次 ErrSessionDead（12153）——**不立即禁用**。
@@ -44,6 +68,25 @@ func (p *Pool) NoteSessionDead(uid string) bool {
 	if !ok {
 		return false
 	}
+	return p.noteSessionDeadLocked(e)
+}
+
+// NoteSessionDeadAuth 同 NoteSessionDead，但仅在池中当前凭证对象仍为 a 时累计并判定禁用，
+// 防止并发重新登录后的旧凭证 12153 误伤新会话。
+func (p *Pool) NoteSessionDeadAuth(a *auth.Auth) bool {
+	if a == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[a.UID]
+	if !ok || e.a != a {
+		return false
+	}
+	return p.noteSessionDeadLocked(e)
+}
+
+func (p *Pool) noteSessionDeadLocked(e *entry) bool {
 	e.sessionDeadFails++
 	if e.sessionDeadFails < sessionDeadThreshold {
 		return false
@@ -93,20 +136,27 @@ func (p *Pool) Revive(uid string) bool {
 	return true
 }
 
-// ReplaceLogin 在同一把锁下核对账号、落盘和更新内存，防止旧授权覆盖已替换或移除的账号。
+// ReplaceLogin 在同一把锁下核对账号、落盘和更新内存，防止旧授权覆盖已替换或移除的账号，
+// 并将旧凭证对象标记为已退役（阻止并发刷新写回覆写新凭证文件）。
 func (p *Pool) ReplaceLogin(old, next *auth.Auth) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if old == nil || next == nil {
+		return ErrAccountChanged
+	}
 	e := p.byUID[next.UID]
 	if e == nil || e.a != old || old.Realm() != next.Realm() {
-		return errors.New("原账号已变更，请刷新后重新登录")
+		return ErrAccountChanged
 	}
-	next.FilePath = old.FilePath
+	if old.FilePath != "" {
+		next.FilePath = old.FilePath
+	}
 	next.SetProxyBinding(old.ProxyBinding())
-	if err := next.SaveAtomic(); err != nil {
-		return errors.New("保存凭证失败，请检查账号目录权限")
+	if err := auth.ReplaceAtomic(old, next); err != nil {
+		return fmt.Errorf("%w: %w", ErrSaveAuth, err)
 	}
 	e.a = next
+	e.sessionDeadFails = 0 // 换了新会话，清掉旧会话遗留的连续 12153 计数
 	if e.disabled && (e.reason == sessionDeadReason || e.reason == "refresh session dead") {
 		p.reviveLocked(e)
 	}

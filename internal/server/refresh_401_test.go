@@ -337,3 +337,72 @@ func TestSearch401StillRejectedDebouncesRefresh(t *testing.T) {
 		t.Fatalf("2nd search (debounced): tokens=%v refreshCalls=%d, want 3 searches and 1 refresh", got, refreshCalls.Load())
 	}
 }
+
+// TestChatStaleRefresh12153DoesNotDisableReloggedAccount 验证在途请求用旧凭证触发 12153 刷新失败时，
+// 若并发重新登录已经替换为新凭证，旧请求的错误处理不得把新凭证再次禁用。
+func TestChatStaleRefresh12153DoesNotDisableReloggedAccount(t *testing.T) {
+	old := rotateBackoffBase
+	rotateBackoffBase = 0
+	t.Cleanup(func() { rotateBackoffBase = old })
+
+	fp := t.TempDir() + "/workbuddy-u-relog.json"
+	oldAcct := &auth.Auth{
+		UID:          "u-relog",
+		Nickname:     "老号",
+		AccessToken:  "at-old",
+		RefreshToken: "rt-old",
+		ExpiresAt:    time.Now().Add(-time.Minute).Unix(),
+		FilePath:     fp,
+	}
+	if err := oldAcct.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
+	p := testPoolWith(oldAcct)
+
+	var swapped atomic.Bool
+	up := &upstream.Client{
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/v2/plugin/auth/token/refresh":
+				// 模拟旧刷新在途期间，用户完成了重新登录并替换池内凭证。
+				if swapped.CompareAndSwap(false, true) {
+					nextAcct := &auth.Auth{
+						UID:          "u-relog",
+						Nickname:     "老号",
+						AccessToken:  "at-fresh",
+						RefreshToken: "rt-fresh",
+						ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+					}
+					if err := p.ReplaceLogin(oldAcct, nextAcct); err != nil {
+						t.Errorf("ReplaceLogin failed: %v", err)
+					}
+				}
+				return textResp(http.StatusUnauthorized, "application/json", `{"code":12153,"msg":"session dead"}`), nil
+			case "/v2/chat/completions":
+				if r.Header.Get("Authorization") == "Bearer at-fresh" {
+					return textResp(http.StatusOK, "text/event-stream",
+						"data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"), nil
+				}
+				return textResp(http.StatusUnauthorized, "application/json", `{"code":12153,"msg":"session dead"}`), nil
+			default:
+				return textResp(http.StatusNotFound, "application/json", `{"code":404}`), nil
+			}
+		})},
+		ChatBaseCN:    "https://fake.example",
+		BillingBaseCN: "https://fake.example",
+	}
+
+	h := NewHandler(Config{Pool: p, Upstream: up, SoftCooldown: time.Minute, RefreshSkew: 5 * time.Minute, MaxRotate: 2})
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	st, ok := p.Status("u-relog")
+	if !ok || st.Disabled {
+		t.Fatalf("重登后的新凭证不应被旧刷新 12153 禁用: ok=%v st=%+v", ok, st)
+	}
+	if cur := p.AuthByUID("u-relog"); cur == nil || cur.AccessTokenValue() != "at-fresh" {
+		t.Fatalf("池中应保留重登后的新凭证，got %+v", cur)
+	}
+}

@@ -4,8 +4,8 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  accountHealth, accountName, activeRateLimits, batchLivenessModels, batchParam, batchSummary, blockedLabel, cardSortKey, checkinNotice, creditPercent, creditsText, cstDay, filterAccounts, groupLine, isFrozen,
-  livenessModels, livenessSummary, MAX_PRIORITY, MIN_PRIORITY, namesOf, NO_GROUP, normalizeRaccoonCredentialInput, normalizeTraeDeviceIdInput, notesOf, parseCardSort, poolCredits,
+  accountHealth, accountName, activeRateLimits, batchLivenessModels, batchParam, batchSummary, blockedLabel, cardSortKey, checkinNotice, creditPercent, creditsText, cstDay, filterAccounts, groupLine, isFrozen, isSessionExpired,
+  livenessModels, livenessSummary, MANUAL_DISABLE_REASON, MAX_PRIORITY, MIN_PRIORITY, namesOf, NO_GROUP, normalizeRaccoonCredentialInput, normalizeTraeDeviceIdInput, notesOf, parseCardSort, poolCredits,
   providerCheckinDoneToday, providerCheckinSummary, raccoonMobileRewardDone, rateLimitInfo, relabel, sortAccounts, summarizeAccountStates, summarizeWorkBuddyByRealm,
   supportsProviderCheckin, supportsRaccoonMobileReward,
 } from './accounts'
@@ -501,5 +501,13 @@ describe('负优先级、优先级排序与分域统计 / 分页辅助', () => {
     expect(adaptivePoolPollMs(10, 5000)).toBe(5000)
     expect(adaptivePoolPollMs(50, 5000)).toBe(15_000)
     expect(adaptivePoolPollMs(200, 5000)).toBe(30_000)
+  })
+
+  it('仅会话彻底失效导致的禁用判定为需重新登录', () => {
+    expect(isSessionExpired({ disabled: true, disabled_reason: '12153 session dead' })).toBe(true)
+    expect(isSessionExpired({ disabled: true, disabled_reason: 'refresh session dead' })).toBe(true)
+    expect(isSessionExpired({ disabled: true, disabled_reason: MANUAL_DISABLE_REASON })).toBe(false)
+    expect(isSessionExpired({ disabled: true, disabled_reason: 'account restricted by upstream (11140 request illegal)' })).toBe(false)
+    expect(isSessionExpired({ disabled: false, disabled_reason: '12153 session dead' })).toBe(false)
   })
 })

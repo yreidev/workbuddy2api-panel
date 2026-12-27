@@ -203,7 +203,7 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 				lastErr = err
 				var ue *upstream.Error
 				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-					h.cfg.Pool.Disable(acct.UID, "refresh session dead")
+					h.cfg.Pool.DisableAuth(acct, "refresh session dead")
 				} else if !upstream.IsRouteError(err) {
 					h.cfg.Pool.NoteError(acct.UID) // 号的代理连不上不罚号
 				}
@@ -259,8 +259,9 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 				if errors.As(rerr, &rue) && rue.Kind == upstream.ErrSessionDead {
 					h.cfg.Pool.Release(acct.UID)
 					lastErr = rerr
-					h.cfg.Pool.Disable(acct.UID, "refresh session dead")
-					log.Printf("WARN: [server] search refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
+					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+						log.Printf("WARN: [server] search refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
+					}
 					if !rotateBackoff(i, ctx) {
 						break
 					}
@@ -301,7 +302,7 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 		} else if f := h.searchStop(ue); f != nil {
 			return nil, f
 		} else if searchPenalized(ue.Kind) {
-			h.applyErrorPolicy(acct.UID, ue.Kind, ue.Msg, "", ue)
+			h.applyErrorPolicyFor(acct, acct.UID, ue.Kind, ue.Msg, "", ue)
 			if ue.Kind == upstream.ErrWafBlock {
 				if _, stop := h.noteWafBlock(acct.UID, tried, "", realm); stop {
 					break // 出口 IP 被 WAF 拦了，别的出口也没有号能接：换号不换 IP（同对话）
