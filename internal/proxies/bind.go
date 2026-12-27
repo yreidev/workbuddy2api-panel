@@ -34,6 +34,32 @@ func (r *Registry) TrackInto(a *auth.Auth, pool string) {
 	r.track(a, true, pool)
 }
 
+// ReplaceAuth 原账号重新登录后交接凭证指针：若该号已在代理池里，保留代理池当前的权威绑定 acc.b
+// （防止覆盖重登与交接间隙内并发完成的改绑），仅切换 acc.a 并在绑定不一致时同步写回新凭证文件；
+// 尚未登记的号回落到 Track(a, false)。
+func (r *Registry) ReplaceAuth(a *auth.Auth) {
+	if a == nil {
+		return
+	}
+	tracked := false
+	_ = r.change(func(t *tx) error {
+		acc := r.accounts[a.UID]
+		if acc == nil {
+			return nil
+		}
+		tracked = true
+		acc.a = a
+		acc.realm = a.Realm()
+		if a.ProxyBinding() != acc.b {
+			t.touch(acc)
+		}
+		return nil
+	})
+	if !tracked {
+		r.Track(a, false)
+	}
+}
+
 func (r *Registry) track(a *auth.Auth, isNew bool, pool string) {
 	realm, b, hint := a.Realm(), a.ProxyBinding(), a.TakeProxyURL()
 	_ = r.change(func(t *tx) error {

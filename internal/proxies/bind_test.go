@@ -6,6 +6,7 @@ package proxies
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -454,5 +455,58 @@ func TestCheckProxyAndMarkDue(t *testing.T) {
 	tr.mu.Unlock()
 	if expiredDue {
 		t.Fatal("已到期代理不应被 MarkDue 排入重测")
+	}
+}
+
+// TestReplaceAuthPreservesConcurrentBind 验证重新登录落盘与代理池交接之间若发生并发改绑，
+// ReplaceAuth 保留代理池当前权威绑定并同步写回新凭证文件，不回退到旧绑定。
+func TestReplaceAuthPreservesConcurrentBind(t *testing.T) {
+	tr := newReg(t)
+	p1 := tr.pool(t, PoolInput{Name: "主池"})
+	ids := tr.add(t, p1, "http://u:p@h1:1", "http://u:p@h2:2")
+
+	oldAuth := tr.acct(t, "u1", "cn")
+	tr.Track(oldAuth, false)
+	if _, err := tr.Bind([]string{"u1"}, BindTarget{Proxy: ids[0]}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ReplaceLogin 拷贝旧绑定 ids[0] 到 nextAuth、落盘并退役 oldAuth。
+	nextAuth := &auth.Auth{
+		UID:          "u1",
+		AccessToken:  "at-new",
+		RefreshToken: "rt-new",
+		ExpiresAt:    1900000000,
+		Domain:       "copilot.tencent.com",
+		FilePath:     oldAuth.FilePath,
+	}
+	nextAuth.SetProxyBinding(oldAuth.ProxyBinding())
+	if err := auth.ReplaceAtomic(oldAuth, nextAuth); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. 交接前发生并发改绑到 ids[1]（oldAuth 已退役，跳过写盘，但代理池已记录新绑定 ids[1]）。
+	if _, err := tr.Bind([]string{"u1"}, BindTarget{Proxy: ids[1]}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. ReplaceAuth 切换指针并保留 ids[1]，同步写回 nextAuth 文件。
+	tr.ReplaceAuth(nextAuth)
+	if b := tr.Binding("u1"); b.ID != ids[1] || !b.Manual {
+		t.Fatalf("代理池应保留并发改绑的 %q，got %+v", ids[1], b)
+	}
+	if b := nextAuth.ProxyBinding(); b.ID != ids[1] || !b.Manual {
+		t.Fatalf("新凭证内存绑定应同步为 %q，got %+v", ids[1], b)
+	}
+	raw, err := os.ReadFile(nextAuth.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, err := auth.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := disk.ProxyBinding(); b.ID != ids[1] || !b.Manual {
+		t.Fatalf("新凭证磁盘绑定应同步为 %q，got %+v", ids[1], b)
 	}
 }

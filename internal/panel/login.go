@@ -266,7 +266,9 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	var proxyView proxies.AccountView
 	if p.cfg.Proxies != nil {
-		if sess.target != nil || existing || sess.pool == proxies.NoPool {
+		if sess.target != nil {
+			p.cfg.Proxies.ReplaceAuth(a)
+		} else if existing || sess.pool == proxies.NoPool {
 			p.cfg.Proxies.Track(a, false)
 		} else {
 			p.cfg.Proxies.TrackInto(a, sess.pool) // 占的代理没了就在这个池（没选池就是默认池）里重新分
@@ -332,9 +334,11 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	delete(p.logins, state)
 	p.loginMu.Unlock()
 	stillDisabled := false
+	disabledReason := ""
 	if sess.target != nil {
 		if st, ok := p.cfg.Pool.Status(acct.UID); ok {
 			stillDisabled = st.Disabled
+			disabledReason = st.DisabledReason
 		}
 		log.Printf("panel: 原账号已重新登录 uid=%s nickname=%q realm=%s still_disabled=%v", acct.UID, acct.Nickname, sess.realm, stillDisabled)
 	} else {
@@ -354,6 +358,9 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	if stillDisabled {
 		resp["still_disabled"] = true
+		if disabledReason != "" {
+			resp["disabled_reason"] = disabledReason
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

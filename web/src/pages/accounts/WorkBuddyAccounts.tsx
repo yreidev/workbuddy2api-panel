@@ -179,6 +179,7 @@ export function WorkBuddyAccounts({ filterKey, data, fetchedAt, status: controll
   const tasksAcct = tasksOf ? accountByUid.get(tasksOf) ?? null : null
   const livenessAcct = livenessOf ? accountByUid.get(livenessOf) ?? null : null
   const reloginAcct = reloginOf ? accountByUid.get(reloginOf) ?? null : null
+  const closeRelogin = useCallback(() => setReloginOf(null), [])
 
   const tiles: { id: StatusFilter; label: string; value: number; color?: string }[] = [
     { id: 'all', label: workBuddyOnly ? '全部账号' : '全部', value: summaryCounts.total },
@@ -426,7 +427,7 @@ export function WorkBuddyAccounts({ filterKey, data, fetchedAt, status: controll
       />
       <TasksModal uid={tasksOf} name={tasksAcct ? accountName(tasksAcct) : tasksOf?.slice(0, 16) || ''} onClose={() => setTasksOf(null)} />
       <LivenessModal account={livenessAcct} onClose={() => setLivenessOf(null)} />
-      <AddAccountModal open={!!reloginAcct} mode="relogin" account={reloginAcct ?? undefined} onClose={() => setReloginOf(null)} />
+      <AddAccountModal open={!!reloginAcct} mode="relogin" account={reloginAcct ?? undefined} onClose={closeRelogin} />
       <BindProxyModal uids={bindUids} onClose={() => setBindUids(null)} />
       {confirmEl}
     </>

@@ -1144,6 +1144,9 @@ func (c *Client) RefreshTokenIfNeeded(a *auth.Auth, within time.Duration) (bool,
 }
 
 func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, arm401Guard bool) (bool, bool, error) {
+	if a.IsRetired() {
+		return false, false, errors.New("refresh skipped: auth retired")
+	}
 	key := refreshKey(a)
 	c.refreshMu.Lock()
 	if c.refreshInFlight == nil {
@@ -1163,22 +1166,26 @@ func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, a
 	c.refreshMu.Unlock()
 
 	err := c.refreshTokenOnce(a)
-	if err != nil && isSessionDead(err) && adoptNewerTokensFromDisk(a) {
+	if err != nil && isSessionDead(err) && !a.IsRetired() && adoptNewerTokensFromDisk(a) {
 		// 跨进程竞态：磁盘 RT 已被别的进程 rotate 过，用新 RT 再试一次。
+		// 已退役对象禁止采纳磁盘新凭证，防止把并发重新登录写盘的新会话令牌读回来消费。
 		err = c.refreshTokenOnce(a)
 	}
 
+	retired := a.IsRetired()
 	var postAT, postRT string
-	if err == nil {
-		postAT = strings.TrimSpace(a.AccessTokenValue())
-		postRT = strings.TrimSpace(a.RefreshTokenValue())
-	} else if arm401Guard {
-		postRT = strings.TrimSpace(a.RefreshTokenValue())
+	if !retired {
+		if err == nil {
+			postAT = strings.TrimSpace(a.AccessTokenValue())
+			postRT = strings.TrimSpace(a.RefreshTokenValue())
+		} else if arm401Guard {
+			postRT = strings.TrimSpace(a.RefreshTokenValue())
+		}
 	}
 
 	c.refreshMu.Lock()
 	delete(c.refreshInFlight, key)
-	if err == nil {
+	if !retired && err == nil {
 		delete(c.refresh401Fail, key)
 		if arm401Guard && refreshAfter401RejectCooldown > 0 && postAT != "" {
 			if c.refresh401Guard == nil {
@@ -1199,7 +1206,7 @@ func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, a
 		} else {
 			delete(c.refresh401Guard, key)
 		}
-	} else if arm401Guard && refreshAfter401Cooldown > 0 && postRT != "" {
+	} else if !retired && arm401Guard && refreshAfter401Cooldown > 0 && postRT != "" {
 		// 释放单飞锁的同时原子写入失败冷却，消除并发 401 之间滑过单飞空窗重复打 /token/refresh 的竞态。
 		if c.refresh401Fail == nil {
 			c.refresh401Fail = make(map[string]refresh401FailEntry)
@@ -1526,9 +1533,9 @@ func isSessionDead(err error) bool {
 
 // adoptNewerTokensFromDisk 在 refresh 失败后读回 auth 文件：若磁盘 RT 与内存不同
 // （另一进程已刷新并写回），采纳磁盘 token 并返回 true，供调用方重试一次。
-// 读文件失败、解析失败、RT 一致均返回 false（不改内存状态），保持失败语义。
+// 读文件失败、解析失败、RT 一致或当前对象已退役均返回 false（不改内存状态），保持失败语义。
 func adoptNewerTokensFromDisk(a *auth.Auth) bool {
-	if a.FilePath == "" {
+	if a == nil || a.FilePath == "" || a.IsRetired() {
 		return false
 	}
 	raw, err := os.ReadFile(a.FilePath)
@@ -1536,24 +1543,10 @@ func adoptNewerTokensFromDisk(a *auth.Auth) bool {
 		return false
 	}
 	disk, err := auth.Parse(raw)
-	if err != nil || strings.TrimSpace(disk.RefreshToken) == "" {
+	if err != nil {
 		return false
 	}
-	a.Lock()
-	defer a.Unlock()
-	if disk.RefreshToken == a.RefreshToken {
-		return false
-	}
-	// 单调性守卫：若内存与磁盘都有明确到期时间且磁盘更早，说明磁盘是此前写盘失败遗留的旧凭证，绝不倒退回旧 RT。
-	if a.ExpiresAt > 0 && disk.ExpiresAt > 0 && disk.ExpiresAt < a.ExpiresAt {
-		return false
-	}
-	a.AccessToken = disk.AccessToken
-	a.RefreshToken = disk.RefreshToken
-	if disk.ExpiresAt > 0 {
-		a.ExpiresAt = disk.ExpiresAt
-	}
-	return true
+	return a.AdoptDiskTokens(disk)
 }
 
 // refreshTokenOnce 是单次刷新本体（调用方 RefreshToken 已保证同账号串行）。
@@ -1781,7 +1774,7 @@ func (c *Client) commitRefreshedTokens(a *auth.Auth, atBefore, rtSnapshot, newAT
 		a.ExpiresAt = time.Now().Add(time.Duration(expiresIn) * time.Second).Unix()
 	}
 	a.Unlock()
-	if a.FilePath != "" {
+	if a.FilePath != "" && !a.IsRetired() {
 		if serr := a.SaveAtomic(); serr != nil {
 			c.clearRefreshSaved(refreshKey(a))
 			log.Printf("ERR: [upstream] refresh acct=%s: 新令牌写盘失败（重启后可能触发旧 refreshToken 重放失效）: %v",

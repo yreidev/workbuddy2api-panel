@@ -569,8 +569,10 @@ export interface LoginPoll {
   proxy?: ProxyAccount
   /** 号原来就在号池里，沿用了原来的代理绑定 */
   proxy_kept?: boolean
-  /** 原账号重新登录成功后仍处于禁用状态（如手动禁用保留，需手动解冻恢复选号） */
+  /** 原账号重新登录成功后仍处于禁用状态（如手动禁用或上游限制保留） */
   still_disabled?: boolean
+  /** 仍处于禁用状态时的禁用原因 */
+  disabled_reason?: string
 }
 
 export interface ImportResp {

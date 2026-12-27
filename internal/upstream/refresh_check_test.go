@@ -13,7 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 )
@@ -220,4 +222,119 @@ func TestLoginGlobalSnapshotFailureIgnored(t *testing.T) {
 	if n := f.count(http.MethodGet, "/v2/plugin/accounts"); n != 1 {
 		t.Errorf("应取账号列表 1 次，实际 %d", n)
 	}
+}
+
+// TestRefreshRetiredDoesNotAdoptDiskToken 验证已退役旧凭证遇 12153 时不会从磁盘采纳并发重登
+// 刚落盘的新令牌并二次刷新消耗它；未退役对象原有的跨进程磁盘采纳恢复能力保持不变。
+func TestRefreshRetiredDoesNotAdoptDiskToken(t *testing.T) {
+	t.Run("退役对象不采纳新登录令牌", func(t *testing.T) {
+		fp := filepath.Join(t.TempDir(), "workbuddy-u-retire.json")
+		oldAuth := &auth.Auth{
+			UID:          "u-retire",
+			AccessToken:  "at-old",
+			RefreshToken: "rt-old",
+			ExpiresAt:    time.Now().Add(time.Minute).Unix(),
+			Domain:       "dom.example",
+			FilePath:     fp,
+		}
+		if err := oldAuth.SaveAtomic(); err != nil {
+			t.Fatal(err)
+		}
+		var calls atomic.Int32
+		c := &Client{
+			HTTP: &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == refreshTestPath {
+					if calls.Add(1) == 1 {
+						nextAuth := &auth.Auth{
+							UID:          "u-retire",
+							AccessToken:  "at-relogin",
+							RefreshToken: "rt-relogin",
+							ExpiresAt:    time.Now().Add(2 * time.Hour).Unix(),
+							Domain:       "dom.example",
+							FilePath:     fp,
+						}
+						if err := auth.ReplaceAtomic(oldAuth, nextAuth); err != nil {
+							t.Errorf("ReplaceAtomic 失败: %v", err)
+						}
+						return jsonResp(http.StatusUnauthorized, `{"code":12153,"msg":"session dead"}`), nil
+					}
+					return jsonResp(http.StatusOK, `{"code":0,"data":{"accessToken":"at-stolen","refreshToken":"rt-stolen","expiresIn":3600}}`), nil
+				}
+				return jsonResp(http.StatusNotFound, `{}`), nil
+			})},
+			ChatBaseCN:    "https://chat.example",
+			BillingBaseCN: "https://bill.example",
+		}
+		if err := c.RefreshToken(oldAuth); err == nil {
+			t.Fatal("旧凭证 12153 应返回错误而非二次刷新")
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("已退役对象不得采纳磁盘新令牌再次刷新，实际请求 %d 次", got)
+		}
+		if oldAuth.RefreshTokenValue() != "rt-old" {
+			t.Fatalf("已退役对象不得采纳新 RT，got %q", oldAuth.RefreshTokenValue())
+		}
+		raw, err := os.ReadFile(fp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		disk, err := auth.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if disk.RefreshToken != "rt-relogin" {
+			t.Fatalf("磁盘应保持重登新 RT，got %q", disk.RefreshToken)
+		}
+	})
+
+	t.Run("未退役对象保留跨进程磁盘采纳能力", func(t *testing.T) {
+		fp := filepath.Join(t.TempDir(), "workbuddy-u-cross.json")
+		a := &auth.Auth{
+			UID:          "u-cross",
+			AccessToken:  "at-old",
+			RefreshToken: "rt-old",
+			ExpiresAt:    time.Now().Add(time.Minute).Unix(),
+			Domain:       "dom.example",
+			FilePath:     fp,
+		}
+		if err := a.SaveAtomic(); err != nil {
+			t.Fatal(err)
+		}
+		var calls atomic.Int32
+		c := &Client{
+			HTTP: &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case refreshTestPath:
+					if calls.Add(1) == 1 {
+						// 模拟另一进程更新了同一凭证文件（当前对象未退役）。
+						peer := &auth.Auth{
+							UID:          "u-cross",
+							AccessToken:  "at-peer",
+							RefreshToken: "rt-peer",
+							ExpiresAt:    time.Now().Add(2 * time.Hour).Unix(),
+							Domain:       "dom.example",
+							FilePath:     fp,
+						}
+						if err := peer.SaveAtomic(); err != nil {
+							t.Errorf("peer SaveAtomic 失败: %v", err)
+						}
+						return jsonResp(http.StatusUnauthorized, `{"code":12153,"msg":"session dead"}`), nil
+					}
+					return jsonResp(http.StatusOK, `{"code":0,"data":{"accessToken":"at-recovered","refreshToken":"rt-recovered","expiresIn":3600}}`), nil
+				case "/v2/plugin/account":
+					return jsonResp(http.StatusOK, `{"code":0,"data":{"uid":"u-cross"}}`), nil
+				default:
+					return jsonResp(http.StatusNotFound, `{}`), nil
+				}
+			})},
+			ChatBaseCN:    "https://chat.example",
+			BillingBaseCN: "https://bill.example",
+		}
+		if err := c.RefreshToken(a); err != nil {
+			t.Fatalf("未退役对象应采纳磁盘新令牌重试成功: %v", err)
+		}
+		if got := calls.Load(); got != 2 || a.RefreshTokenValue() != "rt-recovered" {
+			t.Fatalf("跨进程采纳重试异常: calls=%d rt=%q", got, a.RefreshTokenValue())
+		}
+	})
 }

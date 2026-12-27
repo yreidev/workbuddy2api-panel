@@ -162,6 +162,29 @@ func ReplaceAtomic(old, next *Auth) error {
 	return nil
 }
 
+// AdoptDiskTokens 若当前凭证对象尚未退役，且磁盘凭证带有不同的 refreshToken（且到期时间不倒退），
+// 在锁内原子采纳磁盘令牌三元组并返回 true。已退役对象一律返回 false，阻止旧刷新读取并消耗并发重登的新令牌。
+func (a *Auth) AdoptDiskTokens(disk *Auth) bool {
+	if a == nil || disk == nil || strings.TrimSpace(disk.RefreshToken) == "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.retired || disk.RefreshToken == a.RefreshToken {
+		return false
+	}
+	// 单调性守卫：若内存与磁盘都有明确到期时间且磁盘更早，说明磁盘是此前写盘失败遗留的旧凭证，绝不倒退回旧 RT。
+	if a.ExpiresAt > 0 && disk.ExpiresAt > 0 && disk.ExpiresAt < a.ExpiresAt {
+		return false
+	}
+	a.AccessToken = disk.AccessToken
+	a.RefreshToken = disk.RefreshToken
+	if disk.ExpiresAt > 0 {
+		a.ExpiresAt = disk.ExpiresAt
+	}
+	return true
+}
+
 // AccessTokenValue 加锁读取 AccessToken（出站请求头一律经此取值，勿直读字段）。
 //
 // 为什么必须加锁：RefreshToken 在 a.mu 内改写 AccessToken/RefreshToken/Domain/ExpiresAt

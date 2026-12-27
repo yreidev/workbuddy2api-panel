@@ -175,19 +175,34 @@ func TestStatusDisabledReasonClearedByRevive(t *testing.T) {
 func TestReplaceLoginConcurrencyGuards(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "workbuddy-u1.json")
-	p := New("")
+	stateFP := filepath.Join(dir, "state.json")
+	p := New(stateFP)
+	defer p.Close()
 	oldAuth := &auth.Auth{UID: "u1", AccessToken: "at-old", RefreshToken: "rt-old", FilePath: fp}
 	if err := oldAuth.SaveAtomic(); err != nil {
 		t.Fatal(err)
 	}
 	p.Add(oldAuth)
-	// 先累计 2 次 12153（距阈值还差 1 次，账号未禁用）。
+	// 先累计 2 次 12153（距阈值还差 1 次，账号未禁用）并落盘，验证重登清零会同步置 dirty 落盘。
 	p.NoteSessionDead("u1")
 	p.NoteSessionDead("u1")
+	p.Flush()
 
 	nextAuth := &auth.Auth{UID: "u1", AccessToken: "at-new", RefreshToken: "rt-new", FilePath: filepath.Join(dir, "ignored.json")}
 	if err := p.ReplaceLogin(oldAuth, nextAuth); err != nil {
 		t.Fatalf("ReplaceLogin 失败: %v", err)
+	}
+	if !p.dirty.Load() {
+		t.Fatal("清零旧会话 12153 计数后应标记 dirty 以便持久化")
+	}
+	p.Flush()
+	pReload := New(stateFP)
+	defer pReload.Close()
+	pReload.Add(&auth.Auth{UID: "u1", AccessToken: "at-new"})
+	for i := 1; i <= 2; i++ {
+		if pReload.NoteSessionDead("u1") {
+			t.Fatalf("重启恢复后第 %d 次 12153 不应触发禁用（旧计数应已清零持久化）", i)
+		}
 	}
 	if nextAuth.FilePath != fp {
 		t.Fatalf("应沿用原文件路径 %q，got %q", fp, nextAuth.FilePath)
