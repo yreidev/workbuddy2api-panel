@@ -7,6 +7,7 @@
 package pool
 
 import (
+	"errors"
 	"log"
 	"slices"
 	"sort"
@@ -88,6 +89,31 @@ func (p *Pool) Revive(uid string) bool {
 	if !ok {
 		return false
 	}
+	p.reviveLocked(e)
+	return true
+}
+
+// ReplaceLogin 在同一把锁下核对账号、落盘和更新内存，防止旧授权覆盖已替换或移除的账号。
+func (p *Pool) ReplaceLogin(old, next *auth.Auth) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e := p.byUID[next.UID]
+	if e == nil || e.a != old || old.Realm() != next.Realm() {
+		return errors.New("原账号已变更，请刷新后重新登录")
+	}
+	next.FilePath = old.FilePath
+	next.SetProxyBinding(old.ProxyBinding())
+	if err := next.SaveAtomic(); err != nil {
+		return errors.New("保存凭证失败，请检查账号目录权限")
+	}
+	e.a = next
+	if e.disabled && (e.reason == sessionDeadReason || e.reason == "refresh session dead") {
+		p.reviveLocked(e)
+	}
+	return nil
+}
+
+func (p *Pool) reviveLocked(e *entry) {
 	e.disabled = false
 	e.paused = false // 解冻是全清：暂停选号一并解除
 	e.until = time.Time{}
@@ -100,7 +126,6 @@ func (p *Pool) Revive(uid string) bool {
 	e.retryCount = 0
 	e.breakerUntil = time.Time{}
 	p.dirty.Store(true)
-	return true
 }
 
 // Pause 暂停选号：账号退出选号候选，但**照常参与**签到 / 活跃上报 / 保活 / 余额刷新。

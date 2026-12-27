@@ -364,6 +364,57 @@ func TestLoginPollBadAccount(t *testing.T) {
 }
 
 // 国内版个人号成功（开启 checkin_on_add）：落盘 cn、进池、签到一次、查余额，会话删除。
+func TestAccountRelogin(t *testing.T) {
+	for _, tc := range []struct {
+		name, uid, reason string
+		removed, disabled bool
+		code              int
+	}{
+		{"同号恢复", "original", "12153 session dead", false, false, 200},
+		{"保留手动禁用", "original", pool.ManualDisableReason, false, true, 200},
+		{"错号拒绝", "other", "refresh session dead", false, true, 409},
+		{"移除后不重建", "original", "refresh session dead", true, false, 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, up, dir := newLoginPanel(t)
+			a := &auth.Auth{UID: "original", AccessToken: "old", FilePath: dir + "/custom.json"}
+			if err := a.SaveAtomic(); err != nil {
+				t.Fatal(err)
+			}
+			p.cfg.Pool.Add(a)
+			p.cfg.Pool.SetNote(a.UID, "备注")
+			p.cfg.Pool.Disable(a.UID, tc.reason)
+			loginRouteState(up, loginCNHost, "relogin", "https://auth.example/login")
+			loginRouteToken(up, loginCNHost, `{"accessToken":"new","refreshToken":"new-refresh","expiresIn":3600,"domain":"copilot.tencent.com"}`)
+			loginRouteAccount(up, loginCNHost, fmt.Sprintf(`{"uid":%q}`, tc.uid))
+			autoWantCode(t, postJSON(t, p, "/panel/api/accounts/original/relogin", `{"realm":"global"}`), 200)
+			if tc.removed {
+				p.cfg.Pool.Remove(a.UID)
+			}
+			autoWantCode(t, loginPollState(p, "relogin"), tc.code)
+			autoWantCode(t, loginPollState(p, "relogin"), 404)
+			files, err := os.ReadDir(dir)
+			if err != nil || len(files) != 1 || files[0].Name() != "custom.json" {
+				t.Fatal("凭证文件异常")
+			}
+			if tc.removed {
+				if p.cfg.Pool.AuthByUID(a.UID) != nil {
+					t.Fatal("已移除账号被重新加入")
+				}
+				return
+			}
+			st := mustStatus(t, p, a.UID)
+			if st.Note != "备注" || st.Disabled != tc.disabled {
+				t.Fatal("账号状态异常")
+			}
+			got := p.cfg.Pool.AuthByUID(a.UID)
+			if tc.code == 200 && got.AccessToken != "new" || tc.code != 200 && got != a {
+				t.Fatal("凭证更新异常")
+			}
+		})
+	}
+}
+
 func TestLoginPollCNPersonalSuccess(t *testing.T) {
 	p, up, dir := newLoginPanel(t)
 	p.cfg.Live = livecfg.New(livecfg.Snapshot{CheckinOnAdd: true})

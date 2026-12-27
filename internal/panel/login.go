@@ -86,6 +86,15 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 			pool = reqBody.Pool
 		}
 	}
+	var target *auth.Auth
+	if uid := r.PathValue("uid"); uid != "" {
+		target = p.cfg.Pool.AuthByUID(uid)
+		if target == nil {
+			writeErr(w, http.StatusNotFound, "原账号已移除")
+			return
+		}
+		realm = target.Realm()
+	}
 	// 顺手回收过期会话，防"开弹窗走开"的 state 滞留；它们在代理池里占的位子先放掉，下面才占得到。
 	p.loginMu.Lock()
 	var stale []string
@@ -102,7 +111,12 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 	hold, proxy := "", ""
 	if p.cfg.Proxies != nil {
 		var err error
-		if hold, proxy, err = p.cfg.Proxies.HoldForLogin(pool, realm); err != nil {
+		if target != nil {
+			proxy, _, _, err = p.cfg.Proxies.RouteAccount(target.UID)
+		} else {
+			hold, proxy, err = p.cfg.Proxies.HoldForLogin(pool, realm)
+		}
+		if err != nil {
 			writeProxyErr(w, err)
 			return
 		}
@@ -114,7 +128,7 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.loginMu.Lock()
-	p.logins[st.State] = loginSession{created: time.Now(), realm: realm, trace: st.Trace, pool: pool, hold: hold, proxy: proxy}
+	p.logins[st.State] = loginSession{target: target, created: time.Now(), realm: realm, trace: st.Trace, pool: pool, hold: hold, proxy: proxy}
 	p.loginMu.Unlock()
 	log.Printf("panel: 发起 OAuth 添加账号 realm=%s（state=%s...）", realm, st.State[:min(8, len(st.State))])
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": st.AuthURL, "state": st.State, "realm": realm})
@@ -171,6 +185,21 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if sess.target != nil {
+		p.loginMu.Lock()
+		_, active := p.logins[state]
+		delete(p.logins, state)
+		p.loginMu.Unlock()
+		if !active || time.Since(sess.created) > loginTTL {
+			writeErr(w, http.StatusConflict, "授权已结束，请重新发起登录")
+			return
+		}
+		defer p.releaseLogin(sess.hold)
+		if acct.UID != sess.target.UID || acct.EnterpriseID != sess.target.EnterpriseID {
+			writeErr(w, http.StatusConflict, "登录的账号或企业与原账号不符，未更新凭证")
+			return
+		}
+	}
 	// 凭证落盘（嵌套形，与 auths/ 目录既有格式一致）→ 热加载进池。
 	if err := os.MkdirAll(p.cfg.AuthDir, 0o755); err != nil {
 		writeErr(w, http.StatusInternalServerError, "mkdir auth dir: "+err.Error())
@@ -214,12 +243,19 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 			a.SetProxyBinding(auth.ProxyBinding{ID: sess.proxy})
 		}
 	}
-	if err := a.SaveAtomic(); err != nil {
-		writeErr(w, http.StatusInternalServerError, "save auth: "+err.Error())
-		return
+	if sess.target != nil {
+		if err := p.cfg.Pool.ReplaceLogin(sess.target, a); err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+	} else {
+		if err := a.SaveAtomic(); err != nil {
+			writeErr(w, http.StatusInternalServerError, "save auth: "+err.Error())
+			return
+		}
+		p.cfg.Pool.Add(a)
+		p.cfg.Pool.Revive(acct.UID) // 全新登录 = 人工恢复口径：清掉旧号遗留的禁用/冷却/熔断
 	}
-	p.cfg.Pool.Add(a)
-	p.cfg.Pool.Revive(acct.UID) // 全新登录 = 人工恢复口径：清掉旧号遗留的禁用/冷却/熔断
 	var proxyView proxies.AccountView
 	if p.cfg.Proxies != nil {
 		if existing || sess.pool == proxies.NoPool {
@@ -227,7 +263,9 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		} else {
 			p.cfg.Proxies.TrackInto(a, sess.pool) // 占的代理没了就在这个池（没选池就是默认池）里重新分
 		}
-		p.releaseLogin(sess.hold)
+		if sess.target == nil {
+			p.releaseLogin(sess.hold)
+		}
 		proxyView = p.cfg.Proxies.AccountViews()[acct.UID]
 	}
 
@@ -239,7 +277,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	total := int64(0)
 	if proxyView.Blocked != "" {
 		checkinMsg = "先不签到：" + proxyView.Blocked
-	} else {
+	} else if sess.target == nil {
 		if sess.realm == "global" {
 			// 注册激活（幂等）：region required 时自动补地区（白名单首个，HK）后重新激活。
 			// 失败不阻断登录结果（auth 已落盘），只在返回字段里体现。
@@ -274,7 +312,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if proxyView.Blocked == "" {
+	if proxyView.Blocked == "" && sess.target == nil {
 		if rm, tt, expiring, earliestAt, earliestRemaining, err := p.cfg.Upstream.UserResourceDetailedWithExpiry(a, p.expiringSoonWindow()); err == nil {
 			remain, total = rm, tt
 			p.cfg.Pool.ReenableIfCredits(acct.UID, rm, tt)
