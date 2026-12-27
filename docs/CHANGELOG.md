@@ -8,6 +8,19 @@
 
 条目按「新增 / 变更 / 弃用 / 移除 / 修复 / 安全」分组。面板的更新提醒读的就是这份文件，发版规则见[发版与版本号](releasing.md)。
 
+## [1.16.2-beta.7] - 2026-12-27
+
+预发布测试版，在 `1.16.2-beta.6` 的基础上补齐 OAuth 登录全链路外部 `X-Device-Token` 注入与落盘、桌面端 `5.13.x` 对话请求体扩展字段以及换号缓存键与跨重启搜索会话隔离（围绕 [#38](https://github.com/yreidev/workbuddy2api-panel/issues/38) 的纯协议与调度层持续对齐，仍保持轻量 Alpine 3.20 镜像且不含任何闭源组件）。向下兼容 `1.16.1` 与此前 `1.16.2-beta.*`，升级后不用改配置，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.2-beta.7`（`linux/amd64` 与 `linux/arm64`），固定下载链接与 `latest` 仍指向 `1.16.1`；面板更新通道为 `prerelease` 时可检测并一键更新本版本。
+
+### 变更
+
+- **OAuth 登录全链路注入外部 `X-Device-Token` 并随凭证落盘**：统一面板登录与命令行登录（`cmd/login` / `login.sh`）的外部设备令牌解析，支持可选环境变量 `CODEBUDDY_LOGIN_DEVICE_TOKEN` / `CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE`（上限 4096 字节）并在未设置时自动复用 `upstream.device_token_file`、面板推送与 `upstream.device_token`，覆盖发起授权、轮询换票与取账号全步骤；登录成功后同步将所用 `device_token` 写入账号文件，已有账号重登且未配置外部实时源时保留原值不误清，详见[配置](configuration.md#环境变量)。
+- **对齐桌面端 `5.13.2` / `5.13.4`（内置 CLI `2.185.0`）对话请求体扩展字段**：`extra_vars.harnessMetadata` 新增按账号与会话稳定派生的 UUIDv7 `contextWindowId`（换号自动隔离），`extra_vars` 补齐 `interactionType: "prompt"` 并将末尾为 `tool` / `assistant` 等续步消息时的 `initiator` 补为 `"agent"`，`reasoning_summary: "auto"` 触发条件扩展支持驼峰 `reasoningEffort` 与 `thinking.type: "enabled"`（`disabled` 不触发）；客户端已显式自带的字段均原样保留（新字段组合尚未经真实账号在线回归，未确认），详见[官方客户端对照](official-client.md)。
+
+### 修复
+
+- 补齐多账号池换号时的隔离死角：客户端显式携带 `prompt_cache_key` 时，首次归属账号原样透传、换到其他账号时按账号独立派生稳定 UUIDv7（含重启后历史归属防护，仍绝不给未带该键的请求自动新增）；联网搜索在携带显式 `X-Conversation-ID` 时同步接入历史用号记录，补齐网关重启后的跨账号会话隔离，详见[网关与选号](gateway.md#会话粘性)。
+
 ## [1.16.2-beta.6] - 2026-12-26
 
 预发布测试版，在 `1.16.2-beta.3` 的基础上新增全局弹窗公告与公告中心、外部设备令牌按号目录热读与鉴权推送 API、并发 401 短窗合并与入池节拍优化，并保持轻量 Alpine 3.20 双架构镜像（不含任何闭源组件）。向下兼容 `1.16.1` 与此前 `1.16.2-beta.*`，升级后不用改配置，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.2-beta.6`（`linux/amd64` 与 `linux/arm64`），固定下载链接与 `latest` 仍指向 `1.16.1`；面板更新通道为 `prerelease` 时可检测并一键更新本版本。
