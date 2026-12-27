@@ -94,3 +94,38 @@ func TestAccountIDIsolatorTurnAndTraceID(t *testing.T) {
 		small.TurnID("u1", fmt.Sprintf("r-%d", i))
 	}
 }
+
+func TestAccountIDIsolatorCacheKey(t *testing.T) {
+	now := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
+	iso := NewAccountIDIsolator()
+	iso.now = func() time.Time { return now }
+
+	if got := iso.CacheKey("u1", "ck-client", nil); got != "ck-client" {
+		t.Fatalf("u1 首次使用应原样透传 prompt_cache_key，got %q", got)
+	}
+	if got := iso.CacheKey("u1", "ck-client", nil); got != "ck-client" {
+		t.Fatalf("u1 续聊应继续原样透传 prompt_cache_key，got %q", got)
+	}
+	k2a := iso.CacheKey("u2", "ck-client", nil)
+	k2b := iso.CacheKey("u2", "ck-client", nil)
+	k3 := iso.CacheKey("u3", "ck-client", nil)
+	if k2a == "ck-client" || !uuidV7Dashed.MatchString(k2a) || k2a != k2b || k3 == k2a || k3 == "ck-client" {
+		t.Fatalf("换号后 prompt_cache_key 必须按号稳定隔离: u2=%q/%q u3=%q", k2a, k2b, k3)
+	}
+
+	// 跨重启：历史用号为 u1，u2 不得复用原始 clientKey。
+	restarted := NewAccountIDIsolator()
+	restarted.now = func() time.Time { return now }
+	if got := restarted.CacheKey("u2", "ck-restart", []string{"u1"}); got == "ck-restart" || !uuidV7Dashed.MatchString(got) {
+		t.Fatalf("重启后历史号为 u1，u2 不得复用原始 prompt_cache_key: %q", got)
+	}
+	if got := restarted.CacheKey("u1", "ck-restart", []string{"u1"}); got != "ck-restart" {
+		t.Fatalf("历史归属号 u1 回来应继续原样透传: %q", got)
+	}
+
+	// nil 与空串安全。
+	var nilIso *AccountIDIsolator
+	if nilIso.CacheKey("u1", "ck", nil) != "ck" || iso.CacheKey("u1", "", nil) != "" {
+		t.Fatal("nil 或空串处理异常")
+	}
+}

@@ -179,6 +179,47 @@ func (a *AccountIDIsolator) TraceID(uid, clientID string) string {
 	return ""
 }
 
+// CacheKey 按账号隔离客户端显式传入的 prompt_cache_key：
+// 首次使用的账号原样透传；换到其他账号（或重启后 priorUIDs 显示此前另有账号用过该键）
+// 则按 (uid, clientKey) 稳定分配独立的带连字符 UUID v7，绝不跨账号共享同一缓存键。
+func (a *AccountIDIsolator) CacheKey(uid, clientKey string, priorUIDs []string) string {
+	if clientKey == "" {
+		return ""
+	}
+	if a == nil || uid == "" {
+		return clientKey
+	}
+	now := a.clock()
+	ownerKey := isoKey("cachekey", clientKey)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.owners == nil {
+		a.owners = map[[32]byte]isoEntry{}
+	}
+	if a.perAcct == nil {
+		a.perAcct = map[[32]byte]isoEntry{}
+	}
+	e, ok := a.owners[ownerKey]
+	if !ok || !now.Before(e.exp) {
+		owner := uid
+		for _, p := range priorUIDs {
+			if p != "" && p != uid {
+				owner = p
+				break
+			}
+		}
+		a.putLocked(a.owners, ownerKey, isoEntry{val: owner, exp: now.Add(convIDTTL)}, now)
+		if owner == uid {
+			return clientKey
+		}
+	} else if e.val == uid {
+		e.exp = now.Add(convIDTTL)
+		a.owners[ownerKey] = e
+		return clientKey
+	}
+	return a.perAccountIDLocked("cachekey", uid, clientKey, true, convIDTTL, now)
+}
+
 func (a *AccountIDIsolator) perAccountIDLocked(kind, uid, clientID string, dashed bool, ttl time.Duration, now time.Time) string {
 	k := isoKey(kind, uid, clientID)
 	if e, ok := a.perAcct[k]; ok && now.Before(e.exp) {

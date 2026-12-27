@@ -53,6 +53,7 @@ func TestAnalyzeRequestMatchesLegacy(t *testing.T) {
 		want := RequestAnalysis{
 			Key:            ExtractKey([]byte(b)),
 			ConversationID: ResolveConversationID([]byte(b)),
+			PromptCacheKey: extractPromptCacheKey([]byte(b)),
 			Conv:           ParseConversation([]byte(b)),
 			Turn:           ParseTurn([]byte(b)),
 			HasImage:       HasImagePart([]byte(b)),

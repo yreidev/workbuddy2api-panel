@@ -24,6 +24,7 @@ import (
 type RequestAnalysis struct {
 	Key            string       // 同 ExtractKey
 	ConversationID string       // 同 ResolveConversationID
+	PromptCacheKey string       // 客户端显式传入的顶层 prompt_cache_key（无则为空）
 	Conv           Conversation // 同 ParseConversation
 	Turn           Turn         // 同 ParseTurn
 	HasImage       bool         // 同 HasImagePart
@@ -47,6 +48,7 @@ func AnalyzeRequest(body []byte) RequestAnalysis {
 		return RequestAnalysis{
 			Key:            ExtractKey(body),
 			ConversationID: ResolveConversationID(body),
+			PromptCacheKey: extractPromptCacheKey(body),
 			Conv:           ParseConversation(body),
 			Turn:           ParseTurn(body),
 			HasImage:       HasImagePart(body),
@@ -69,9 +71,10 @@ func AnalyzeRequest(body []byte) RequestAnalysis {
 		convID = strOrEmpty(v.ConversationIDCa)
 	}
 
+	promptCacheKey := strOrEmpty(v.PromptCacheKey)
 	key := convID
 	if key == "" {
-		key = strOrEmpty(v.PromptCacheKey)
+		key = promptCacheKey
 	}
 	if key == "" {
 		if !hasUserIDParts(v.Metadata, v.UserID) {
@@ -82,10 +85,21 @@ func AnalyzeRequest(body []byte) RequestAnalysis {
 	return RequestAnalysis{
 		Key:            key,
 		ConversationID: convID,
+		PromptCacheKey: promptCacheKey,
 		Conv:           parseConversationMessages(v.Messages),
 		Turn:           parseTurnMessages(v.Messages),
 		HasImage:       hasImagePartMessages(v.Messages),
 	}
+}
+
+func extractPromptCacheKey(body []byte) string {
+	var p struct {
+		PromptCacheKey any `json:"prompt_cache_key"`
+	}
+	if json.Unmarshal(body, &p) != nil {
+		return ""
+	}
+	return strOrEmpty(p.PromptCacheKey)
 }
 
 // hasUserIDParts 同 hasUserIDKey（metadata.user_id 或顶层 user_id 非空字符串）。

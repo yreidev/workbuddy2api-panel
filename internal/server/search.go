@@ -226,9 +226,14 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 			h.cfg.Pool.Release(acct.UID)
 			return nil, &searchFailure{status: http.StatusForbidden, code: "target_not_allowed", msg: errDispatchDenied.Error()}
 		}
-		// 每次选定账号后按账号隔离会话/轮次 ID（同号内 401 刷新重试复用，换号绝不复用上一账号的 ID）。
+		// 每次选定账号后按账号隔离会话/轮次 ID（同号内 401 刷新重试复用，换号绝不复用上一账号的 ID；
+		// 重启后若 sessions.json 记录此前已有别的账号服务过该显式会话，同样不复用原值）。
+		var priorConvUIDs []string
+		if meta.ConversationID != "" && h.cfg.Session != nil {
+			priorConvUIDs = h.cfg.Session.WarmUIDs(meta.ConversationID)
+		}
 		acctMeta := upstream.ChatMeta{
-			ConversationID:        h.explicitIDs.ConversationID(acct.UID, meta.ConversationID, nil),
+			ConversationID:        h.explicitIDs.ConversationID(acct.UID, meta.ConversationID, priorConvUIDs),
 			ConversationRequestID: h.explicitIDs.TurnID(acct.UID, meta.ConversationRequestID),
 		}
 		if acctMeta.ConversationID == "" {

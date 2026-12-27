@@ -1218,9 +1218,14 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	//     harnessMetadata.previous.conversationMessageId，避免向上游暴露跨账号多号池轮换特征。
 	inboundTurnID := strings.TrimSpace(r.Header.Get("X-Conversation-Request-ID"))
 	inboundTraceID := strings.TrimSpace(r.Header.Get("X-Trace-ID"))
+	inboundCacheKey := sa.PromptCacheKey
 	var priorConvUIDs []string
 	if convID != "" && h.cfg.Session != nil {
 		priorConvUIDs = h.cfg.Session.WarmUIDs(sessKey)
+	}
+	var priorCacheKeyUIDs []string
+	if inboundCacheKey != "" && h.cfg.Session != nil {
+		priorCacheKeyUIDs = h.cfg.Session.WarmUIDs(sessKey)
 	}
 	type acctMetaState struct {
 		meta         upstream.ChatMeta
@@ -1247,6 +1252,9 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 				MessageID:      session.NewUUIDv7Hex(),
 			},
 			turnScope: turnScope,
+		}
+		if inboundCacheKey != "" {
+			ms.meta.PromptCacheKey = h.explicitIDs.CacheKey(uid, inboundCacheKey, priorCacheKeyUIDs)
 		}
 		switch {
 		case inboundTurnID != "":
