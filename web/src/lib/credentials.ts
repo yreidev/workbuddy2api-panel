@@ -20,7 +20,8 @@ export const stamp = (d: Date) => `${d.getFullYear()}${pad(d.getMonth() + 1)}${p
 export type CredentialFormat = 'gateway' | 'cockpit'
 
 function optionalText(value: unknown) {
-  return typeof value === 'string' && value.trim() ? value : undefined
+  const trimmed = typeof value === 'string' ? value.trim() : ''
+  return trimmed || undefined
 }
 
 // 只投影导入端识别的字段，不能把代理地址、设备凭证或其他原始数据透传出去。

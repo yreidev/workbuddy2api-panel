@@ -11,8 +11,8 @@ import {
 } from '@heroui/react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { accountName, creditsText, MANUAL_DISABLE_REASON } from '../lib/accounts'
-import { api, ApiError, errorMessage, post, upload } from '../lib/api'
-import { accountImportForm } from '../lib/importAccounts'
+import { api, errorMessage, post, upload } from '../lib/api'
+import { accountImportForm, annotateImportMessage } from '../lib/importAccounts'
 import { copyText } from '../lib/clipboard'
 import { deviceTokenMetaParts, deviceTokenModeLabel } from '../lib/deviceToken'
 import { defaultPoolOf, poolSummary } from '../lib/proxies'
@@ -365,12 +365,15 @@ function ImportPanel() {
   const [busy, setBusy] = useState(false)
   const [pool, setPool] = useState(DEFAULT_POOL)
   const [result, setResult] = useState<ImportResp | null>(null)
+  const [fileNames, setFileNames] = useState<string[]>([])
   const [error, setError] = useState('')
 
   const onFiles = async (files: File[]) => {
     setResult(null)
     setError('')
     if (!files.length) return
+    const names = files.map((f) => f.name)
+    setFileNames(names)
     setBusy(true)
     try {
       const fd = accountImportForm(files, poolParam(pool))
@@ -380,9 +383,7 @@ function ImportPanel() {
       void qc.invalidateQueries({ queryKey: qk.proxies })
       if (r.imported > 0) void qc.invalidateQueries({ queryKey: qk.packages, refetchType: 'none' })
     } catch (e) {
-      const reason = e instanceof RangeError || (e instanceof ApiError && [400, 401, 404, 413].includes(e.status))
-        ? e.message : '未收到有效结果，请检查账号池后再重试'
-      setError('导入失败：' + reason)
+      setError('导入失败：' + annotateImportMessage(errorMessage(e), names))
     } finally {
       setBusy(false)
     }
@@ -390,7 +391,7 @@ function ImportPanel() {
 
   const errors = result?.errors ?? []
   const notes = result?.notes ?? []
-  const failed = result ? result.skipped - result.duplicates : 0
+  const failed = result ? Math.max(0, result.skipped - (result.duplicates ?? 0)) : 0
   return (
     <div className="flex flex-col gap-3">
       <p className="text-sm text-muted">选择账号池「导出凭证」得到的 JSON 文件（单个或批量都行），或 cockpit tools 导出的账号数组。网关导出的文件会原样保留企业版、国际版等信息；cockpit tools 的文件没有这些，按域名判断国内版 / 国际版。</p>
@@ -423,8 +424,8 @@ function ImportPanel() {
             {(errors.length > 0 || notes.length > 0) && (
               <Alert.Description>
                 <ul className="mt-1 max-h-48 overflow-auto list-disc space-y-0.5 pl-4 text-xs">
-                  {errors.map((e, i) => <li key={'e' + i} className="break-all">{e}</li>)}
-                  {notes.map((n, i) => <li key={'n' + i} className="break-all">{n}</li>)}
+                  {errors.map((e, i) => <li key={'e' + i} className="break-all">{annotateImportMessage(e, fileNames)}</li>)}
+                  {notes.map((n, i) => <li key={'n' + i} className="break-all">{annotateImportMessage(n, fileNames)}</li>)}
                 </ul>
               </Alert.Description>
             )}

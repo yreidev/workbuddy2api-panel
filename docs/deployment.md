@@ -180,7 +180,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o credit     ./cmd/credit
 
 用了[代理池](proxy.md)时，第 1 步还可以选池：登录请求本身就走池里分到的代理，新号绑在这个代理上。
 
-也可以在同一个对话框里导入 JSON，失败项会逐条列出：账号池「导出凭证」得到的文件（企业版、国际版等信息原样保留，适合备份或迁到另一台网关），或 cockpit tools 导出的账号（没有企业 ID，按域名判断国内版 / 国际版）。
+也可以在同一个对话框里导入 JSON，失败项会逐条列出：账号池「导出凭证」得到的文件（企业版、国际版等信息原样保留，适合备份或迁到另一台网关；需要导出给 Cockpit 使用时也可在导出弹窗切为 Cockpit 格式，见[导出到 Cockpit](cockpit-export.md)），或 cockpit tools 导出的账号（没有企业 ID，按域名判断国内版 / 国际版）。
 
 在 WorkBuddy「导入 JSON」里，macOS 可按住 ⌘ 点选或用 Shift 连选，也可从 Finder 一次拖入多个文件。选择后立即上传；扩展名或文件类型不符的文件会提示并忽略。每批最多 1000 个文件、合计 32 MiB，最多 50000 项，数组最多嵌套 32 层。接口仍用 `POST /panel/api/import`，每个文件各传一个同名 `file` 字段，共用一次代理池选择。
 

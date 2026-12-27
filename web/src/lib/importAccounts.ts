@@ -12,3 +12,12 @@ export function accountImportForm(files: File[], pool: string): FormData {
   form.append('proxy_pool', pool)
   return form
 }
+
+/** 在浏览器本地把服务端返回的「文件 N」对应标注回原文件名，便于定位具体出错文件且不向服务端上传原文件名。 */
+export function annotateImportMessage(msg: string, fileNames: readonly string[]): string {
+  if (!fileNames.length) return msg
+  return msg.replace(/文件 (\d+)/g, (match, raw) => {
+    const name = fileNames[Number(raw) - 1]
+    return name ? `${match}（${name}）` : match
+  })
+}
