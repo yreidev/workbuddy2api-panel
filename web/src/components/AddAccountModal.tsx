@@ -77,17 +77,17 @@ function loginNotes(d: LoginPoll): string[] {
   return [proxy, d.checkin_message].filter((s): s is string => !!s)
 }
 
-export function AddAccountModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function AddAccountModal({ open, onClose, account }: { account?: { uid: string; nickname?: string; realm?: string }; open: boolean; onClose: () => void }) {
   return (
     <Modal.Backdrop isOpen={open} onOpenChange={(v) => { if (!v) onClose() }}>
       <Modal.Container size="md" placement="auto">
         <Modal.Dialog>
           <Modal.CloseTrigger />
           <Modal.Header>
-            <Modal.Heading>添加账号</Modal.Heading>
+            <Modal.Heading>{account ? '重新登录' : '添加账号'}</Modal.Heading>
           </Modal.Header>
           {/* 每次打开都是新的一轮：关闭时卸载内容，登录轮询随之停止 */}
-          {open && <AddAccountBody onClose={onClose} />}
+          {open && (account ? <LoginPanel realm={account.realm || 'cn'} account={account} onClose={onClose} /> : <AddAccountBody onClose={onClose} />)}
         </Modal.Dialog>
       </Modal.Container>
     </Modal.Backdrop>
@@ -241,7 +241,7 @@ function DeviceTokenBanner() {
   )
 }
 
-function LoginPanel({ realm, onClose }: { realm: string; onClose: () => void }) {
+function LoginPanel({ realm, onClose, account }: { account?: { uid: string; nickname?: string }; realm: string; onClose: () => void }) {
   const qc = useQueryClient()
   const [pool, setPool] = useState(DEFAULT_POOL)
   const [session, setSession] = useState<LoginStart | null>(null)
@@ -275,7 +275,7 @@ function LoginPanel({ realm, onClose }: { realm: string; onClose: () => void }) 
     setStarting(true)
     setStartError('')
     try {
-      setSession(await post<LoginStart>('login/start', { realm, pool: poolParam(pool) }))
+      setSession(await post<LoginStart>(account ? `accounts/${encodeURIComponent(account.uid)}/relogin` : 'login/start', { realm, pool: poolParam(pool) }))
     } catch (e) {
       setStartError(errorMessage(e))
     } finally {
@@ -289,7 +289,7 @@ function LoginPanel({ realm, onClose }: { realm: string; onClose: () => void }) 
       <Alert status="success">
         <Alert.Indicator />
         <Alert.Content>
-          <Alert.Title>已添加 {done.nickname || done.uid}{done.realm === 'global' ? '（国际版）' : ''}</Alert.Title>
+          <Alert.Title>{account ? '已重新登录' : '已添加'} {done.nickname || done.uid}{done.realm === 'global' ? '（国际版）' : ''}</Alert.Title>
           <Alert.Description>
             账号已载入池中{credits}
             {notes.map((n) => <span key={n} className="block break-all">{n}</span>)}
@@ -317,7 +317,7 @@ function LoginPanel({ realm, onClose }: { realm: string; onClose: () => void }) 
             <Alert.Indicator />
             <Alert.Content>
               <Alert.Title>授权失败</Alert.Title>
-              <Alert.Description>{errorMessage(poll.error)}（关闭后重新添加）</Alert.Description>
+              <Alert.Description>{errorMessage(poll.error)}（请关闭后重试）</Alert.Description>
             </Alert.Content>
           </Alert>
         ) : (
@@ -330,13 +330,14 @@ function LoginPanel({ realm, onClose }: { realm: string; onClose: () => void }) 
   return (
     <div className="flex flex-col gap-4">
       {realm === 'cn' && <DeviceTokenBanner />}
-      {realm === 'global' && <p className="text-sm text-muted">国际版登录后，网关自动完成注册地区、激活与试用额度领取（如开启「添加后立即签到」也会同步尝试签到）。</p>}
-      <PoolPicker
+      {account && <p className="text-sm">请用原账号「{account.nickname || account.uid}」（{realm === 'global' ? '国际版' : '国内版'}）授权。登录其他账号不会覆盖原记录。</p>}
+      {!account && realm === 'global' && <p className="text-sm text-muted">国际版登录后，网关自动完成注册地区、激活与试用额度领取（如开启「添加后立即签到」也会同步尝试签到）。</p>}
+      {!account && <PoolPicker
         value={pool}
         onChange={setPool}
         realm={realm}
         description="登录请求就走池里分到的代理，登录成功后新号绑在它上面；原来就在号池里的号沿用原来的绑定。"
-      />
+      />}
       {startError && <p className="text-sm text-danger">{startError}</p>}
       <div>
         <BusyButton variant="primary" busy={starting} onPress={() => void start()}>获取授权链接</BusyButton>

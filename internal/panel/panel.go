@@ -177,6 +177,7 @@ const loginTTL = 15 * time.Minute
 
 // loginSession 进行中的 OAuth 会话：创建时刻 + realm（cn/global，用于落盘与端点切换）。
 type loginSession struct {
+	target  *auth.Auth // 重新登录绑定原账号，普通添加为 nil
 	created time.Time
 	realm   string              // "cn" / "global"，缺省 cn
 	trace   upstream.LoginTrace // 这次登录的链路（发起授权时生成，轮询、取账号沿用）
@@ -238,6 +239,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("PUT /panel/api/accounts/{uid}/device_token", p.withAuth(p.accountDeviceTokenPush))
 	p.mux.HandleFunc("DELETE /panel/api/accounts/{uid}/device_token", p.withAuth(p.accountDeviceTokenDelete))
 	p.mux.HandleFunc("POST /panel/api/login/start", p.withAuth(p.loginStart))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/relogin", p.withAuth(p.loginStart))
 	p.mux.HandleFunc("GET /panel/api/login/poll", p.withAuth(p.loginPoll))
 	p.mux.HandleFunc("GET /panel/api/login/regions", p.withAuth(p.loginRegions))
 	p.mux.HandleFunc("POST /panel/api/import", p.withAuth(p.importAccounts))
