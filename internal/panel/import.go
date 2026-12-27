@@ -13,7 +13,6 @@ import (
 	"io"
 	"log"
 	"math/rand/v2"
-	"mime/multipart"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -88,56 +87,105 @@ type cockpitAccount struct {
 //
 // 返回 {ok, total, imported, skipped, duplicates, failed_files, errors, notes}。
 func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
-	const maxBytes = 32 << 20
-	// ParseMultipartForm 的参数只控制内存，不限制上传总量。额外预留表单头空间。
-	r.Body = http.MaxBytesReader(w, r.Body, maxBytes+(1<<20))
-	if err := r.ParseMultipartForm(maxBytes); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeErr(w, http.StatusRequestEntityTooLarge, "上传超过 32 MiB")
-			return
-		}
+	// 额外预留 2 MiB 给 1000 个 multipart 分段的 boundary 与头部，避免满批 1000 文件被提前截断。
+	r.Body = http.MaxBytesReader(w, r.Body, maxImportBytes+(2<<20))
+	mr, err := r.MultipartReader()
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, "无法解析上传表单")
 		return
 	}
-	defer r.MultipartForm.RemoveAll()
-	files := r.MultipartForm.File["file"]
-	if len(files) == 0 {
+
+	var items []importItem
+	var errs, notes []string
+	var totalBytes int64
+	var fileCount, partCount, failedFiles int
+	var pool string
+
+	for {
+		part, perr := mr.NextPart()
+		if errors.Is(perr, io.EOF) {
+			break
+		}
+		if perr != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(perr, &tooLarge) {
+				writeErr(w, http.StatusRequestEntityTooLarge, "上传超过 32 MiB")
+				return
+			}
+			writeErr(w, http.StatusBadRequest, "无法解析上传表单")
+			return
+		}
+		partCount++
+		if partCount > maxImportParts {
+			_ = part.Close()
+			writeErr(w, http.StatusBadRequest, "表单字段过多")
+			return
+		}
+		switch part.FormName() {
+		case "proxy_pool":
+			rawPool, rerr := io.ReadAll(io.LimitReader(part, 256))
+			_ = part.Close()
+			if rerr != nil {
+				var tooLarge *http.MaxBytesError
+				if errors.As(rerr, &tooLarge) {
+					writeErr(w, http.StatusRequestEntityTooLarge, "上传超过 32 MiB")
+					return
+				}
+				writeErr(w, http.StatusBadRequest, "无法解析上传表单")
+				return
+			}
+			pool = strings.TrimSpace(string(rawPool))
+		case "file":
+			fileCount++
+			if fileCount > maxImportFiles {
+				_ = part.Close()
+				writeErr(w, http.StatusBadRequest, "单批最多 1000 个文件")
+				return
+			}
+			raw, rerr := io.ReadAll(io.LimitReader(part, (maxImportBytes-totalBytes)+1))
+			_ = part.Close()
+			if rerr != nil {
+				var tooLarge *http.MaxBytesError
+				if errors.As(rerr, &tooLarge) {
+					writeErr(w, http.StatusRequestEntityTooLarge, "上传超过 32 MiB")
+					return
+				}
+				errs = append(errs, fmt.Sprintf("文件 %d · 读取失败", fileCount))
+				failedFiles++
+				continue
+			}
+			totalBytes += int64(len(raw))
+			if totalBytes > maxImportBytes {
+				writeErr(w, http.StatusRequestEntityTooLarge, "上传超过 32 MiB")
+				return
+			}
+			prefix := fmt.Sprintf("文件 %d · ", fileCount)
+			batch, serr := splitImportItems(raw)
+			if serr != nil {
+				errs = append(errs, prefix+serr.Error())
+				failedFiles++
+				continue
+			}
+			if len(items)+len(batch) > maxImportItems {
+				writeErr(w, http.StatusBadRequest, "单批最多 50000 项")
+				return
+			}
+			for j := range batch {
+				batch[j].where = prefix + batch[j].where
+			}
+			items = append(items, batch...)
+		default:
+			_ = part.Close()
+		}
+	}
+	if fileCount == 0 {
 		writeErr(w, http.StatusBadRequest, "missing file field")
 		return
 	}
-	var size int64
-	for _, file := range files {
-		size += file.Size
-	}
-	if size > maxBytes {
-		writeErr(w, http.StatusRequestEntityTooLarge, "上传超过 32 MiB")
-		return
-	}
-	var items []importItem
-	var errs, notes []string
-	for i, file := range files {
-		prefix := fmt.Sprintf("文件 %d · ", i+1)
-		batch, err := readImportFile(file)
-		if err != nil {
-			errs = append(errs, prefix+err.Error())
-			continue
-		}
-		if len(items)+len(batch) > maxImportItems {
-			writeErr(w, http.StatusBadRequest, "单批最多 50000 项")
-			return
-		}
-		for j := range batch {
-			batch[j].where = prefix + batch[j].where
-		}
-		items = append(items, batch...)
-	}
-	failedFiles := len(errs)
 	if len(items) == 0 {
 		writeErr(w, http.StatusBadRequest, strings.Join(errs, "；"))
 		return
 	}
-	pool := strings.TrimSpace(r.FormValue("proxy_pool"))
 	if p.cfg.Proxies != nil && pool != "" && pool != proxies.NoPool && p.cfg.Proxies.PoolByName(pool) != pool {
 		writeErr(w, http.StatusNotFound, "代理池不存在")
 		return
@@ -172,7 +220,7 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 
 		if err := a.SaveAtomic(); err != nil {
 			skipped++
-			errs = append(errs, where+"：保存凭证失败")
+			errs = append(errs, fmt.Sprintf("%s：保存凭证失败（%v）", where, err))
 			continue
 		}
 
@@ -186,7 +234,7 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 				p.cfg.Proxies.TrackInto(a, pool)
 			}
 			if reason := p.cfg.Proxies.Blocked(uid); reason != "" {
-				notes = append(notes, where+"：先不签到，代理不可用或未绑定")
+				notes = append(notes, fmt.Sprintf("%s：先不签到，%s", where, reason))
 				imported++
 				continue
 			}
@@ -203,14 +251,14 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 		// 顺带激活 + 余额刷新（可选签到；幂等；失败仅记日志，不阻断导入）。
 		if a.IsGlobal() {
 			if activated, err := p.cfg.Upstream.GlobalCompleteRegistration(a); err != nil {
-				log.Printf("panel: import global 注册激活 %s 失败", where)
+				log.Printf("panel: import global 注册激活 uid=%s (%s): %v", uid, where, err)
 			} else if activated {
-				log.Printf("panel: import global 注册激活 %s 完成", where)
+				log.Printf("panel: import global 注册激活 uid=%s (%s) 完成", uid, where)
 			}
 			if claimed, err := p.cfg.Upstream.ClaimTrial(a); err != nil {
-				log.Printf("panel: import global trial %s 失败", where)
+				log.Printf("panel: import global trial uid=%s (%s): %v", uid, where, err)
 			} else if claimed {
-				log.Printf("panel: import global trial %s 已领", where)
+				log.Printf("panel: import global trial uid=%s (%s) 已领", uid, where)
 			}
 		}
 		if p.checkinOnAdd() && !a.IsEnterprise() {
@@ -221,7 +269,7 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 				if upstream.IsAlreadyCheckin(err) {
 					p.cfg.Pool.NoteCheckinDone(uid)
 				} else {
-					log.Printf("panel: import checkin %s 失败", where)
+					log.Printf("panel: import checkin uid=%s (%s): %v", uid, where, err)
 				}
 			} else {
 				p.cfg.Pool.NoteCheckinDone(uid)
@@ -249,24 +297,16 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-const maxImportItems = 50000
+const (
+	maxImportBytes = 32 << 20
+	maxImportFiles = 1000
+	maxImportParts = maxImportFiles + 64
+	maxImportItems = 50000
+)
 
 type importItem struct {
 	raw   json.RawMessage
 	where string
-}
-
-func readImportFile(file *multipart.FileHeader) ([]importItem, error) {
-	f, err := file.Open()
-	if err != nil {
-		return nil, errors.New("打开失败")
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(f)
-	if err != nil {
-		return nil, errors.New("读取失败")
-	}
-	return splitImportItems(raw)
 }
 
 // 先验证整个文件，再写入；仅展开凭证外层数组，不改对象内的数组和数字。
@@ -406,7 +446,7 @@ func (p *Panel) cockpitImportAuth(item json.RawMessage) (*auth.Auth, string) {
 	}
 	realm := auth.ResolveRealm(explicitRealm, acc.Domain)
 	if _, err := auth.BackfillRealmFor(a, realm); err != nil {
-		return nil, "设置地区失败"
+		return nil, fmt.Sprintf("设置地区失败：%v", err)
 	}
 	return a, ""
 }

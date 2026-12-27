@@ -44,6 +44,7 @@ function ExportButton({ uids, variant }: { uids: string[]; variant: 'ghost' | 's
           </>
         }
         confirmLabel="确认导出"
+        danger={false}
         onConfirm={() => { if (format) void run(uids, format) }}
       />
     </>
