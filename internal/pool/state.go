@@ -156,7 +156,10 @@ func (p *Pool) ReplaceLogin(old, next *auth.Auth) error {
 		return fmt.Errorf("%w: %w", ErrSaveAuth, err)
 	}
 	e.a = next
-	e.sessionDeadFails = 0 // 换了新会话，清掉旧会话遗留的连续 12153 计数
+	if e.sessionDeadFails != 0 {
+		e.sessionDeadFails = 0 // 换了新会话，清掉旧会话遗留的连续 12153 计数并标记落盘
+		p.dirty.Store(true)
+	}
 	if e.disabled && (e.reason == sessionDeadReason || e.reason == "refresh session dead") {
 		p.reviveLocked(e)
 	}

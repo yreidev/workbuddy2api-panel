@@ -370,15 +370,17 @@ func TestAccountRelogin(t *testing.T) {
 		name, uid, origEnt, loginEnt, reason string
 		removed, replaced, disabled          bool
 		wantStillDisabled                    bool
+		wantDisabledReason                   string
 		code                                 int
 	}{
-		{"同号恢复", "original", "", "", "12153 session dead", false, false, false, false, 200},
-		{"保留手动禁用", "original", "", "", pool.ManualDisableReason, false, false, true, true, 200},
-		{"错号拒绝", "other", "", "", "refresh session dead", false, false, true, false, 409},
-		{"企业不符拒绝", "original", "ent-a", "ent-b", "refresh session dead", false, false, true, false, 409},
-		{"个人与企业混登拒绝", "original", "", "ent-a", "refresh session dead", false, false, true, false, 409},
-		{"移除后不重建", "original", "", "", "refresh session dead", true, false, false, false, 409},
-		{"中途替换后拒绝覆盖", "original", "", "", "refresh session dead", false, true, false, false, 409},
+		{"同号恢复", "original", "", "", "12153 session dead", false, false, false, false, "", 200},
+		{"保留手动禁用", "original", "", "", pool.ManualDisableReason, false, false, true, true, pool.ManualDisableReason, 200},
+		{"保留上游限制禁用", "original", "", "", "account restricted by upstream (11140 request illegal)", false, false, true, true, "account restricted by upstream (11140 request illegal)", 200},
+		{"错号拒绝", "other", "", "", "refresh session dead", false, false, true, false, "", 409},
+		{"企业不符拒绝", "original", "ent-a", "ent-b", "refresh session dead", false, false, true, false, "", 409},
+		{"个人与企业混登拒绝", "original", "", "ent-a", "refresh session dead", false, false, true, false, "", 409},
+		{"移除后不重建", "original", "", "", "refresh session dead", true, false, false, false, "", 409},
+		{"中途替换后拒绝覆盖", "original", "", "", "refresh session dead", false, true, false, false, "", 409},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, up, dir := newLoginPanel(t)
@@ -408,8 +410,9 @@ func TestAccountRelogin(t *testing.T) {
 			if tc.code == 200 {
 				resp := autoDecode(t, pollRec)
 				gotStill, _ := resp["still_disabled"].(bool)
-				if gotStill != tc.wantStillDisabled {
-					t.Fatalf("still_disabled=%v want %v: %v", gotStill, tc.wantStillDisabled, resp)
+				gotReason, _ := resp["disabled_reason"].(string)
+				if gotStill != tc.wantStillDisabled || gotReason != tc.wantDisabledReason {
+					t.Fatalf("still_disabled=%v reason=%q want %v/%q: %v", gotStill, gotReason, tc.wantStillDisabled, tc.wantDisabledReason, resp)
 				}
 			}
 			files, err := os.ReadDir(dir)

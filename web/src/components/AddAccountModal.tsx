@@ -10,7 +10,7 @@ import {
   Alert, Button, Description, Label, ListBox, Modal, Select, Spinner, Tabs, toast, Typography,
 } from '@heroui/react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { accountName, creditsText } from '../lib/accounts'
+import { accountName, creditsText, MANUAL_DISABLE_REASON } from '../lib/accounts'
 import { api, errorMessage, post, upload } from '../lib/api'
 import { copyText } from '../lib/clipboard'
 import { ago, isZeroTime } from '../lib/format'
@@ -83,7 +83,11 @@ function loginNotes(d: LoginPoll, relogin: boolean): string[] {
       : p?.proxy_name ? `绑在代理「${p.proxy_name}」上（池「${p.pool_name || p.pool}」）`
       : p?.waiting ? `在等代理：池「${p.pool_name || p.pool}」里没有空位，加了代理或调高上限后自动补上`
       : ''
-  const disabled = d.still_disabled ? '原账号处于手动禁用状态，已保留禁用；如需恢复选号，请手动点「解冻」' : ''
+  const disabled = !d.still_disabled
+    ? ''
+    : d.disabled_reason === MANUAL_DISABLE_REASON
+      ? '原账号处于手动禁用状态，已保留禁用；如需恢复选号，请手动点「解冻」'
+      : `原账号仍处于禁用状态${d.disabled_reason ? `（${d.disabled_reason}）` : ''}，未自动恢复选号`
   return [proxy, d.checkin_message, disabled].filter((s): s is string => !!s)
 }
 
@@ -276,7 +280,11 @@ function LoginPanel({ realm, onClose, account }: { account?: ReloginTarget; real
   const done = poll.data?.done ? poll.data : null
   const notes = done ? loginNotes(done, !!account) : []
 
-  // 登录完成后自动关；有代理、签到或手动禁用保留的说明要看时不自动关
+  // 稳定 onClose 引用，避免父组件因总览刷新重渲染时重置自动关闭定时器或重复失效查询
+  const onCloseRef = useRef(onClose)
+  useEffect(() => { onCloseRef.current = onClose }, [onClose])
+
+  // 登录完成后自动关；有代理、签到或保留禁用的说明要看时不自动关
   const autoClose = !!done && notes.length === 0
   useEffect(() => {
     if (!done) return
@@ -284,9 +292,9 @@ function LoginPanel({ realm, onClose, account }: { account?: ReloginTarget; real
     void qc.invalidateQueries({ queryKey: qk.proxies })
     void qc.invalidateQueries({ queryKey: qk.packages, refetchType: 'none' })
     if (!autoClose) return
-    const t = setTimeout(onClose, 1600)
+    const t = setTimeout(() => onCloseRef.current(), 1600)
     return () => clearTimeout(t)
-  }, [done, autoClose, qc, onClose])
+  }, [done, autoClose, qc])
 
   const start = async () => {
     setStarting(true)
