@@ -438,7 +438,7 @@ func matchesTarget(t *Target, version, normChannel string) bool {
 		return true
 	}
 	if t.MinVersion != "" || t.MaxVersion != "" {
-		if !changelog.Valid(version) {
+		if !changelog.ValidBuild(version) {
 			return false
 		}
 		if t.MinVersion != "" && changelog.Compare(version, t.MinVersion) < 0 {

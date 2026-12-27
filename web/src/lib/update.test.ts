@@ -3,7 +3,7 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 import { describe, expect, it } from 'vitest'
-import { dockerImageTag, inlineParts, isPrerelease, pickNotice, restartOutcome, shouldRecordSeen, updateBusy, updateProgress } from './update'
+import { dockerImageTag, inlineParts, isAheadOfLatest, isPrerelease, pickNotice, restartOutcome, shouldRecordSeen, stripBuildMetadata, updateBusy, updateProgress } from './update'
 import type { Release, SelfUpdateStatus, VersionResp } from './types'
 
 const rel = (version: string): Release => ({ version, groups: [{ title: '新增', items: ['x'] }] })
@@ -131,12 +131,28 @@ describe('updateProgress', () => {
 })
 
 describe('预发布版本与镜像标签', () => {
-  it('按是否带预发布后缀判断预发布与 GHCR 镜像标签', () => {
+  it('按是否带预发布后缀判断预发布与 GHCR 镜像标签，忽略 +build 元数据', () => {
+    expect(stripBuildMetadata('1.16.1+my-patch')).toBe('1.16.1')
+    expect(stripBuildMetadata('1.16.2-beta.1+patch4')).toBe('1.16.2-beta.1')
+    expect(stripBuildMetadata('1.16.1')).toBe('1.16.1')
+    expect(stripBuildMetadata(undefined)).toBe('')
     expect(isPrerelease('1.14.0-rc.2')).toBe(true)
+    expect(isPrerelease('1.14.0-rc.2+patch4')).toBe(true)
     expect(isPrerelease('1.14.0')).toBe(false)
+    expect(isPrerelease('1.14.0+my-patch')).toBe(false)
     expect(isPrerelease(undefined)).toBe(false)
     expect(dockerImageTag('1.14.0-rc.2')).toBe('1.14.0-rc.2')
+    expect(dockerImageTag('1.14.0-rc.2+patch4')).toBe('1.14.0-rc.2')
     expect(dockerImageTag('1.14.0')).toBe('latest')
+    expect(dockerImageTag('1.14.0+my-patch')).toBe('latest')
     expect(dockerImageTag(undefined)).toBe('latest')
+  })
+
+  it('判断当前版本是否领先于通道最新时忽略 +build 构建元数据', () => {
+    expect(isAheadOfLatest(resp({ version: '1.16.1+patch4', latest: '1.16.1', update_available: false }))).toBe(false)
+    expect(isAheadOfLatest(resp({ version: '1.16.2-beta.10+patch4', latest: '1.16.2-beta.10', update_available: false }))).toBe(false)
+    expect(isAheadOfLatest(resp({ version: '1.16.2-beta.1+patch4', latest: '1.16.1', update_available: false }))).toBe(true)
+    expect(isAheadOfLatest(resp({ version: '1.16.2-beta.1+patch4', latest: '1.16.2-beta.7', update_available: true }))).toBe(false)
+    expect(isAheadOfLatest(resp({ version: '1.16.1', latest: undefined, update_available: false }))).toBe(false)
   })
 })

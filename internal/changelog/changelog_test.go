@@ -97,9 +97,37 @@ func TestParseCRLF(t *testing.T) {
 }
 
 func TestValidAndCompare(t *testing.T) {
-	for v, ok := range map[string]bool{"1.0.0": true, "1.2.0-rc.1": true, "v1.0.0": false, "1.0": false, "1.0.0+build": false, "": false} {
+	for v, ok := range map[string]bool{
+		"1.0.0":                true,
+		"1.2.0-rc.1":           true,
+		"1.16.2-beta.1.patch4": true,
+		"v1.0.0":               false,
+		"1.0":                  false,
+		"1.0.0+build":          false,
+		"1.16.2-beta.1+patch4": false,
+		"":                     false,
+	} {
 		if Valid(v) != ok {
 			t.Errorf("Valid(%q) = %v, want %v", v, !ok, ok)
+		}
+	}
+	for v, ok := range map[string]bool{
+		"1.0.0":                true,
+		"1.2.0-rc.1":           true,
+		"1.0.0+build":          true,
+		"1.16.1+my-patch.4":    true,
+		"1.16.2-beta.1+patch4": true,
+		"1.16.2-beta.1.patch4": true,
+		"v1.0.0+build":         false,
+		"1.0+build":            false,
+		"1+build":              false,
+		"1.0.0+":               false,
+		"1.0.0+a+b":            false,
+		"1.0.0+bad_char":       false,
+		"":                     false,
+	} {
+		if ValidBuild(v) != ok {
+			t.Errorf("ValidBuild(%q) = %v, want %v", v, !ok, ok)
 		}
 	}
 	cases := []struct {
@@ -108,7 +136,11 @@ func TestValidAndCompare(t *testing.T) {
 	}{
 		{"1.10.0", "1.9.0", 1},
 		{"1.0.0", "1.0.0", 0},
+		{"1.0.0+patch4", "1.0.0", 0},
 		{"1.1.0-rc.1", "1.1.0", -1},
+		{"1.1.0-rc.1+patch4", "1.1.0-rc.2", -1},
+		{"1.1.0-rc.1+patch4", "1.1.0-rc.1", 0},
+		{"1.1.0-rc.1.patch4", "1.1.0-rc.2", -1},
 		{"1.1.0-rc.1", "1.0.9", 1},
 		{"bogus", "0.0.1", -1},
 	}
@@ -120,7 +152,7 @@ func TestValidAndCompare(t *testing.T) {
 }
 
 func TestStable(t *testing.T) {
-	if !Prerelease("1.2.0-rc.1") || Prerelease("1.2.0") {
+	if !Prerelease("1.2.0-rc.1") || !Prerelease("1.2.0-rc.1+patch4") || Prerelease("1.2.0") || Prerelease("1.2.0+my-patch") {
 		t.Fatal("Prerelease")
 	}
 	if got, want := versions(Stable(Parse(sample))), []string{"1.1.0", "1.0.1", "1.0.0"}; !reflect.DeepEqual(got, want) {

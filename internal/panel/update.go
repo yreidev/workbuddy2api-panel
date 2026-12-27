@@ -183,7 +183,7 @@ func (p *Panel) version(w http.ResponseWriter, r *http.Request) {
 		UpdateChannel: p.updateChannel(),
 	}
 	switch since := r.URL.Query().Get("since"); {
-	case changelog.Valid(since):
+	case changelog.ValidBuild(since):
 		rels := p.releases
 		// 正式版直接升正式版时跳过中间预发布条目（正式版日志已汇总期间改动，避免重复列出）。
 		if !changelog.Prerelease(since) && !changelog.Prerelease(p.cfg.Version) {

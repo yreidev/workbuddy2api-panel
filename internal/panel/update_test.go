@@ -122,6 +122,51 @@ func TestCheckUpdateUpToDate(t *testing.T) {
 	}
 }
 
+// SemVer +build 构建元数据：本机自定义编译版本（如 1.1.0+my-patch、1.2.0-beta.1+patch4）正常识别更新、
+// 「本次更新」（含带 +build 的 since 与新装 since=none）以及同版本无更新判定。
+func TestVersionBuildMetadata(t *testing.T) {
+	preRemote := "# 更新日志\n\n## [1.3.0-beta.7] - 2026-11-10\n\n- 预发布更新\n\n## [1.3.0-beta.1] - 2026-11-05\n\n- 首个预发布\n\n" + remoteChangelog[len("# 更新日志\n\n"):]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(preRemote))
+	}))
+	defer srv.Close()
+
+	// 1. 正式版带 +my-patch（+ 后含连字符也不应误判为预发布）：从 1.0.0+old-patch 升到 1.1.0+my-patch，
+	//    「本次更新」跳过中间预发布；远端有 1.2.0 可更新。
+	localWithPre := "# 更新日志\n\n## [1.1.0] - 2026-10-25\n\n- 正式版\n\n## [1.1.0-beta.1] - 2026-10-20\n\n- 中间预发布\n\n## [1.0.0] - 2026-10-17\n\n- 首版\n"
+	p := New(Config{Version: "1.1.0+my-patch", Changelog: localWithPre, UpdateURL: srv.URL, Live: livecfg.New(livecfg.Snapshot{UpdateCheck: true})})
+	p.checkUpdate(context.Background())
+	got := getVersion(t, p, "?since=1.0.0%2Bold-patch")
+	if got.Latest != "1.2.0" || !got.UpdateAvailable || releaseVersions(got.Updates) != "1.2.0" {
+		t.Fatalf("stable+build update = %+v", got)
+	}
+	if releaseVersions(got.WhatsNew) != "1.1.0" {
+		t.Fatalf("stable+build whats_new = %+v, want [1.1.0]", got.WhatsNew)
+	}
+	if w := getVersion(t, p, "?since=none").WhatsNew; releaseVersions(w) != "1.1.0" {
+		t.Fatalf("stable+build since=none = %+v, want [1.1.0]", w)
+	}
+
+	// 2. 与通道最新同版本仅带 +patch4：不算有新版本。
+	pSame := New(Config{Version: "1.2.0+patch4", UpdateURL: srv.URL, Live: livecfg.New(livecfg.Snapshot{UpdateCheck: true})})
+	pSame.checkUpdate(context.Background())
+	if got := getVersion(t, pSame, ""); got.Latest != "1.2.0" || got.UpdateAvailable || len(got.Updates) != 0 {
+		t.Fatalf("same+build = %+v", got)
+	}
+
+	// 3. 预发布版带 +patch4：正确识别比 beta.7 旧，且 stable 通道下不降级回 1.2.0。
+	live := livecfg.New(livecfg.Snapshot{UpdateCheck: true, UpdateChannel: livecfg.UpdateChannelPrerelease})
+	pPre := New(Config{Version: "1.3.0-beta.1+patch4", UpdateURL: srv.URL, Live: live})
+	pPre.checkUpdate(context.Background())
+	if got := getVersion(t, pPre, ""); got.Latest != "1.3.0-beta.7" || !got.UpdateAvailable || releaseVersions(got.Updates) != "1.3.0-beta.7" {
+		t.Fatalf("prerelease+build = %+v", got)
+	}
+	live.Store(livecfg.Snapshot{UpdateCheck: true, UpdateChannel: livecfg.UpdateChannelStable})
+	if got := getVersion(t, pPre, ""); got.Latest != "1.2.0" || got.UpdateAvailable || len(got.Updates) != 0 {
+		t.Fatalf("prerelease+build on stable = %+v", got)
+	}
+}
+
 // 更新通道过滤：stable 只认正式版；prerelease 认正式版与预发布版，且热切换立即生效并同步限制一键更新。
 func TestCheckUpdatePrerelease(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

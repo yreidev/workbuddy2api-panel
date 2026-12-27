@@ -80,9 +80,21 @@ func Parse(md string) []Release {
 	return out
 }
 
-// Valid 报告 v 是不是完整的语义化版本号（x.y.z，可带预发布后缀，不带 v 前缀）。
+// Valid 报告 v 是不是完整的语义化版本号（x.y.z，可带预发布后缀，不带 v 前缀与 +build 构建元数据）。
+// 用于更新日志标题、发布标签、公告版本边界与一键更新目标等规范版本号。
 func Valid(v string) bool {
 	return semver.IsValid("v"+v) && semver.Canonical("v"+v) == "v"+v
+}
+
+// ValidBuild 报告 v 是不是完整的语义化版本号（x.y.z，不带 v 前缀），允许带预发布后缀及
+// SemVer 2.0.0 构建元数据（+build，如 1.16.1+patch4、1.16.2-beta.1+my-fix）。
+// 仅用于识别本机运行版本或历史版本参数；比较时依 SemVer 2.0.0 规范忽略 +build。
+func ValidBuild(v string) bool {
+	if !semver.IsValid("v" + v) {
+		return false
+	}
+	base := strings.TrimSuffix(v, semver.Build("v"+v))
+	return semver.Canonical("v"+base) == "v"+base
 }
 
 // Prerelease 报告 v 是不是预发布版本（带 -rc.1 这类后缀）。

@@ -16,7 +16,7 @@ import { fmtBytes, dateTime } from '../lib/format'
 import { toastError, useNow } from '../lib/hooks'
 import { qk, useVersion } from '../lib/queries'
 import {
-  DISMISSED_UPDATE_KEY, SEEN_VERSION_KEY, dockerImageTag, inlineParts, isPrerelease, pickNotice, readStored, restartOutcome, shouldRecordSeen, updateBusy, updateProgress, writeStored,
+  DISMISSED_UPDATE_KEY, SEEN_VERSION_KEY, dockerImageTag, inlineParts, isAheadOfLatest, isPrerelease, pickNotice, readStored, restartOutcome, shouldRecordSeen, updateBusy, updateProgress, writeStored,
   type NoticeMode, type PendingRestart, type UpdateStep,
 } from '../lib/update'
 import { LICENSE_URL, NOTICE_URL, REPO_URL, UPSTREAMS } from '../lib/notice'
@@ -300,7 +300,7 @@ function AboutModal({ open, onClose, data, onShowUpdate, onRollback }: {
       const r = await post<VersionResp>('version/check')
       if (r.check_error) toast.danger('检查更新失败：' + r.check_error)
       else if (r.update_available) toast.success(`有新版本 v${r.latest}`)
-      else if (r.latest && r.version !== r.latest) toast.success(`当前版本（v${r.version}）比通道最新 v${r.latest} 更新`)
+      else if (isAheadOfLatest(r)) toast.success(`当前版本（v${r.version}）比通道最新 v${r.latest} 更新`)
       else toast.success('已是最新版本')
       await qc.invalidateQueries({ queryKey: qk.version })
     } catch (e) {
@@ -326,7 +326,7 @@ function AboutModal({ open, onClose, data, onShowUpdate, onRollback }: {
   const latest = !data?.update_check ? '更新检查已关闭（配置 → 服务 → 检查更新）'
     : data.latest ? (
       data.update_available ? `v${data.latest}（有新版本）`
-        : data.version !== data.latest ? `v${data.latest}（当前版本较新）`
+        : isAheadOfLatest(data) ? `v${data.latest}（当前版本较新）`
         : `v${data.latest}（已是最新）`
     )
     : data.check_error ? '还没读到' : '启动后约一分钟读取'

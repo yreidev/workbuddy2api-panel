@@ -44,14 +44,31 @@ export function shouldRecordSeen(d: VersionResp, seen: string | null): boolean {
   return seen !== d.version && !d.whats_new?.length
 }
 
-/** 版本号是否带预发布后缀（如 1.14.0-rc.2） */
-export function isPrerelease(version?: string): boolean {
-  return !!version && version.includes('-')
+/** 去掉 SemVer 2.0.0 构建元数据（+build），用于忽略本地编译标识做展示态判断 */
+export function stripBuildMetadata(version?: string): string {
+  if (!version) return ''
+  const idx = version.indexOf('+')
+  return idx >= 0 ? version.slice(0, idx) : version
 }
 
-/** 对应目标版本的 GHCR 镜像标签：正式版推 latest，预发布版只推完整版本标签 */
+/** 版本号是否带预发布后缀（如 1.14.0-rc.2；忽略 +build 中的连字符，如 1.14.0+my-patch 不算预发布） */
+export function isPrerelease(version?: string): boolean {
+  return stripBuildMetadata(version).includes('-')
+}
+
+/** 对应目标版本的 GHCR 镜像标签：正式版推 latest，预发布版只推完整版本标签（不含 +build） */
 export function dockerImageTag(version?: string): string {
-  return version && isPrerelease(version) ? version : 'latest'
+  const base = stripBuildMetadata(version)
+  return base && isPrerelease(base) ? base : 'latest'
+}
+
+/**
+ * 当前版本是否领先于通道最新：无可用更新且已有通道最新时，忽略 SemVer +build 构建元数据后仍不相等
+ * 才判定为「当前版本较新」（例如 1.16.2-beta.1 处于 stable 通道；1.16.1+patch4 对比 1.16.1 视为已是最新）。
+ */
+export function isAheadOfLatest(d?: Pick<VersionResp, 'version' | 'latest' | 'update_available'> | null): boolean {
+  if (!d || d.update_available || !d.latest) return false
+  return stripBuildMetadata(d.version) !== stripBuildMetadata(d.latest)
 }
 
 /** 一键更新正在下载、校验或重启 */

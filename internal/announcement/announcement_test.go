@@ -463,6 +463,22 @@ func TestFilterWindowAndTarget(t *testing.T) {
 		"active-window", "expires-future", "stable-only", "starts-eq-now",
 	})
 
+	// 带 SemVer +build 构建元数据的本机版本：比较时忽略 +build，正常匹配对应版本区间
+	gotBetaBuild := Filter(items, now, "1.16.2-beta.4+my-patch", "prerelease")
+	assertIDs(t, "prerelease 1.16.2-beta.4+my-patch", gotBetaBuild, []string{
+		"active-window", "beta-range", "expires-future", "starts-eq-now", "ver-only",
+	})
+	gotStableBuild := Filter(items, now, "1.16.2+patch4", "stable")
+	assertIDs(t, "stable 1.16.2+patch4", gotStableBuild, []string{
+		"active-window", "beta-above", "expires-future", "stable-only", "starts-eq-now", "ver-only",
+	})
+	// 简写版本或非法 +build 仍排除带版本限制的公告
+	for _, bad := range []string{"1.16+patch4", "1.16.2+"} {
+		assertIDs(t, "invalid build "+bad, Filter(items, now, bad, "stable"), []string{
+			"active-window", "expires-future", "stable-only", "starts-eq-now",
+		})
+	}
+
 	// 空结果应返回非 nil 切片
 	empty := Filter(nil, now, "1.0.0", "stable")
 	if empty == nil || len(empty) != 0 {
