@@ -111,9 +111,10 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 		}
 		loginWantHeader(t, h, "X-Channel-Device-Id", devID)
 		loginWantHeader(t, h, "X-Device-Name", "MacBook%20Pro")
+		loginWantHeader(t, h, "X-Client-Platform-Version", "macos/15.6")
 	case loginKindToken:
 		loginWantHeaderAbsent(t, h, "Content-Type", "X-Domain", "Authorization", "X-Custom-Channel-Id", "X-Device-Token",
-			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
+			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name", "X-Client-Platform-Version")
 		loginWantHeader(t, h, "X-No-Authorization", "true")
 		loginWantHeader(t, h, "X-No-User-Id", "true")
 		loginWantHeader(t, h, "X-No-Enterprise-Id", "true")
@@ -126,7 +127,7 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 		loginWantHeader(t, h, "Authorization", "Bearer "+tok.AccessToken)
 		loginWantHeader(t, h, "X-Domain", d)
 		loginWantHeaderAbsent(t, h, "Content-Type", "X-Custom-Channel-Id", "X-Device-Token", "X-No-Authorization",
-			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
+			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name", "X-Client-Platform-Version")
 		if global {
 			loginWantHeader(t, h, "X-No-User-Id", "true")
 			loginWantHeader(t, h, "X-No-Enterprise-Id", "true")

@@ -78,6 +78,7 @@ USER_ID=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdi
 ENT_ID=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('enterprise_id',''))")
 NICKNAME=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('nickname',''))")
 DEVICE_TOKEN=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('device_token',''))")
+DEVICE_ID=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('device_id',''))")
 # 部门全名与官方刷新时核对身份用的字段：poll 输出里有才写
 EXTRA=$(echo "$RESULT" | python3 -c "import json,sys; d=json.load(sys.stdin); print(json.dumps({k: d[k] for k in ('department_full_name','account_type','oneid_account_id','idp','token_type') if k in d}))")
 
@@ -96,6 +97,9 @@ if [[ -f "$AUTH_FILE" ]]; then
     PROXY=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k:d[k] for k in ('proxy','proxy_url') if d.get(k)}))" "$AUTH_FILE")
     if [[ -z "$DEVICE_TOKEN" ]]; then
         DEVICE_TOKEN=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('device_token',''))" "$AUTH_FILE")
+    fi
+    if [[ -z "$DEVICE_ID" ]]; then
+        DEVICE_ID=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('device_id',''))" "$AUTH_FILE")
     fi
 fi
 
@@ -116,6 +120,7 @@ WB2A_LOGIN_USER_ID="$USER_ID" \
 WB2A_LOGIN_ENT_ID="$ENT_ID" \
 WB2A_LOGIN_NICKNAME="$NICKNAME" \
 WB2A_LOGIN_DEVICE_TOKEN="$DEVICE_TOKEN" \
+WB2A_LOGIN_DEVICE_ID="$DEVICE_ID" \
 WB2A_LOGIN_EXTRA="$EXTRA" \
 WB2A_LOGIN_PROXY="$PROXY" \
 WB2A_LOGIN_AUTH_FILE="$AUTH_FILE" \
@@ -139,6 +144,8 @@ auth = {
 }
 if os.environ.get("WB2A_LOGIN_DEVICE_TOKEN"):
     auth["device_token"] = os.environ["WB2A_LOGIN_DEVICE_TOKEN"]
+if os.environ.get("WB2A_LOGIN_DEVICE_ID"):
+    auth["device_id"] = os.environ["WB2A_LOGIN_DEVICE_ID"]
 # 部门全名（企业号才有，官方请求头 X-Department-Info 的值）与官方刷新时核对身份用的字段
 extra = json.loads(os.environ["WB2A_LOGIN_EXTRA"])
 for src, dst in (("department_full_name", "departmentFullName"), ("account_type", "type"),

@@ -70,6 +70,9 @@ type LoginTrace struct {
 	// Proxy 这次登录走的代理（代理池里的 ID，见 route.go）：发起授权时定下，轮询令牌、取账号都走它；
 	// 空为默认线路。
 	Proxy string `json:"proxy,omitempty"`
+	// DeviceID 本次登录使用的稳定设备标识（小写 UUID）：重新登录时继承原账号的设备标识，
+	// 首次登录留空由 loginDeviceID 按链路确定性派生并持久化到凭证，保证 /auth/state 与 /auth/sessions/report 同源。
+	DeviceID string `json:"deviceId,omitempty"`
 }
 
 // NewLoginTrace 生成一次登录的链路。
@@ -82,6 +85,7 @@ func (t LoginTrace) orNew() LoginTrace {
 	if t.SessionID == "" || len(t.SpanID) != 16 {
 		n := NewLoginTrace()
 		n.Proxy = t.Proxy
+		n.DeviceID = t.DeviceID
 		return n
 	}
 	return t

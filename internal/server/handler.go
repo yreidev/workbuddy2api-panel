@@ -87,6 +87,10 @@ type Config struct {
 	// RequestLog 请求指标与脱敏 JSONL 归档（可选；nil = 不记录）。
 	RequestLog *reqlog.Recorder
 
+	// OnSessionDead 账号因刷新被拒或 12153 被禁用时的异步只读回调（如探测 GET /v2/plugin/auth/sessions/status）；
+	// nil 时不触发，绝不阻塞热路径换号。
+	OnSessionDead func(*auth.Auth)
+
 	// RecordClientInfo 是否在请求日志里记录调用来源（客户端 IP / User-Agent）。
 	// 来自 logging.request_client_info（缺省 true）；关闭时 reqlog 事件的来源字段
 	// 保持为空，归档与面板都不出现来源信息。
@@ -1424,7 +1428,9 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 				lastErr = err
 				var ue *upstream.Error
 				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-					h.cfg.Pool.DisableAuth(acct, "refresh session dead")
+					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+						h.notifySessionDead(acct)
+					}
 				} else if !upstream.IsRouteError(err) {
 					h.cfg.Pool.NoteError(acct.UID) // 号的代理连不上不罚号（同下方传输层分支）
 				}
@@ -1490,6 +1496,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 					lastErr = rerr
 					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
 						log.Printf("WARN: [server] chat refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
+						h.notifySessionDead(acct)
 					}
 					fail(acct.UID)
 					if !rotateBackoff(i, r.Context()) {
@@ -2463,7 +2470,9 @@ func (h *Handler) applyErrorPolicyFor(acct *auth.Auth, uid string, kind upstream
 		h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "waf 403 block")
 	case upstream.ErrSessionDead:
 		if acct != nil {
-			h.cfg.Pool.DisableAuth(acct, "12153 session dead")
+			if h.cfg.Pool.DisableAuth(acct, "12153 session dead") {
+				h.notifySessionDead(acct)
+			}
 		} else {
 			h.cfg.Pool.Disable(uid, "12153 session dead")
 		}
@@ -2545,6 +2554,14 @@ func (h *Handler) applyErrorPolicyFor(acct *auth.Auth, uid string, kind upstream
 
 // gateway401Window 同一账号短窗口内并发 401 合并计数时长。
 const gateway401Window = 5 * time.Second
+
+// notifySessionDead 在账号因 12153 / 刷新失效被禁用后触发只读会话状态探测回调（异步、不阻塞换号）。
+func (h *Handler) notifySessionDead(a *auth.Auth) {
+	if h == nil || a == nil || h.cfg.OnSessionDead == nil {
+		return
+	}
+	h.cfg.OnSessionDead(a)
+}
 
 // claimGateway401Strike 报告 uid 在当前合并窗口内是否应当记入一次网关 401 连败。
 // 同一账号在窗口内并发返回多条 401 只放行首条，后续同窗 401 仍会换号但不重复累加连败计数。

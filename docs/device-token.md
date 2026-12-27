@@ -224,7 +224,7 @@ CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE=/path/to/device_token.txt ./login.sh
 
 ### 2. 发送范围
 
-- **会按需发送的通道**（仅在解析结果非空时发送）：WorkBuddy 第一方桌面端接口——OAuth 登录全三步（`auth/state`、`auth/token`、取账号）、令牌刷新、对话（`/v2/chat/completions`）、联网搜索（`/agenttool/v1/search`）、模型目录、积分查询、每日签到、容量排队、桌面端事件上报。
+- **会按需发送的通道**（仅在解析结果非空时发送）：WorkBuddy 第一方桌面端接口——OAuth 登录全三步（`auth/state`、`auth/token`、取账号）、会话上报与心跳（`sessions/report`、`sessions/heartbeat`、`sessions/status`）、令牌刷新、对话（`/v2/chat/completions`）、联网搜索（`/agenttool/v1/search`）、模型目录、积分查询、每日签到、容量排队、桌面端事件上报。
 - **绝不发送的通道**：官网网页接口（成长中心、补偿、礼包等）、小程序接口、公开静态资源（如 `models.dev`）以及多平台其他上游。
 
 ---

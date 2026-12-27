@@ -95,6 +95,8 @@
 | `schedule.balance_refresh_minutes` | `5` | 余额刷新间隔（分钟） |
 | `schedule.liveness_enabled` | `true` | 定时测活：给整个号在限流冷却、熔断中的号发一条最短的真实对话，测通就提前恢复（见[测活](panel.md#测活)） |
 | `schedule.liveness_minutes` | `30` | 定时测活间隔（分钟） |
+| `schedule.session_heartbeat_enabled` | `true` | 桌面端会话上报与心跳（热生效）：登录或重登后发送一次 `sessions/report`，随后按周期发送 `sessions/heartbeat` 对齐官方 5.13.x 在线会话；不轮换 `refreshToken`，也不能单独替代外部 `X-Device-Token` |
+| `schedule.session_heartbeat_minutes` | `30` | 桌面端会话心跳间隔（分钟，热生效）；上游返回 `next_heartbeat_seconds` 时按服务端建议夹逼在 10 秒–60 分钟内 |
 | `schedule.task_slot_jitter` | `5m` | 任务启动随机延迟上限（上限 `55m`，`"0"` = 准点固定）：整点任务到点后在 `[0, task_slot_jitter]` 随机延迟启动；后台余额刷新与定时测活每轮也附加不超过自身间隔的随机抖动 |
 | `schedule.task_kind_stagger` | `10s` | 同整点槽位命中多类任务（如 09:00 签到与旅行）时按序错开的基础间隔（`"0"` = 不错峰） |
 | `schedule.task_account_delay` | `2s` | 后台任务逐号执行的基础间隔（覆盖签到、连登管家、保活、旅行、活跃上报、夜猫子、后台余额与定时测活；`"0"` = 不停顿） |

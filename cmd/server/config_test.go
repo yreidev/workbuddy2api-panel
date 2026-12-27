@@ -795,6 +795,36 @@ func TestLivenessDefaults(t *testing.T) {
 	}
 }
 
+// TestSessionHeartbeatDefaults 桌面端会话心跳：缺省开、每 30 分钟；可改分钟数；关掉时间隔为 0；开着但分钟数 <=0 回落 30。
+func TestSessionHeartbeatDefaults(t *testing.T) {
+	c := Default()
+	if err := c.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Schedule.SessionHeartbeatEnabled || c.SessionHeartbeatInterval != 30*time.Minute {
+		t.Errorf("缺省: enabled=%v interval=%v", c.Schedule.SessionHeartbeatEnabled, c.SessionHeartbeatInterval)
+	}
+	fp := filepath.Join(t.TempDir(), "c.json")
+	for body, want := range map[string]time.Duration{
+		`{"schedule":{"session_heartbeat_minutes":15}}`:    15 * time.Minute,
+		`{"schedule":{"session_heartbeat_enabled":false}}`: 0,
+		`{"schedule":{"session_heartbeat_minutes":-1}}`:    30 * time.Minute,
+		`{"schedule":{"session_heartbeat_minutes":0}}`:     30 * time.Minute,
+		`{"schedule":{"balance_refresh_minutes":1}}`:       30 * time.Minute,
+	} {
+		if err := os.WriteFile(fp, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(fp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.SessionHeartbeatInterval != want {
+			t.Errorf("%s: interval=%v want %v", body, c.SessionHeartbeatInterval, want)
+		}
+	}
+}
+
 // TestSchedulePacingAndKeepaliveRenewDefaults 验证定时保活提前续期窗口与后台任务节流抖动配置的默认值、0 关闭与非法值拒绝。
 func TestSchedulePacingAndKeepaliveRenewDefaults(t *testing.T) {
 	c := Default()

@@ -103,6 +103,10 @@ func (p *Pool) ClearSessionDead(uid string) {
 	defer p.mu.Unlock()
 	if e, ok := p.byUID[uid]; ok {
 		e.sessionDeadFails = 0
+		if e.sessionRevoked != nil {
+			e.sessionRevoked = nil
+			p.dirty.Store(true)
+		}
 	}
 }
 
@@ -117,6 +121,7 @@ func (p *Pool) ReviveDisabled(uid string) {
 		e.disabled = false
 		e.reason = ""
 		e.sessionDeadFails = 0
+		e.sessionRevoked = nil
 		p.dirty.Store(true)
 	}
 }
@@ -151,14 +156,29 @@ func (p *Pool) ReplaceLogin(old, next *auth.Auth) error {
 	if old.FilePath != "" {
 		next.FilePath = old.FilePath
 	}
+	if next.DeviceIDValue() == "" {
+		if prevDev := old.DeviceIDValue(); prevDev != "" {
+			next.DeviceID = prevDev
+		}
+	}
 	next.SetProxyBinding(old.ProxyBinding())
 	if err := auth.ReplaceAtomic(old, next); err != nil {
 		return fmt.Errorf("%w: %w", ErrSaveAuth, err)
 	}
 	e.a = next
-	if e.sessionDeadFails != 0 {
-		e.sessionDeadFails = 0 // 换了新会话，清掉旧会话遗留的连续 12153 计数并标记落盘
+	if e.sessionDeadFails != 0 || !e.lastSessionReportAt.IsZero() || !e.lastSessionHeartbeatAt.IsZero() || e.sessionRevoked != nil {
+		e.sessionDeadFails = 0 // 换了新会话，清掉旧会话遗留的连续 12153 计数与会话上报/吊销记录
+		e.lastSessionReportAt = time.Time{}
+		e.lastSessionHeartbeatAt = time.Time{}
+		e.nextSessionHeartbeatAt = time.Time{}
+		e.sessionErr = ""
+		e.sessionErrAt = time.Time{}
+		e.sessionRevoked = nil
 		p.dirty.Store(true)
+	} else {
+		e.nextSessionHeartbeatAt = time.Time{}
+		e.sessionErr = ""
+		e.sessionErrAt = time.Time{}
 	}
 	if e.disabled && (e.reason == sessionDeadReason || e.reason == "refresh session dead") {
 		p.reviveLocked(e)
@@ -175,6 +195,7 @@ func (p *Pool) reviveLocked(e *entry) {
 	e.softStreak = 0
 	e.modelCooldowns = nil // 模型级限流豁免随冷却一并清（防泄漏到后续账号级限流）
 	e.sessionDeadFails = 0
+	e.sessionRevoked = nil
 	e.fails = 0
 	e.retryCount = 0
 	e.breakerUntil = time.Time{}
@@ -295,8 +316,114 @@ func (p *Pool) NoteSuccess(uid string) {
 		e.breakerUntil = time.Time{}
 		e.softStreak = 0
 		e.sessionDeadFails = 0
+		e.sessionRevoked = nil
 		e.consecutiveFails = 0
 		e.degradeUntil = time.Time{}
+		p.dirty.Store(true)
+	}
+}
+
+// RecordSessionReport 记录一次 sessions/report 结果（按指针校验防并发重登串号）。
+// errMsg 为空表示上报成功并持久化 lastSessionReportAt；非空仅记录最近错误不标记已上报。
+func (p *Pool) RecordSessionReport(a *auth.Auth, at time.Time, errMsg string) {
+	if a == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[a.UID]
+	if !ok || e.a != a {
+		return
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	if errMsg == "" {
+		e.lastSessionReportAt = at
+		e.sessionErr = ""
+		e.sessionErrAt = time.Time{}
+		p.dirty.Store(true)
+		return
+	}
+	e.sessionErr = errMsg
+	e.sessionErrAt = at
+}
+
+// RecordSessionHeartbeat 记录一次 sessions/heartbeat 结果（按指针校验防并发重登串号）。
+// errMsg 为空表示心跳成功，更新最近心跳、下次心跳计划并清除旧的吊销记录；非空仅记录最近错误。
+func (p *Pool) RecordSessionHeartbeat(a *auth.Auth, at, nextAt time.Time, errMsg string) {
+	if a == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[a.UID]
+	if !ok || e.a != a {
+		return
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	if errMsg == "" {
+		e.lastSessionHeartbeatAt = at
+		e.nextSessionHeartbeatAt = nextAt
+		e.sessionErr = ""
+		e.sessionErrAt = time.Time{}
+		e.sessionRevoked = nil
+		p.dirty.Store(true)
+		return
+	}
+	e.sessionErr = errMsg
+	e.sessionErrAt = at
+	if !nextAt.IsZero() {
+		e.nextSessionHeartbeatAt = nextAt
+	}
+}
+
+// HasSessionReported 报告账号当前会话是否已完成过一次 sessions/report。
+func (p *Pool) HasSessionReported(uid string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	e, ok := p.byUID[uid]
+	return ok && !e.lastSessionReportAt.IsZero()
+}
+
+// NextSessionHeartbeat 返回账号计划的下一次 sessions/heartbeat 时刻（零值表示立即可发）。
+func (p *Pool) NextSessionHeartbeat(uid string) time.Time {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if e, ok := p.byUID[uid]; ok {
+		return e.nextSessionHeartbeatAt
+	}
+	return time.Time{}
+}
+
+// RecordSessionRevoked 记录服务端 sessions/status 探测确认的吊销详情（按凭证指针校验防误伤重登后的新会话）。
+func (p *Pool) RecordSessionRevoked(a *auth.Auth, info SessionRevokedInfo) bool {
+	if a == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[a.UID]
+	if !ok || e.a != a {
+		return false
+	}
+	cp := info
+	if cp.CheckedAt.IsZero() {
+		cp.CheckedAt = time.Now().UTC()
+	}
+	e.sessionRevoked = &cp
+	p.dirty.Store(true)
+	return true
+}
+
+// ClearSessionRevoked 清除账号已记录的服务端吊销详情。
+func (p *Pool) ClearSessionRevoked(uid string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if e, ok := p.byUID[uid]; ok && e.sessionRevoked != nil {
+		e.sessionRevoked = nil
 		p.dirty.Store(true)
 	}
 }
@@ -696,6 +823,8 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		LastSuccessTime:          e.lastSuccess,
 		LastErrTime:              e.lastErr,
 		LastLiveness:             e.liveness,
+		SessionPresence:          sessionPresenceStatusLocked(e),
+		SessionRevoked:           cloneSessionRevokedLocked(e),
 		BlockedModels:            slices.Clone(e.blockedModels),
 		Groups:                   slices.Clone(e.groups),
 		Priority:                 e.priority,
@@ -742,6 +871,28 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		}
 	}
 	return st
+}
+
+func sessionPresenceStatusLocked(e *entry) *SessionPresence {
+	if e.lastSessionReportAt.IsZero() && e.lastSessionHeartbeatAt.IsZero() &&
+		e.nextSessionHeartbeatAt.IsZero() && e.sessionErr == "" {
+		return nil
+	}
+	return &SessionPresence{
+		LastReportAt:    e.lastSessionReportAt,
+		LastHeartbeatAt: e.lastSessionHeartbeatAt,
+		NextHeartbeatAt: e.nextSessionHeartbeatAt,
+		LastError:       e.sessionErr,
+		LastErrorAt:     e.sessionErrAt,
+	}
+}
+
+func cloneSessionRevokedLocked(e *entry) *SessionRevokedInfo {
+	if e.sessionRevoked == nil {
+		return nil
+	}
+	cp := *e.sessionRevoked
+	return &cp
 }
 
 // modelCostsStatusLocked 收集账号的有效成本台账行（P1-anti-monopoly 可观测性）。

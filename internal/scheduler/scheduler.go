@@ -105,6 +105,16 @@ type Scheduler struct {
 	// SetBalanceInterval 可任意时刻热改（面板保存配置）。
 	balanceInterval atomic.Int64
 
+	// 会话上报与心跳（session_heartbeat.go）：登录后发 sessions/report + 首次 heartbeat，
+	// 之后按周期发 sessions/heartbeat（尊重服务端 next_heartbeat_seconds）；刷新被拒后只读探测 sessions/status。
+	sessionHeartbeatInterval atomic.Int64
+	rearmSessionHeartbeat    chan struct{}
+	sessionLoginCh           chan *auth.Auth
+	sessionCtxMu             sync.Mutex
+	sessionCtx               context.Context
+	statusProbeMu            sync.Mutex
+	statusProbeAt            map[string]time.Time
+
 	// 测活（liveness.go）：livenessFn 由 main 在 server 建好后接上；livenessInterval 定时测活间隔
 	// （纳秒，0=暂停），rearmLiveness 是它的重算通知；livenessRunning 保证全部测活和定时测活同时只跑一批。
 	livenessMu        sync.Mutex
@@ -135,11 +145,13 @@ func New(cfg Config) *Scheduler {
 		cfg.BlackcatHours = []int{23}
 	}
 	return &Scheduler{
-		cfg:           cfg,
-		adoptTried:    make(map[string]string),
-		rearmSchedule: make(chan struct{}, 1),
-		rearmBalance:  make(chan struct{}, 1),
-		rearmLiveness: make(chan struct{}, 1),
+		cfg:                   cfg,
+		adoptTried:            make(map[string]string),
+		rearmSchedule:         make(chan struct{}, 1),
+		rearmBalance:          make(chan struct{}, 1),
+		rearmLiveness:         make(chan struct{}, 1),
+		rearmSessionHeartbeat: make(chan struct{}, 1),
+		sessionLoginCh:        make(chan *auth.Auth, 64),
 	}
 }
 
@@ -227,6 +239,7 @@ func (s *Scheduler) SetTaskPacing(p TaskPacing) {
 	s.schedMu.Unlock()
 	poke(s.rearmBalance)
 	poke(s.rearmLiveness)
+	poke(s.rearmSessionHeartbeat)
 }
 
 // SetRandomSource 仅供测试注入确定性随机源；生产代码不应调用。
@@ -986,6 +999,7 @@ func (s *Scheduler) runKeepalive(ctx context.Context, force bool) {
 			if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && !st.Disabled {
 				if s.cfg.Pool.NoteSessionDeadAuth(a) {
 					log.Printf("keepalive %s: 连续 %d 次 12153 session dead — 禁用", label, pool.SessionDeadThreshold())
+					s.probeSessionStatus(ctx, a, false)
 				}
 			}
 			continue
@@ -1073,6 +1087,7 @@ func (s *Scheduler) runBalanceRefresh(ctx context.Context, paced bool) {
 				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && !disabled {
 					if s.cfg.Pool.NoteSessionDeadAuth(a) {
 						log.Printf("balance %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(uid, a.Nickname), pool.SessionDeadThreshold())
+						s.probeSessionStatus(ctx, a, false)
 					}
 				}
 				return

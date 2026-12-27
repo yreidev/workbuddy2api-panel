@@ -255,6 +255,9 @@ func (c *Client) loginHeaders(req *http.Request, realm string, kind loginKind, t
 			if name := encodeDeviceNameHeader(loginDeviceName); name != "" {
 				req.Header.Set("X-Device-Name", name)
 			}
+			if pv := clientPlatformVersion(); pv != "" {
+				req.Header.Set("X-Client-Platform-Version", pv)
+			}
 		}
 		req.Header.Set("X-No-Authorization", "true")
 		loginNoIdentity(req)
@@ -428,9 +431,20 @@ func loginAuthStateRetryable(status int, data json.RawMessage, err error) bool {
 // State 或 AuthURL 缺失算错误。每次新开一条登录链路（Trace），授权页地址按官方 openAuthUrl 修饰。
 // proxy 是这次登录走的代理（代理池里的 ID，空为默认线路），记在 Trace 里，后面的请求都走它。
 func (c *Client) LoginAuthState(realm, proxy string) (LoginAuthState, error) {
+	return c.LoginAuthStateWithDevice(realm, proxy, "")
+}
+
+// LoginAuthStateWithDevice 同 LoginAuthState，但允许在原账号重新登录时显式指定既有稳定设备标识
+// （小写 UUID），确保重新登录与后续 sessions/report 沿用同一 X-Device-Id。
+func (c *Client) LoginAuthStateWithDevice(realm, proxy, deviceID string) (LoginAuthState, error) {
 	base, platform, _ := loginEndpoint(realm)
 	tr := NewLoginTrace()
 	tr.Proxy = proxy
+	if id := strings.ToLower(strings.TrimSpace(deviceID)); isValidDeviceID(id) {
+		tr.DeviceID = id
+	} else {
+		tr.DeviceID = loginDeviceID(tr)
+	}
 	code, msg, data, status, err := c.loginDo(http.MethodPost,
 		base+"/v2/plugin/auth/state?platform="+platform, realm, loginKindState, LoginToken{}, tr)
 	if err != nil {
@@ -539,10 +553,18 @@ func (c *Client) LoginFetchAccount(realm, state string, tok LoginToken, tr Login
 	}
 }
 
+// LoginDeviceID 返回本次登录链路使用的稳定设备标识，供调用方随账号凭证落盘（device_id）。
+func LoginDeviceID(tr LoginTrace) string {
+	return loginDeviceID(tr)
+}
+
 // loginDeviceID 为桌面端 5.13.x 起两域 /v2/plugin/auth/state 生成小写 UUID v4 形状的设备标识
 // （官方 getStableDeviceId：macOS 取小写 IOPlatformUUID 或持久化 randomUUID）。
-// 按本次登录链路的 OwnerID/SessionID 确定性派生，避免全局共用固定常量。
+// 若链路已绑定有效 DeviceID（如原账号重新登录）则直接复用，否则按本次登录链路的 OwnerID/SessionID 确定性派生。
 func loginDeviceID(tr LoginTrace) string {
+	if id := strings.ToLower(strings.TrimSpace(tr.DeviceID)); isValidDeviceID(id) {
+		return id
+	}
 	seed := tr.OwnerID
 	if seed == "" {
 		seed = tr.SessionID

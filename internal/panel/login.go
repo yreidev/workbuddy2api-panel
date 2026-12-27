@@ -122,7 +122,15 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	st, err := p.cfg.Upstream.LoginAuthState(realm, proxy)
+	var (
+		st  upstream.LoginAuthState
+		err error
+	)
+	if target != nil {
+		st, err = p.cfg.Upstream.LoginAuthStateWithDevice(realm, proxy, upstream.AccountDeviceID(target))
+	} else {
+		st, err = p.cfg.Upstream.LoginAuthState(realm, proxy)
+	}
 	if err != nil {
 		p.releaseLogin(hold)
 		writeErr(w, http.StatusBadGateway, loginStartError(err))
@@ -213,9 +221,15 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	// 本次登录解析到外部 X-Device-Token 时同步落盘，未配置外部源且老号原本有 device_token 时保留旧值。
 	_, existing := p.cfg.Pool.Status(acct.UID)
 	deviceToken := p.cfg.Upstream.LoginDeviceToken(acct.UID)
-	if deviceToken == "" && existing {
+	deviceID := upstream.LoginDeviceID(sess.trace)
+	if existing {
 		if prev := p.cfg.Pool.AuthByUID(acct.UID); prev != nil {
-			deviceToken = prev.DeviceToken
+			if deviceToken == "" {
+				deviceToken = prev.DeviceToken
+			}
+			if deviceID == "" {
+				deviceID = prev.DeviceIDValue()
+			}
 		}
 	}
 	a := &auth.Auth{
@@ -227,6 +241,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		EnterpriseID: acct.EnterpriseID,
 		Nickname:     acct.Nickname,
 		DeviceToken:  deviceToken,
+		DeviceID:     deviceID,
 		FilePath:     filepath.Join(p.cfg.AuthDir, fmt.Sprintf("workbuddy-%s.json", acct.UID)),
 	}
 	acct.ApplyTo(a, tok)
@@ -321,6 +336,9 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 				p.cfg.Pool.NoteCheckinDone(acct.UID)
 			}
 		}
+	}
+	if proxyView.Blocked == "" && p.cfg.Scheduler != nil {
+		p.cfg.Scheduler.NotifySessionLogin(a)
 	}
 	if proxyView.Blocked == "" && sess.target == nil {
 		if rm, tt, expiring, earliestAt, earliestRemaining, err := p.cfg.Upstream.UserResourceDetailedWithExpiry(a, p.expiringSoonWindow()); err == nil {

@@ -329,6 +329,12 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	if !cfg.Schedule.LivenessEnabled {
 		log.Printf("定时测活已禁用（schedule.liveness_enabled=false）")
 	}
+	switch {
+	case !cfg.Schedule.SessionHeartbeatEnabled:
+		log.Printf("桌面端会话心跳已禁用（schedule.session_heartbeat_enabled=false）")
+	case cfg.SessionHeartbeatInterval > 0:
+		log.Printf("桌面端会话心跳：每 %s（遵循上游 next_heartbeat_seconds，登录后自动上报）", cfg.SessionHeartbeatInterval)
+	}
 	switch cfg.Pool.CrossRealm {
 	case livecfg.CrossRealmMerge:
 		log.Printf("跨域负载均衡：合池（pool.cross_realm=merge），不带前缀的模型名在国内版 + 国际版合池选号")
@@ -503,22 +509,23 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	log.SetOutput(io.MultiWriter(os.Stderr, pn.Logs()))
 
 	h := server.NewHandler(server.Config{
-		Providers:    providerManager,
-		Pool:         p,
-		Upstream:     up,
-		APIKey:       cfg.APIKey,
-		Keys:         keys,
-		Session:      sessRouter,
-		StickyCount:  sessCount,
-		ProxyName:    proxyReg.ProxyName,
-		RedisMode:    redisMode,
-		SoftCooldown: cfg.SoftRateDur,
-		Panel:        pn,
-		Live:         live,
-		Usage:        rec,
-		RequestLog:   requestLog,
-		PromptMode:   cfg.Prompt.Mode,
-		PromptText:   cfg.PromptText,
+		Providers:     providerManager,
+		Pool:          p,
+		Upstream:      up,
+		APIKey:        cfg.APIKey,
+		Keys:          keys,
+		Session:       sessRouter,
+		StickyCount:   sessCount,
+		ProxyName:     proxyReg.ProxyName,
+		RedisMode:     redisMode,
+		SoftCooldown:  cfg.SoftRateDur,
+		Panel:         pn,
+		Live:          live,
+		Usage:         rec,
+		RequestLog:    requestLog,
+		OnSessionDead: sch.ProbeSessionStatusAsync,
+		PromptMode:    cfg.Prompt.Mode,
+		PromptText:    cfg.PromptText,
 		// 来源记录开关经 livecfg 热生效；此处同时填静态字段，供 Live 为 nil 的
 		// 裸用/测试路径拿到同一缺省值。
 		RecordClientInfo: cfg.Logging.RequestClientInfo,
@@ -555,6 +562,7 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	go proxyReg.Run(ctx)
 	sch.StartBalanceRefresh(ctx, cfg.BalanceRefreshInterval)
 	sch.StartLiveness(ctx, cfg.LivenessInterval)
+	sch.StartSessionHeartbeat(ctx, cfg.SessionHeartbeatInterval)
 	pn.StartUpdateCheck(ctx)
 	pn.StartAnnouncementCheck(ctx)
 
@@ -930,6 +938,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		!runtimeCfg.Schedule.GrowthEnabled)
 	sch.SetBalanceInterval(runtimeCfg.BalanceRefreshInterval)
 	sch.SetLivenessInterval(runtimeCfg.LivenessInterval)
+	sch.SetSessionHeartbeatInterval(runtimeCfg.SessionHeartbeatInterval)
 	sch.SetIncludeDisabledInTasks(runtimeCfg.Schedule.IncludeDisabledInTasks)
 	sch.SetKeepaliveRenewBefore(runtimeCfg.KeepaliveRenewBeforeDur)
 	sch.SetTaskPacing(scheduler.TaskPacing{

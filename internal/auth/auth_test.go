@@ -335,3 +335,36 @@ func TestReplaceAtomicRetiresOld(t *testing.T) {
 		t.Fatalf("磁盘凭证被旧对象覆盖: at=%q rt=%q", got.AccessToken, got.RefreshToken)
 	}
 }
+
+func TestDeviceIDRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "workbuddy-u-dev.json")
+	a := &Auth{
+		UID:         "u-dev",
+		AccessToken: "at-1",
+		Domain:      "www.workbuddy.cn",
+		DeviceID:    "11111111-2222-4333-8444-555555555555",
+		FilePath:    fp,
+	}
+	if err := a.SaveAtomic(); err != nil {
+		t.Fatalf("SaveAtomic: %v", err)
+	}
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse nested: %v", err)
+	}
+	if got.DeviceIDValue() != a.DeviceID {
+		t.Fatalf("nested DeviceID = %q, want %q", got.DeviceIDValue(), a.DeviceID)
+	}
+	flat, err := Parse([]byte(`{"accessToken":"at-flat","uid":"u-flat","device_id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}`))
+	if err != nil {
+		t.Fatalf("Parse flat: %v", err)
+	}
+	if flat.DeviceIDValue() != "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" {
+		t.Fatalf("flat DeviceID = %q", flat.DeviceIDValue())
+	}
+}

@@ -90,13 +90,24 @@ func (c *Client) desktopBase(a *auth.Auth) string { return c.chatBase(a) }
 // totalmem()），网关挑一台常见配置：Apple M2、8 核、16 GB、macOS 15.6（Darwin 24.6.0）。
 // macOS 版官方拿不到 qimei36（见 docs/official-client.md#登录），事件里不带。
 const (
-	deviceOS        = "darwin"
-	deviceArch      = "arm64"
-	deviceOSRelease = "24.6.0"
-	deviceCPUModel  = "Apple M2"
-	deviceCPUCores  = 8
-	deviceMemoryGB  = 16
+	deviceOS               = "darwin"
+	deviceArch             = "arm64"
+	deviceOSRelease        = "24.6.0"
+	deviceOSProductVersion = "15.6"
+	deviceCPUModel         = "Apple M2"
+	deviceCPUCores         = 8
+	deviceMemoryGB         = 16
 )
+
+// clientPlatformVersion 复刻官方 5.14.x device-report 提供者的 X-Client-Platform-Version
+// （格式 `<os>/<ver>`，macOS 为 `macos/15.6`，与上方 macOS 15.6 设备画像同源）。
+func clientPlatformVersion() string {
+	p := clientPlatform(deviceOS)
+	if p == "" || deviceOSProductVersion == "" {
+		return ""
+	}
+	return p + "/" + deviceOSProductVersion
+}
 
 // eventReportDelay 官方上报服务攒 2 秒发一批（FIRE_DELAY），发送时按 now - timestamp 算
 // reportDelay；网关立即发，把 timestamp 往前推同样的时长。
@@ -117,6 +128,36 @@ func formatUUID(b []byte) string {
 // 是大写的 UUID。
 func desktopMachineID(a *auth.Auth) string {
 	return strings.ToUpper(formatUUID(deviceDigest(a, "machine")))
+}
+
+// AccountDeviceID 返回账号的稳定小写设备标识（X-Device-Id / X-Channel-Device-Id）：
+// 优先使用凭证里落盘的 device_id（登录 /auth/state 时生成并持久化），缺失时回落为按 UID 派生的
+// 小写 UUID（对齐官方 macOS getStableDeviceId 的 IOPlatformUUID.toLowerCase()）。
+func AccountDeviceID(a *auth.Auth) string {
+	if a == nil {
+		return ""
+	}
+	if id := strings.ToLower(strings.TrimSpace(a.DeviceIDValue())); isValidDeviceID(id) {
+		return id
+	}
+	if strings.TrimSpace(a.UID) == "" {
+		return ""
+	}
+	return strings.ToLower(desktopMachineID(a))
+}
+
+// isValidDeviceID 对齐官方 getStableDeviceId 的字符与长度约束（8–64 位小写字母、数字或连字符）。
+func isValidDeviceID(id string) bool {
+	if len(id) < 8 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // cliSessionID 内置 CLI 事件的 sessionId：官方是 CLI 进程启动时随机生成的 v4 UUID，网关按账号

@@ -509,10 +509,24 @@ func (p *Pool) Remove(uid string) *auth.Auth {
 // 调用方必须已持有 p.mu；Add 与 SyncToDir 共用此 upsert 逻辑。
 func (p *Pool) upsertLocked(a *auth.Auth) {
 	if e, ok := p.byUID[a.UID]; ok {
+		prevAT := ""
+		if e.a != nil {
+			prevAT = e.a.AccessTokenValue()
+		}
 		if e.a != nil && e.a != a {
 			e.a.Retire()
 		}
 		e.a = a // 保留 credits/cooling 状态
+		// 非启动占位替换且换入了新令牌（如重新导入 / 重新登录）：清掉旧会话的 report/revoked 观测。
+		if prevAT != "" && prevAT != a.AccessTokenValue() {
+			e.lastSessionReportAt = time.Time{}
+			e.lastSessionHeartbeatAt = time.Time{}
+			e.nextSessionHeartbeatAt = time.Time{}
+			e.sessionErr = ""
+			e.sessionErrAt = time.Time{}
+			e.sessionRevoked = nil
+			p.dirty.Store(true)
+		}
 		return
 	}
 	p.byUID[a.UID] = &entry{a: a}

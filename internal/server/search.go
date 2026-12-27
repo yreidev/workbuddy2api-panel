@@ -203,7 +203,9 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 				lastErr = err
 				var ue *upstream.Error
 				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-					h.cfg.Pool.DisableAuth(acct, "refresh session dead")
+					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+						h.notifySessionDead(acct)
+					}
 				} else if !upstream.IsRouteError(err) {
 					h.cfg.Pool.NoteError(acct.UID) // 号的代理连不上不罚号
 				}
@@ -261,6 +263,7 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 					lastErr = rerr
 					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
 						log.Printf("WARN: [server] search refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
+						h.notifySessionDead(acct)
 					}
 					if !rotateBackoff(i, ctx) {
 						break

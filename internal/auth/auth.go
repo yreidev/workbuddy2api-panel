@@ -63,6 +63,10 @@ type Auth struct {
 	// 手写扁平形 auth 文件可直接写 "device_token": "..."；插件 OAuth 嵌套形
 	// 顶层 device_token 也会被解析（与桌面端共用状态文件的部署方式）。
 	DeviceToken string
+	// DeviceID 账号绑定的稳定设备标识（小写 UUID，来源 auth 文件顶层 device_id 键）。
+	// 登录发起 /auth/state 时生成并持久化，后续 /auth/sessions/report 与重新登录复用同一值，
+	// 使登录与会话上报保持一致的 X-Device-Id / X-Channel-Device-Id；旧文件缺失时由上游按 UID 稳定派生。
+	DeviceID string
 
 	// proxy 号绑的出站代理（代理池，见 internal/proxies），落盘于顶层 proxy 对象，嵌套形与扁平形
 	// 共用。零值 = 没绑，走默认线路（环境变量里的代理或直连）。读写都持 a.mu（ProxyBinding /
@@ -246,6 +250,16 @@ func (a *Auth) RefreshTokenValue() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.RefreshToken
+}
+
+// DeviceIDValue 加锁读取账号绑定的稳定设备标识（空表示未落盘，由调用方按 UID 派生）。
+func (a *Auth) DeviceIDValue() string {
+	if a == nil {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return strings.TrimSpace(a.DeviceID)
 }
 
 // globalEnabled 全局开关：global realm 是否路由（D5 双保险）。
@@ -440,6 +454,8 @@ func Parse(raw []byte) (*Auth, error) {
 			} `json:"account"`
 			// DeviceToken 顶层 device_token（嵌套形与扁平形共用；手写时无需嵌进 auth 对象）。
 			DeviceToken string `json:"device_token"`
+			// DeviceID 顶层 device_id（稳定设备 UUID，嵌套形与扁平形共用）。
+			DeviceID string `json:"device_id"`
 			// Proxy、ProxyURL 顶层 proxy、proxy_url（两种形状共用），见 Auth.proxy。
 			Proxy    ProxyBinding `json:"proxy"`
 			ProxyURL string       `json:"proxy_url"`
@@ -463,6 +479,7 @@ func Parse(raw []byte) (*Auth, error) {
 			IDP:                n.Account.IDP,
 			TokenType:          n.Auth.TokenType,
 			DeviceToken:        n.DeviceToken,
+			DeviceID:           strings.TrimSpace(n.DeviceID),
 			proxy:              n.Proxy,
 			proxyURL:           strings.TrimSpace(n.ProxyURL),
 		}
@@ -482,6 +499,7 @@ func Parse(raw []byte) (*Auth, error) {
 			IDP            *string      `json:"idp"`
 			TokenType      *string      `json:"tokenType"`
 			DeviceToken    string       `json:"device_token"`
+			DeviceID       string       `json:"device_id"`
 			Proxy          ProxyBinding `json:"proxy"`
 			ProxyURL       string       `json:"proxy_url"`
 		}
@@ -504,6 +522,7 @@ func Parse(raw []byte) (*Auth, error) {
 			IDP:                f.IDP,
 			TokenType:          f.TokenType,
 			DeviceToken:        f.DeviceToken,
+			DeviceID:           strings.TrimSpace(f.DeviceID),
 			proxy:              f.Proxy,
 			proxyURL:           strings.TrimSpace(f.ProxyURL),
 		}
@@ -563,6 +582,9 @@ func (a *Auth) documentLocked() map[string]any {
 	// （保持与插件 OAuth 输出形状一致，插件读取忽略未知键）。
 	if a.DeviceToken != "" {
 		doc["device_token"] = a.DeviceToken
+	}
+	if id := strings.TrimSpace(a.DeviceID); id != "" {
+		doc["device_id"] = id
 	}
 	// 绑了代理才写 proxy；proxy_url 只是导入时的线索，不写回（认出的代理已记在 proxy 里）。
 	if !a.proxy.Empty() {

@@ -280,6 +280,9 @@ func runPoll(realm, statePath string, up *upstream.Client, o loginOpts, out, err
 	if dt := up.LoginDeviceToken(acct.UID); dt != "" {
 		res["device_token"] = dt
 	}
+	if devID := upstream.LoginDeviceID(ls.Trace); devID != "" {
+		res["device_id"] = devID
+	}
 	if ls.Trace.Proxy != "" {
 		res["proxy"] = auth2.ProxyBinding{Pool: ls.Pool, ID: ls.Trace.Proxy}
 	}
