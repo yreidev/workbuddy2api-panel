@@ -236,7 +236,9 @@ func (c *Client) loginHeaders(req *http.Request, realm string, kind loginKind, t
 		req.Header.Set("User-Agent", ua)
 	}
 	c.injectClientIdentity(req, realmAuth)
-	c.injectDeviceToken(req, nil)
+	if tok := c.LoginDeviceToken(""); tok != "" {
+		req.Header.Set("X-Device-Token", tok)
+	}
 	dt := tr.daemon()
 	switch kind {
 	case loginKindState:

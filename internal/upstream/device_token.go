@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 )
 
 var (
@@ -540,4 +542,44 @@ func (c *Client) RefreshDeviceToken() DeviceTokenStatus {
 		c.dtPushMu.Unlock()
 	}
 	return c.DeviceTokenStatus()
+}
+
+// loginEnvDeviceToken 读取登录专用环境变量 CODEBUDDY_LOGIN_DEVICE_TOKEN（直传）或
+// CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE（文件路径，4 KiB 上限、拒绝控制字符）。
+// 两者均未设置或格式非法时返回空串，绝不伪造。
+func loginEnvDeviceToken() string {
+	if raw := os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN"); strings.TrimSpace(raw) != "" {
+		if tok, err := ValidateDeviceToken(raw); err == nil {
+			return tok
+		}
+		return ""
+	}
+	if fp := strings.TrimSpace(os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE")); fp != "" {
+		tok, _, err := readTrimmedFileWithModTime(fp, deviceTokenFileMaxLen)
+		if err == nil {
+			return tok
+		}
+	}
+	return ""
+}
+
+// LoginDeviceToken 解析 OAuth 登录链路与落盘用的 X-Device-Token（全链路统一 4 KiB 校验上限）：
+//  1. 环境变量 CODEBUDDY_LOGIN_DEVICE_TOKEN / CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE；
+//  2. 若 uid 非空，按账号解析实时源（按号推送 > 按号目录/单文件 > 全局推送 > 全局静态配置）；
+//  3. 回落无账号解析（单文件 / 按号目录 default.txt / 全局推送 / 全局静态配置）。
+//
+// 全部为空或非法时返回空串（调用方不发 X-Device-Token，也不写入空键）。
+func (c *Client) LoginDeviceToken(uid string) string {
+	if tok := loginEnvDeviceToken(); tok != "" {
+		return tok
+	}
+	if c == nil {
+		return ""
+	}
+	if uid != "" {
+		if tok := c.resolveDeviceToken(&auth.Auth{UID: uid}); tok != "" {
+			return tok
+		}
+	}
+	return c.resolveDeviceToken(nil)
 }

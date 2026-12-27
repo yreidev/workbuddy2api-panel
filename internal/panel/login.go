@@ -176,6 +176,15 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "mkdir auth dir: "+err.Error())
 		return
 	}
+	// 代理与账号级设备令牌：原来就在号池里的号沿用原来的绑定（重新登录只是换凭证）；
+	// 本次登录解析到外部 X-Device-Token 时同步落盘，未配置外部源且老号原本有 device_token 时保留旧值。
+	_, existing := p.cfg.Pool.Status(acct.UID)
+	deviceToken := p.cfg.Upstream.LoginDeviceToken(acct.UID)
+	if deviceToken == "" && existing {
+		if prev := p.cfg.Pool.AuthByUID(acct.UID); prev != nil {
+			deviceToken = prev.DeviceToken
+		}
+	}
 	a := &auth.Auth{
 		AccessToken:  tok.AccessToken,
 		RefreshToken: tok.RefreshToken,
@@ -184,6 +193,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		UID:          acct.UID,
 		EnterpriseID: acct.EnterpriseID,
 		Nickname:     acct.Nickname,
+		DeviceToken:  deviceToken,
 		FilePath:     filepath.Join(p.cfg.AuthDir, fmt.Sprintf("workbuddy-%s.json", acct.UID)),
 	}
 	acct.ApplyTo(a, tok)
@@ -197,8 +207,6 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		// CN 也显式补 realm 键（幂等），让 auth 文件形态统一（与 LoadDir 存量迁移对齐）。
 		_, _ = a.BackfillRealm()
 	}
-	// 代理：原来就在号池里的号沿用原来的绑定（重新登录只是换凭证）；新号绑在登录走的那个代理上。
-	_, existing := p.cfg.Pool.Status(acct.UID)
 	if p.cfg.Proxies != nil {
 		if existing {
 			a.SetProxyBinding(p.cfg.Proxies.Binding(acct.UID))

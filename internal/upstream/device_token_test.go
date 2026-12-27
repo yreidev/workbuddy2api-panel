@@ -300,6 +300,79 @@ func TestDeviceTokenFileTooLarge(t *testing.T) {
 	}
 }
 
+// TestLoginDeviceTokenPriorityAndHeaders 验证登录链路的 X-Device-Token 解析优先级（支持 >1KB
+// 真实长度令牌至 4 KiB）、拒绝非法值，并在 auth/state、auth/token、account 三步全链路一致注入。
+func TestLoginDeviceTokenPriorityAndHeaders(t *testing.T) {
+	save := resetDeviceTokenFileCache()
+	defer save()
+
+	dir := t.TempDir()
+	longTok := "v3:" + strings.Repeat("A", 1063) // 1066 字节，验证不误拒 >1KB 的完整 v3 令牌
+	envFile := filepath.Join(dir, "env_dt.txt")
+	cfgFile := filepath.Join(dir, "cfg_dt.txt")
+	if err := os.WriteFile(envFile, []byte(longTok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgFile, []byte("v3:from-cfg-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := &Client{DeviceTokenFile: cfgFile, DeviceToken: "v3:from-static"}
+
+	// 1. 无登录环境变量 → 自动复用 upstream.device_token_file。
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN", "")
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE", "")
+	if got := c.LoginDeviceToken(""); got != "v3:from-cfg-file" {
+		t.Fatalf("未设环境变量应复用 device_token_file，got %q", got)
+	}
+
+	// 2. 设置 CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE（1066B）→ 优先于 upstream.device_token_file。
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE", envFile)
+	if got := c.LoginDeviceToken(""); got != longTok {
+		t.Fatalf("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE 应优先且支持 1066B 令牌，len=%d", len(got))
+	}
+
+	// 3. 设置 CODEBUDDY_LOGIN_DEVICE_TOKEN → 最高优先级；并在登录全三步注入一致的 X-Device-Token。
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN", "v3:from-direct-env")
+	if got := c.LoginDeviceToken(""); got != "v3:from-direct-env" {
+		t.Fatalf("CODEBUDDY_LOGIN_DEVICE_TOKEN 应最高优先，got %q", got)
+	}
+
+	f := newUpFake(t)
+	f.on(http.MethodPost, loginTestStatePathCN, 200, loginTestStateBody)
+	f.on(http.MethodGet, loginTestTokenPath, 200, loginTestTokenBody)
+	f.on(http.MethodGet, loginTestAccountCN, 200, loginTestAcctBody)
+	lc := &Client{HTTP: f.client(), DeviceTokenFile: cfgFile}
+
+	st, err := lc.LoginAuthState("cn", "")
+	if err != nil {
+		t.Fatalf("LoginAuthState: %v", err)
+	}
+	tok, pending, err := lc.LoginPollToken("cn", st.State, st.Trace)
+	if err != nil || pending {
+		t.Fatalf("LoginPollToken: pending=%v err=%v", pending, err)
+	}
+	if _, err := lc.LoginFetchAccount("cn", st.State, tok, st.Trace); err != nil {
+		t.Fatalf("LoginFetchAccount: %v", err)
+	}
+	reqs := f.seen()
+	if len(reqs) != 3 {
+		t.Fatalf("应发出 3 次登录请求，实际 %d", len(reqs))
+	}
+	for _, r := range reqs {
+		if got := r.header.Get("X-Device-Token"); got != "v3:from-direct-env" {
+			t.Errorf("%s %s X-Device-Token = %q, want v3:from-direct-env", r.method, r.path, got)
+		}
+	}
+
+	// 4. 含控制字符的非法直传值绝不被环境变量读取器接受。
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN", "v3:bad\r\nX-Injected: 1")
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE", "")
+	if got := (&Client{}).LoginDeviceToken(""); got != "" {
+		t.Fatalf("非法环境变量值应返回空，got %q", got)
+	}
+}
+
 // resetDeviceTokenFileCache 替换全局 device token 文件缓存并返回恢复函数。
 func resetDeviceTokenFileCache() (restore func()) {
 	dtFileCache.mu.Lock()

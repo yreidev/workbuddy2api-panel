@@ -77,6 +77,7 @@ DOMAIN=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin
 USER_ID=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('uid',''))")
 ENT_ID=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('enterprise_id',''))")
 NICKNAME=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('nickname',''))")
+DEVICE_TOKEN=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('device_token',''))")
 # 部门全名与官方刷新时核对身份用的字段：poll 输出里有才写
 EXTRA=$(echo "$RESULT" | python3 -c "import json,sys; d=json.load(sys.stdin); print(json.dumps({k: d[k] for k in ('department_full_name','account_type','oneid_account_id','idp','token_type') if k in d}))")
 
@@ -87,12 +88,15 @@ fi
 
 EXPIRES_AT=$(( $(date +%s) + EXPIRES_IN ))
 
-# ─── 代理绑定：登录走了代理池里的代理时 poll 输出带 proxy；账号原来就有凭证文件的沿用文件里原来的绑定
-# （同面板登录：重新登录只是换凭证）───
+# ─── 代理绑定与账号级设备令牌：登录走了代理池里的代理时 poll 输出带 proxy；账号原来就有凭证文件的沿用原绑定
+# （同面板登录：重新登录只是换凭证；本次未带新 device_token 时保留原文件里的 device_token）───
 AUTH_FILE="$AUTH_DIR/workbuddy-${USER_ID}.json"
 PROXY=$(echo "$RESULT" | python3 -c "import json,sys; p=json.load(sys.stdin).get('proxy'); print(json.dumps({'proxy':p} if p else {}))")
 if [[ -f "$AUTH_FILE" ]]; then
     PROXY=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k:d[k] for k in ('proxy','proxy_url') if d.get(k)}))" "$AUTH_FILE")
+    if [[ -z "$DEVICE_TOKEN" ]]; then
+        DEVICE_TOKEN=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('device_token',''))" "$AUTH_FILE")
+    fi
 fi
 
 # ─── 落盘 auth 文件（与 internal/auth 读取格式一致）─────────────────
@@ -111,6 +115,7 @@ WB2A_LOGIN_DOMAIN="$DOMAIN" \
 WB2A_LOGIN_USER_ID="$USER_ID" \
 WB2A_LOGIN_ENT_ID="$ENT_ID" \
 WB2A_LOGIN_NICKNAME="$NICKNAME" \
+WB2A_LOGIN_DEVICE_TOKEN="$DEVICE_TOKEN" \
 WB2A_LOGIN_EXTRA="$EXTRA" \
 WB2A_LOGIN_PROXY="$PROXY" \
 WB2A_LOGIN_AUTH_FILE="$AUTH_FILE" \
@@ -132,6 +137,8 @@ auth = {
         "realm": os.environ["WB2A_LOGIN_REALM"],
     },
 }
+if os.environ.get("WB2A_LOGIN_DEVICE_TOKEN"):
+    auth["device_token"] = os.environ["WB2A_LOGIN_DEVICE_TOKEN"]
 # 部门全名（企业号才有，官方请求头 X-Department-Info 的值）与官方刷新时核对身份用的字段
 extra = json.loads(os.environ["WB2A_LOGIN_EXTRA"])
 for src, dst in (("department_full_name", "departmentFullName"), ("account_type", "type"),

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 	"github.com/yreidev/workbuddy2api-panel/internal/livecfg"
 	"github.com/yreidev/workbuddy2api-panel/internal/pool"
 	"github.com/yreidev/workbuddy2api-panel/internal/scheduler"
@@ -591,4 +592,74 @@ func TestLoginRegions(t *testing.T) {
 	if strings.Join(codes, ",") != "HK,MO,SG,TH,PH,MY,ID" {
 		t.Fatalf("地区顺序不对: %v", codes)
 	}
+}
+
+// TestLoginPollDeviceTokenPersistence 验证面板 OAuth 登录全链路注入外部 X-Device-Token 并随凭证落盘，
+// 支持 >1KB（如 1066B）完整令牌，且老号重登在未配置外部源时保留原有 device_token。
+func TestLoginPollDeviceTokenPersistence(t *testing.T) {
+	t.Run("device_token_file 注入全三步并落盘（含 1066B 完整令牌）", func(t *testing.T) {
+		p, up, dir := newLoginPanel(t)
+		longTok := "v3:" + strings.Repeat("Z", 1063)
+		dtFile := t.TempDir() + "/device_token.txt"
+		if err := os.WriteFile(dtFile, []byte(longTok+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p.cfg.Upstream.DeviceTokenFile = dtFile
+
+		loginRouteState(up, loginCNHost, "st-dt", "https://auth.example/dt")
+		loginRouteToken(up, loginCNHost, `{"accessToken":"at-dt","refreshToken":"rt-dt","expiresIn":3600,"domain":"www.workbuddy.cn"}`)
+		loginRouteAccount(up, loginCNHost, `{"uid":"u-dt-1","nickname":"设备号"}`)
+		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(loginResourceBody(50, 100)))
+
+		loginStartOK(t, p, `{"realm":"cn"}`)
+		rec := loginPollState(p, "st-dt")
+		autoWantCode(t, rec, http.StatusOK)
+
+		for _, r := range []autoReq{
+			up.requestsTo(http.MethodPost, loginCNHost, loginStatePath, "")[0],
+			up.requestsTo(http.MethodGet, loginCNHost, loginTokenPath, "")[0],
+			up.requestsTo(http.MethodGet, loginCNHost, loginAccountPathCN, "")[0],
+		} {
+			if got := r.Header.Get("X-Device-Token"); got != longTok {
+				t.Fatalf("%s %s X-Device-Token 长度=%d，期望 %d", r.Method, r.Path, len(got), len(longTok))
+			}
+		}
+		saved := loadAuth(t, dir, "u-dt-1")
+		if saved.DeviceToken != longTok {
+			t.Fatalf("落盘 auth.DeviceToken 长度=%d，期望 %d", len(saved.DeviceToken), len(longTok))
+		}
+	})
+
+	t.Run("老号重登无外部源时保留原 device_token，有推送新源时更新落盘", func(t *testing.T) {
+		p, up, dir := newLoginPanel(t)
+		prev := &auth.Auth{
+			UID:          "u-relogin",
+			Nickname:     "老号",
+			AccessToken:  "at-old",
+			RefreshToken: "rt-old",
+			DeviceToken:  "v3:old-manual-token",
+		}
+		p.cfg.Pool.Add(prev)
+
+		loginRouteToken(up, loginCNHost, `{"accessToken":"at-2","refreshToken":"rt-2","expiresIn":3600,"domain":"www.workbuddy.cn"}`)
+		loginRouteAccount(up, loginCNHost, `{"uid":"u-relogin","nickname":"老号"}`)
+		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(loginResourceBody(60, 100)))
+		seedLogin(p, "st-keep", "cn")
+
+		rec := loginPollState(p, "st-keep")
+		autoWantCode(t, rec, http.StatusOK)
+		if got := loadAuth(t, dir, "u-relogin").DeviceToken; got != "v3:old-manual-token" {
+			t.Fatalf("无外部源重登应保留老号原 device_token，got %q", got)
+		}
+
+		if _, err := p.cfg.Upstream.SetPushedDeviceToken("", "v3:pushed-fresh-token", 0); err != nil {
+			t.Fatal(err)
+		}
+		seedLogin(p, "st-update", "cn")
+		rec2 := loginPollState(p, "st-update")
+		autoWantCode(t, rec2, http.StatusOK)
+		if got := loadAuth(t, dir, "u-relogin").DeviceToken; got != "v3:pushed-fresh-token" {
+			t.Fatalf("有外部实时源重登应更新落盘 device_token，got %q", got)
+		}
+	})
 }

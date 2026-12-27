@@ -474,3 +474,40 @@ func TestLoginCheckin(t *testing.T) {
 		})
 	}
 }
+
+func TestRunPollDeviceTokenFromEnv(t *testing.T) {
+	useStateFile(t)
+	dtFile := filepath.Join(t.TempDir(), "dt.txt")
+	longTok := "v3:" + strings.Repeat("K", 1063)
+	if err := os.WriteFile(dtFile, []byte(longTok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN", "")
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE", dtFile)
+
+	f := loginFakeClient(t)
+	_, errb, failed, _ := runLogin(t, []string{"url"}, strings.NewReader(""), &http.Client{Transport: f})
+	if failed {
+		t.Fatalf("url failed: %s", errb)
+	}
+	out, errb, failed, _ := runLogin(t, []string{"poll"}, strings.NewReader(""), &http.Client{Transport: f})
+	if failed {
+		t.Fatalf("poll failed: %s", errb)
+	}
+	var res map[string]any
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("parse poll output %q: %v", out, err)
+	}
+	if res["device_token"] != longTok {
+		t.Fatalf("poll output device_token len=%d, want %d", len(strings.TrimSpace(out)), len(longTok))
+	}
+	reqs := f.requests()
+	if len(reqs) != 3 {
+		t.Fatalf("应发出 3 次登录请求，实际 %d", len(reqs))
+	}
+	for _, r := range reqs {
+		if got := r.header.Get("X-Device-Token"); got != longTok {
+			t.Fatalf("%s %s 未注入完整 X-Device-Token（len=%d）", r.method, r.path, len(got))
+		}
+	}
+}

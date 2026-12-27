@@ -244,6 +244,7 @@
 | `WB2A_CLIENT_VERSION` / `WB2A_CLI_VERSION` | `upstream.client_version` / `upstream.cli_version` |
 | `WB2A_CLIENT_NAME` | `upstream.client_name` |
 | `WB2A_DEVICE_TOKEN` / `WB2A_DEVICE_TOKEN_FILE` | `upstream.device_token` / `upstream.device_token_file` |
+| `CODEBUDDY_LOGIN_DEVICE_TOKEN` / `CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE` | 登录专用环境变量（可选，4096 字节上限）：仅用于覆盖 OAuth 登录全链路（`/v2/plugin/auth/state`、`/v2/plugin/auth/token`、取账号）的 `X-Device-Token` 并随登录凭证写入 `device_token`；未设时自动复用 `upstream.device_token_file` / 面板推送 / `upstream.device_token` |
 | `WB2A_PASSTHROUGH_IP` | `upstream.passthrough_ip`（布尔） |
 | `WB2A_MODEL_OPTIMIZATION` | `upstream.model_optimization`（布尔） |
 | `WB2A_TLS_FINGERPRINT` | `upstream.tls_fingerprint`（布尔） |
