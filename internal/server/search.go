@@ -281,24 +281,25 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 		}
 		lastErr = err
 		if ctx.Err() != nil {
+			st.errMsg = sanitizeLogError(ctx.Err().Error())
 			break // 客户端走了：不换号，也不罚号
 		}
 		var ue *upstream.Error
 		if upstream.IsRouteError(err) {
-			// 号的代理连不上、号被代理池拦着：不罚号，只换号（同对话）。请求记录写上是哪个代理。
-			st.errMsg = err.Error()
+			// 号的代理连不上、号被代理池拦着：不罚号，只换号（同对话）；末端统一记入 st.errMsg。
 			if !rotateBackoff(i, ctx) {
 				break
 			}
 			continue
 		}
-		st.errMsg = ""
 		if !errors.As(err, &ue) {
 			if isUpstreamTimeout(err, false) {
 				// 超时不是号的问题，换号也是同一个慢上游：不罚号、不换号（同对话）。
 				log.Printf("WARN: [server] search timeout acct=%s: %v (rotation stopped, account not penalized)",
 					logfmt.Label(acct.UID, acct.Nickname), err)
-				return nil, h.searchGaveUp(fmt.Errorf("%w: %v", errUpstreamTimeout, err), &slot)
+				timeoutErr := fmt.Errorf("%w: %v", errUpstreamTimeout, err)
+				st.errMsg = terminalLogError(timeoutErr)
+				return nil, h.searchGaveUp(timeoutErr, &slot)
 			}
 			// 连不上上游：只喂连败计数（同对话）。
 			h.cfg.Pool.NoteFailures(acct.UID)
@@ -316,6 +317,9 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 		if !rotateBackoff(i, ctx) {
 			break
 		}
+	}
+	if st.errMsg == "" {
+		st.errMsg = terminalLogError(lastErr)
 	}
 	return nil, h.searchGaveUp(lastErr, &slot)
 }

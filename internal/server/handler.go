@@ -1545,7 +1545,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 				releaseHeld()
 				st.status = http.StatusServiceUnavailable
 				lastErr = terr
-				st.errMsg = terr.Error()
+				st.errMsg = sanitizeLogError(terr.Error())
 				break
 			}
 			// 号的线路出了问题（号的代理连不上，或号此刻被代理池拦着，见 upstream/route.go）：不是这个号的
@@ -2029,11 +2029,10 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 		code = "upstream_timeout"
 		msg = upstreamTimeoutMessage
 	}
-	// 最后一个号的代理连不上（或号被代理池拦着）：客户端只知道是代理的问题，请求记录（含测活结果）写上
-	// 是哪个代理、为什么。
+	// 最后一个号的代理连不上（或号被代理池拦着）：客户端只知道是代理的问题；请求记录（含测活结果）
+	// 统一由下方 terminalLogError 写入脱敏后的代理名/传输层错误/空正文状态码。
 	if upstream.IsRouteError(lastErr) {
 		msg = "all accounts are temporarily unavailable: the proxy of the account could not be reached, please retry later"
-		st.errMsg = lastErr.Error()
 	}
 	// gateway_hint（末端透传）：上游错误按 Kind + 原文 + 请求形态判定；本地调度类
 	// 错误（无上游原文）固定 no_healthy_account hint。
@@ -2121,6 +2120,9 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 			}
 			status = http.StatusBadRequest
 		}
+	}
+	if !modelBlock.Blocked && st.errMsg == "" && code != "waf_ip_blocked" {
+		st.errMsg = terminalLogError(lastErr)
 	}
 	writeOpenAIErrorHint(w, status, code, msg, hint)
 	st.status = status

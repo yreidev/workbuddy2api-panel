@@ -72,7 +72,10 @@ func (h *Handler) mcpWebSearch(ctx context.Context, _ *mcp.CallToolRequest, in m
 		h.cfg.RequestLog.Record(tr.event(st.status, nil))
 	}()
 	fail := func(status int, msg string) error {
-		st.status, st.outcome, st.errMsg = status, reqlog.OutcomeHTTPError, msg
+		st.status, st.outcome = status, reqlog.OutcomeHTTPError
+		if st.errMsg == "" {
+			st.errMsg = msg
+		}
 		return errors.New(msg)
 	}
 

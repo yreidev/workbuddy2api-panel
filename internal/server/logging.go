@@ -8,12 +8,14 @@ package server
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -88,7 +90,8 @@ type chatStat struct {
 	userAgent string
 
 	// errMsg 流已开始后才出错时的原因（HTTP 头已发出、状态码是 200，响应观察器截不到
-	// 失败正文），或请求记录里要写得比回给客户端的更具体的原因（号的代理连不上：客户端不该看到代理名）；
+	// 失败正文），或请求记录里要写得比回给客户端的更具体的原因（代理连不上、传输层错误、
+	// 上游超时细节、空正文 5xx/4xx 等：客户端只看安全泛化文案，请求记录保留脱敏后的真实根因）；
 	// 其余失败的原因从回给客户端的错误响应里取，见 failureReason。
 	errMsg string
 
@@ -471,6 +474,54 @@ func (t *requestTrace) event(status int, errBody []byte) reqlog.Event {
 		e.Error = failureReason(t.stat, errBody)
 	}
 	return e
+}
+
+// urlUserinfoPattern 匹配 URL 中的 user:pass@ 凭据段，写进请求记录前统一遮掉。
+var urlUserinfoPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@]+)@`)
+
+// sanitizeLogError 遮掉网络错误原文中的 IP 地址与 URL 认证信息，避免写入请求记录后外泄。
+func sanitizeLogError(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = urlUserinfoPattern.ReplaceAllString(s, "${1}<redacted>@")
+	return logfmt.MaskIPs(s)
+}
+
+// terminalLogError 把轮转耗尽后的末端 lastErr 整理成写入请求记录（st.errMsg）的根因文案。
+//
+// 仅在对外 HTTP 响应会回落成泛化 503 文案（all accounts are temporarily unavailable）
+// 或超时提示而丢失真实细节时返回非空值，不向外部 API 客户端泄露内部地址或传输层原文：
+//   - 代理路由错误（*upstream.RouteError）：保留已遮 IP 的代理名与错误原文；
+//   - 上游超时（errUpstreamTimeout）：保留遮 IP 后的底层超时细节；
+//   - 空正文上游 HTTP 错误（*upstream.Error 且 Msg 为空）：写明上游分类与状态码，
+//     避免 502/503/504/403 空回包被泛化 503 掩盖；
+//   - 其余非上游业务错误（传输层 EOF、connection reset、TLS/HTTP2 断流、刷新网络错误等）：
+//     加 upstream transport error 前缀并遮 IP / URL 凭据；
+//   - 有正文的上游 *upstream.Error（已原样透传进响应体）或 lastErr==nil（真·本地无可用号）
+//     返回空串，沿用响应体里的失败原因。
+func terminalLogError(lastErr error) string {
+	if lastErr == nil {
+		return ""
+	}
+	if upstream.IsRouteError(lastErr) {
+		return sanitizeLogError(lastErr.Error())
+	}
+	if errors.Is(lastErr, errUpstreamTimeout) {
+		return sanitizeLogError(lastErr.Error())
+	}
+	var ue *upstream.Error
+	if errors.As(lastErr, &ue) {
+		if strings.TrimSpace(ue.Msg) != "" {
+			return ""
+		}
+		if ue.Status > 0 {
+			return fmt.Sprintf("upstream %s (http %d, empty body)", ue.Kind, ue.Status)
+		}
+		return fmt.Sprintf("upstream %s (empty body)", ue.Kind)
+	}
+	return "upstream transport error: " + sanitizeLogError(lastErr.Error())
 }
 
 // failureReason 失败原因：流中途出错用 chatStat 记下的原因，其余取回给客户端的错误消息。
