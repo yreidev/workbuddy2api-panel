@@ -375,8 +375,8 @@ export const MANUAL_DISABLE_REASON = 'manual disable (panel)'
 export const SESSION_DEAD_REASONS = new Set(['12153 session dead', 'refresh session dead'])
 
 /** 账号是否因登录态失效而禁用（应引导原账号重新登录，而非仅点解冻） */
-export function isSessionExpired(a: Pick<Account, 'disabled' | 'disabled_reason'>): boolean {
-  return !!a.disabled && SESSION_DEAD_REASONS.has(a.disabled_reason ?? '')
+export function isSessionExpired(a: Pick<Account, 'disabled' | 'disabled_reason' | 'session_revoked'>): boolean {
+  return !!a.disabled && (SESSION_DEAD_REASONS.has(a.disabled_reason ?? '') || !!a.session_revoked)
 }
 
 export interface BatchLivenessOption {

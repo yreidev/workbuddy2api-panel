@@ -506,6 +506,8 @@ describe('负优先级、优先级排序与分域统计 / 分页辅助', () => {
   it('仅会话彻底失效导致的禁用判定为需重新登录', () => {
     expect(isSessionExpired({ disabled: true, disabled_reason: '12153 session dead' })).toBe(true)
     expect(isSessionExpired({ disabled: true, disabled_reason: 'refresh session dead' })).toBe(true)
+    expect(isSessionExpired({ disabled: true, disabled_reason: 'other', session_revoked: { reason: 'session_revoked' } })).toBe(true)
+    expect(isSessionExpired({ disabled: false, disabled_reason: 'other', session_revoked: { reason: 'session_revoked' } })).toBe(false)
     expect(isSessionExpired({ disabled: true, disabled_reason: MANUAL_DISABLE_REASON })).toBe(false)
     expect(isSessionExpired({ disabled: true, disabled_reason: 'account restricted by upstream (11140 request illegal)' })).toBe(false)
     expect(isSessionExpired({ disabled: false, disabled_reason: '12153 session dead' })).toBe(false)

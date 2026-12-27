@@ -263,6 +263,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/balance", p.withAuth(p.accountBalance))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/remove", p.withAuth(p.accountAction("remove")))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/liveness", p.withAuth(p.accountLiveness))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/session_status", p.withAuth(p.accountSessionStatus))
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/tasks", p.withAuth(p.accountTasks))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/tasks/accept", p.withAuth(p.accountTaskAccept))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/tasks/accept_all", p.withAuth(p.taskAcceptAll))
@@ -717,6 +718,43 @@ func (p *Panel) accountBalance(w http.ResponseWriter, r *http.Request) {
 	}
 	p.cfg.Pool.SetCreditsDetailed(uid, remain, total, expiring, earliestAt, earliestRemaining)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "credits": remain, "credits_total": total})
+}
+
+// accountSessionStatus 单号只读探测 GET /v2/plugin/auth/sessions/status，返回服务端会话吊销详情并同步池状态。
+func (p *Panel) accountSessionStatus(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	a := p.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	res, err := p.cfg.Upstream.CheckSessionStatus(r.Context(), a)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "session status: "+err.Error())
+		return
+	}
+	var revoked *pool.SessionRevokedInfo
+	if res.Revoked {
+		info := pool.SessionRevokedInfo{
+			Reason:    res.Reason,
+			Title:     res.Title,
+			Content:   res.Content,
+			RevokedAt: res.RevokedAt,
+			CheckedAt: time.Now().UTC(),
+		}
+		p.cfg.Pool.RecordSessionRevoked(a, info)
+		revoked = &info
+	} else if res.HTTPStatus >= 200 && res.HTTPStatus < 300 {
+		p.cfg.Pool.ClearSessionRevoked(uid)
+	}
+	resp := map[string]any{
+		"ok":     true,
+		"status": res,
+	}
+	if revoked != nil {
+		resp["session_revoked"] = revoked
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // ---------------------------------------------------------------------------

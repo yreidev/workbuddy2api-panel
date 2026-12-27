@@ -106,6 +106,15 @@ export const CONFIG_TABS: ConfigTab[] = [
         ],
       },
       {
+        title: '桌面端会话心跳',
+        fields: [
+          toggle('session_heartbeat_enabled', ['schedule', 'session_heartbeat_enabled'], '会话上报与心跳',
+            '登录或重登后发一次 sessions/report，并周期发送 sessions/heartbeat 对齐官方 5.13.x 在线会话；不轮换 refreshToken，也不能替代外部 X-Device-Token'),
+          num('session_heartbeat_minutes', ['schedule', 'session_heartbeat_minutes'], '心跳间隔（分钟）', '30',
+            { min: 1, hint: '默认 30 分钟；若上游返回 next_heartbeat_seconds 则按服务端建议夹逼在 10 秒–60 分钟内' }),
+        ],
+      },
+      {
         title: '任务间隔与随机抖动',
         fields: [
           duration('task_slot_jitter', ['schedule', 'task_slot_jitter'], '任务启动随机延迟上限', '5m',

@@ -19,7 +19,7 @@ import { deviceTokenBadge, deviceTokenModeLabel, deviceTokenPushCurl } from '../
 import { ago, dateTime, formatLatency, formatRate, formatTokenCount, fmtTok, isZeroTime, timeMs, untilBeijingDay } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
 import { qk, useAccountDeviceToken, useGroups } from '../../lib/queries'
-import type { Account, BlockedModel, DeviceTokenRefreshResp, Overview, ProxyAccount } from '../../lib/types'
+import type { Account, BlockedModel, DeviceTokenRefreshResp, Overview, ProxyAccount, SessionStatusResp } from '../../lib/types'
 import { ModelPatternInput } from '../../components/ModelPatternInput'
 import { useConfirm } from '../../components/useConfirm'
 import { AccountButtons } from './AccountButtons'
@@ -380,6 +380,74 @@ function AccountDeviceTokenSection({ a, now }: { a: Account; now: number }) {
   )
 }
 
+/** 桌面端会话生命周期（sessions/report、sessions/heartbeat、sessions/status）观测与手动只读探测 */
+function AccountSessionSection({ a, now }: { a: Account; now: number }) {
+  const patch = usePatchAccount(a.uid)
+  const [probing, setProbing] = useState(false)
+  const sp = a.session_presence
+  const revoked = a.session_revoked
+
+  const probeStatus = async () => {
+    setProbing(true)
+    try {
+      const res = await post<SessionStatusResp>(acct(a.uid, 'session_status'), {})
+      if (res.status?.revoked) {
+        patch({ session_revoked: res.session_revoked ?? { reason: res.status.reason || 'session_revoked', title: res.status.title, content: res.status.content, revoked_at: res.status.revoked_at, checked_at: new Date().toISOString() } })
+        toast.warning(`服务端确认会话已吊销：${res.status.title || res.status.reason || 'session_revoked'}`)
+      } else {
+        patch({ session_revoked: undefined })
+        toast.success(`服务端未报告吊销（HTTP ${res.status?.http_status ?? 200}）`)
+      }
+    } catch (e) {
+      toastError(e, '会话状态探测失败：')
+    } finally {
+      setProbing(false)
+    }
+  }
+
+  return (
+    <Section title="会话生命周期">
+      {revoked && (
+        <Surface variant="secondary" className="mb-2 rounded-xl border border-danger/30 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-danger">{revoked.title || '服务端确认会话已吊销'}</span>
+            <Chip size="sm" variant="soft" color="danger">{revoked.reason || 'session_revoked'}</Chip>
+          </div>
+          {revoked.content && <p className="mt-1 break-words text-muted">{revoked.content}</p>}
+          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-muted">
+            {revoked.revoked_at && !isZeroTime(revoked.revoked_at) && <span>吊销时间：{when(revoked.revoked_at)}</span>}
+            {revoked.checked_at && !isZeroTime(revoked.checked_at) && <span>探测时间：{ago(revoked.checked_at, now)}</span>}
+          </div>
+        </Surface>
+      )}
+      {sp ? (
+        <>
+          <Row label="最近会话上报">{sp.last_report_at && !isZeroTime(sp.last_report_at) ? `${ago(sp.last_report_at, now)}（${when(sp.last_report_at)}）` : '尚未上报'}</Row>
+          <Row label="最近心跳">{sp.last_heartbeat_at && !isZeroTime(sp.last_heartbeat_at) ? `${ago(sp.last_heartbeat_at, now)}（${when(sp.last_heartbeat_at)}）` : '尚未心跳'}</Row>
+          {sp.next_heartbeat_at && !isZeroTime(sp.next_heartbeat_at) && (
+            <Row label="计划下次心跳">{when(sp.next_heartbeat_at)}</Row>
+          )}
+          {sp.last_error && (
+            <Row label="最近异常">
+              <span className="break-all text-warning">
+                {sp.last_error}
+                {sp.last_error_at && !isZeroTime(sp.last_error_at) ? `（${ago(sp.last_error_at, now)}）` : ''}
+              </span>
+            </Row>
+          )}
+        </>
+      ) : !revoked ? (
+        <p className="text-xs text-muted">尚未记录会话上报或心跳；开启「配置 → 定时任务 → 桌面端会话心跳」后自动上报并定期心跳。</p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-1.5 pt-2">
+        <Button size="sm" variant="secondary" isPending={probing} onPress={() => void probeStatus()}>
+          <ArrowsRotateRight />探测会话状态
+        </Button>
+      </div>
+    </Section>
+  )
+}
+
 function Body({ a, health, proxy, now, busy, run, onBind, onNoteDirty, onPriorityDirty }: {
   a: Account
   health: Health
@@ -450,6 +518,9 @@ function Body({ a, health, proxy, now, busy, run, onBind, onNoteDirty, onPriorit
 
         <Separator />
         <AccountDeviceTokenSection key={a.uid} a={a} now={now} />
+
+        <Separator />
+        <AccountSessionSection key={`sess-${a.uid}`} a={a} now={now} />
 
         <Separator />
         <Section title="分组与优先级">

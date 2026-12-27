@@ -78,6 +78,10 @@ export interface Account {
   breaker_until?: string
   /** 上次测活（internal/pool/liveness.go 的 LivenessResult）；从没测过时没有 */
   last_liveness?: LivenessResult
+  /** 桌面端会话生命周期观测（sessions/report 与 sessions/heartbeat）；未执行过时没有 */
+  session_presence?: SessionPresence
+  /** 服务端 GET /v2/plugin/auth/sessions/status 探测确认的吊销详情；未确认吊销时没有 */
+  session_revoked?: SessionRevokedInfo
   /** 这个号不接的模型（上游回 11158 自动加的、手动加的），选号时跳过；没有时没有这个字段 */
   blocked_models?: BlockedModel[]
   /** 号所在的账号分组（Group 的 id）；没分组时没有这个字段 */
@@ -247,6 +251,38 @@ export interface LivenessResult {
 export interface LivenessResp {
   result: LivenessResult
   reply: string
+}
+
+/** 桌面端会话上报与心跳观测（脱敏，不含令牌原文） */
+export interface SessionPresence {
+  last_report_at?: string
+  last_heartbeat_at?: string
+  next_heartbeat_at?: string
+  last_error?: string
+  last_error_at?: string
+}
+
+/** 服务端 GET /v2/plugin/auth/sessions/status 探测确认的吊销详情 */
+export interface SessionRevokedInfo {
+  reason?: string
+  title?: string
+  content?: string
+  revoked_at?: string
+  checked_at?: string
+}
+
+/** 单号会话状态探测接口（POST /panel/api/accounts/{uid}/session_status）的返回 */
+export interface SessionStatusResp {
+  ok: boolean
+  status: {
+    revoked: boolean
+    reason?: string
+    title?: string
+    content?: string
+    revoked_at?: string
+    http_status?: number
+  }
+  session_revoked?: SessionRevokedInfo
 }
 
 export interface Overview {
