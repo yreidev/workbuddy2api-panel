@@ -6,7 +6,7 @@
 - token 刷新时以 `0600` 权限原子写回；`login.sh` 首次落盘遵循当前 umask，建议手动 `chmod 600 auths/*.json`。
 - 容器默认以非 root 用户运行。
 - 用了[代理池](proxy.md)时，代理地址（含用户名密码）存在 `data/proxies.json`（`0600`）。面板里显示的地址密码打了码；代理页的「导出」和账号池的「导出凭证」（绑了代理的号带 `proxy_url`）会带上完整地址和密码，导出的文件和凭证一样要保管好。
-- 外部设备令牌（`X-Device-Token`）可通过 `upstream.device_token_file`（单文件或按号目录）或鉴权推送接口（`PUT /panel/api/device_token`、`PUT /panel/api/accounts/{uid}/device_token`）注入。推送令牌仅驻留进程内存、绝不落盘，支持可选 `ttl_seconds` 到期失效，且任何状态接口与日志均只输出脱敏前缀、绝不回显完整正文；网关本体不内置、不下载任何闭源采集组件。
+- 外部设备令牌（`X-Device-Token`）可通过 `upstream.device_token_file`（单文件或按号目录）或鉴权推送接口（`PUT /panel/api/device_token`、`PUT /panel/api/accounts/{uid}/device_token`）注入。推送令牌仅驻留进程内存、绝不落盘，支持可选 `ttl_seconds` 到期失效，且任何状态接口与日志均只输出脱敏前缀、绝不回显完整正文；网关本体不内置、不下载任何闭源采集组件，完整接入规范见[外部设备令牌接入](device-token.md)。
 - `.gitignore` 已排除 `auths/`、`data/`、`backups/`、`config.json`、`*.key`、`*.pem`、`*.env`，不要手动把它们加进版本库。
 
 ## 网络暴露
