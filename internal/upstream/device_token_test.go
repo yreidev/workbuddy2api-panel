@@ -373,6 +373,72 @@ func TestLoginDeviceTokenPriorityAndHeaders(t *testing.T) {
 	}
 }
 
+// TestAccountDeviceTokenStatusAndHotReload 验证单账号脱敏状态严格对齐 resolveDeviceToken 优先级，
+// 且 SetDeviceTokenFile 热改路径后立即清空文件缓存并生效。
+func TestAccountDeviceTokenStatusAndHotReload(t *testing.T) {
+	save := resetDeviceTokenFileCache()
+	defer save()
+
+	dir := t.TempDir()
+	singleFile := filepath.Join(dir, "single.txt")
+	if err := os.WriteFile(singleFile, []byte("v3:single-file-secret-value-111111\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	perDir := filepath.Join(dir, "per-acct")
+	if err := os.MkdirAll(perDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(perDir, "u1.txt"), []byte("v3:dir-u1-secret-value-222222\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	u1 := &auth.Auth{UID: "u1", DeviceToken: "v3:cached-u1-secret-333333"}
+	u2 := &auth.Auth{UID: "u2"}
+	c := &Client{DeviceToken: "v3:static-global-secret-444444"}
+
+	// 1. 无动态源：u1 命中账号凭证缓存，u2 回落静态全局配置。
+	st1 := c.AccountDeviceTokenStatus(u1)
+	if !st1.Ready || st1.Mode != "account_file" || st1.Source != "account" || strings.Contains(st1.TokenPrefix, "333333") {
+		t.Fatalf("u1 应命中账号缓存且脱敏: %+v", st1)
+	}
+	st2 := c.AccountDeviceTokenStatus(u2)
+	if !st2.Ready || st2.Mode != "config" || st2.Source != "config" {
+		t.Fatalf("u2 应回落静态配置: %+v", st2)
+	}
+
+	// 2. 热切到单文件模式：两号均命中单文件。
+	c.SetDeviceTokenFile(singleFile)
+	st2 = c.AccountDeviceTokenStatus(u2)
+	if !st2.Ready || st2.Mode != "file" || st2.Source != "file" || st2.TokenPrefix != "v3:single-fi…" {
+		t.Fatalf("热切单文件后 u2 状态异常: %+v", st2)
+	}
+
+	// 3. 热切到按号目录模式：u1 命中 dir，u2 严格隔离未命中（不回退静态配置）。
+	c.SetDeviceTokenFile(perDir)
+	st1 = c.AccountDeviceTokenStatus(u1)
+	if !st1.Ready || st1.Mode != "dir" || st1.TokenPrefix != "v3:dir-u1-se…" {
+		t.Fatalf("按号目录 u1 应命中: %+v", st1)
+	}
+	st2 = c.AccountDeviceTokenStatus(u2)
+	if st2.Ready || st2.Mode != "dir" || st2.Source != "file" {
+		t.Fatalf("按号目录 u2 应严格隔离返回未命中: %+v", st2)
+	}
+
+	// 4. 清空路径并启用按号推送：u1 命中按号推送，u2 不回退静态全局配置。
+	c.SetDeviceTokenFile("")
+	if _, err := c.SetPushedDeviceToken("u1", "v3:pushed-u1-secret-555555", 10*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	st1 = c.AccountDeviceTokenStatus(u1)
+	if !st1.Ready || st1.Mode != "push_per_account" || st1.ExpiresAt.IsZero() {
+		t.Fatalf("按号推送 u1 状态异常: %+v", st1)
+	}
+	st2 = c.AccountDeviceTokenStatus(u2)
+	if st2.Ready || st2.Mode != "push_per_account" {
+		t.Fatalf("启用按号推送时 u2 不应回退静态全局配置: %+v", st2)
+	}
+}
+
 // resetDeviceTokenFileCache 替换全局 device token 文件缓存并返回恢复函数。
 func resetDeviceTokenFileCache() (restore func()) {
 	dtFileCache.mu.Lock()

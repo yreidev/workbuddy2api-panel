@@ -903,7 +903,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	debuglog.Set(runtimeCfg.Debug)
 	up.SanitizeFingerprints.Store(runtimeCfg.Features.SanitizeBlacklistFingerprints)
 	up.ModelOptimization.Store(runtimeCfg.Upstream.ModelOptimization)
-	upstream.SetTLSMimic(runtimeCfg.Upstream.TLSFingerprint) // TLS 指纹伪装开关（atomic，新建连接起用）
+	up.SetDeviceTokenFile(runtimeCfg.Upstream.DeviceTokenFile) // 外部设备令牌路径热生效，保存即清缓存重读
+	upstream.SetTLSMimic(runtimeCfg.Upstream.TLSFingerprint)   // TLS 指纹伪装开关（atomic，新建连接起用）
 	p.SetBreaker(runtimeCfg.Pool.BreakerThreshold, runtimeCfg.BreakerCooldownDur, runtimeCfg.BreakerCooldownMaxD)
 	p.SetMaxInFlight(runtimeCfg.Pool.MaxInFlight)
 	p.SetMaxInFlightGlobal(runtimeCfg.Pool.MaxInFlightGlobal)

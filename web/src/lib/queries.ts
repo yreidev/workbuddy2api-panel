@@ -55,6 +55,7 @@ export const qk = {
   compensation: ['compensation'] as const,
   version: ['version'] as const,
   deviceToken: ['device_token'] as const,
+  accountDeviceToken: (uid: string) => ['account_device_token', uid] as const,
   announcements: ['announcements'] as const,
 }
 
@@ -356,12 +357,22 @@ export function useCompensation(enabled: boolean) {
   })
 }
 
-/** 外部设备令牌（X-Device-Token）脱敏状态：仅添加国内版账号弹窗打开时查询 */
+/** 外部设备令牌（X-Device-Token）全局脱敏状态：配置页与添加/重登国内版账号弹窗使用 */
 export function useDeviceToken(enabled: boolean) {
   return useQuery({
     queryKey: qk.deviceToken,
     queryFn: () => api<DeviceTokenStatus>('device_token'),
     enabled,
+    staleTime: 10_000,
+  })
+}
+
+/** 单个账号实际命中的外部设备令牌脱敏状态：打开账号详情抽屉时查询 */
+export function useAccountDeviceToken(uid: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: qk.accountDeviceToken(uid ?? ''),
+    queryFn: () => api<DeviceTokenStatus>(acct(uid!, 'device_token')),
+    enabled: enabled && !!uid,
     staleTime: 10_000,
   })
 }

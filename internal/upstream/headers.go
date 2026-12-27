@@ -152,12 +152,12 @@ func (c *Client) resolveDeviceToken(a *auth.Auth) string {
 	if perPush != "" {
 		return perPush
 	}
-	if c != nil && c.DeviceTokenFile != "" {
-		if isDeviceTokenDir(c.DeviceTokenFile) {
-			tok, _ := readDeviceTokenSource(c.DeviceTokenFile, uid)
+	if dtFile := c.deviceTokenFileValue(); dtFile != "" {
+		if isDeviceTokenDir(dtFile) {
+			tok, _ := readDeviceTokenSource(dtFile, uid)
 			return tok
 		}
-		if tok, _ := readDeviceTokenSource(c.DeviceTokenFile, uid); tok != "" {
+		if tok, _ := readDeviceTokenSource(dtFile, uid); tok != "" {
 			return tok
 		}
 	}

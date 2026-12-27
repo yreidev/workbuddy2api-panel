@@ -6,17 +6,20 @@
 // 最早到期批次、连败 / 熔断计数、最近一次请求、上次测活、代理。数据取自总览（随 5 秒轮询实时更新）。
 // 账号备注、分组、优先级、不接的模型也在这里改（存在网关的号池状态里，备注各页的账号名都优先用它）。
 import { useState, type ReactNode } from 'react'
+import { ArrowsRotateRight, Copy, TrashBin } from '@gravity-ui/icons'
 import {
-  Button, Checkbox, CheckboxGroup, Chip, Description, Drawer, FieldError, Input, Label, Separator, Surface, Tag, TagGroup, TextField, toast, useMediaQuery,
+  Button, Checkbox, CheckboxGroup, Chip, Description, Drawer, FieldError, Input, Label, Separator, Spinner, Surface, Tag, TagGroup, TextField, toast, useMediaQuery,
 } from '@heroui/react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { activeRateLimits, creditsText, livenessSummary, NOTE_MAX, rateLimitInfo, type Health } from '../../lib/accounts'
-import { acct, post } from '../../lib/api'
+import { acct, del, errorMessage, post } from '../../lib/api'
 import { chargeText } from '../../lib/billing'
-import { ago, dateTime, formatLatency, formatRate, formatTokenCount, fmtTok, timeMs, untilBeijingDay } from '../../lib/format'
+import { copyText } from '../../lib/clipboard'
+import { deviceTokenBadge, deviceTokenModeLabel, deviceTokenPushCurl } from '../../lib/deviceToken'
+import { ago, dateTime, formatLatency, formatRate, formatTokenCount, fmtTok, isZeroTime, timeMs, untilBeijingDay } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
-import { qk, useGroups } from '../../lib/queries'
-import type { Account, BlockedModel, Overview, ProxyAccount } from '../../lib/types'
+import { qk, useAccountDeviceToken, useGroups } from '../../lib/queries'
+import type { Account, BlockedModel, DeviceTokenRefreshResp, Overview, ProxyAccount } from '../../lib/types'
 import { ModelPatternInput } from '../../components/ModelPatternInput'
 import { useConfirm } from '../../components/useConfirm'
 import { AccountButtons } from './AccountButtons'
@@ -257,6 +260,126 @@ function PriorityEditor({ a, onDirtyChange }: { a: Account; onDirtyChange: (dirt
   )
 }
 
+/** 单账号实际命中的外部设备令牌（X-Device-Token）脱敏状态：用于确认该账号是否吃到按号目录 / 按号推送 / 全局供票 */
+function AccountDeviceTokenSection({ a, now }: { a: Account; now: number }) {
+  const qc = useQueryClient()
+  const { data, isLoading, isError, error, refetch } = useAccountDeviceToken(a.uid, true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [clearing, setClearing] = useState(false)
+  const [confirmEl, ask] = useConfirm()
+
+  const refresh = async () => {
+    setRefreshing(true)
+    try {
+      const res = await post<DeviceTokenRefreshResp>('device_token/refresh', {})
+      if (res.status) qc.setQueryData(qk.deviceToken, res.status)
+      const latest = await refetch()
+      if (latest.data?.ready) {
+        toast.success(`该账号已命中外部设备令牌（${deviceTokenModeLabel(latest.data)}）`)
+      } else {
+        toast.info(latest.data?.hint || '该账号当前未附带外部设备令牌')
+      }
+    } catch (e) {
+      toastError(e, '检查失败：')
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  const clearAccountPush = async () => {
+    setClearing(true)
+    try {
+      const res = await del<DeviceTokenRefreshResp>(acct(a.uid, 'device_token'))
+      if (res.status) qc.setQueryData(qk.deviceToken, res.status)
+      await qc.invalidateQueries({ queryKey: qk.accountDeviceToken(a.uid) })
+      toast.success('已清除该账号的按号推送令牌')
+    } catch (e) {
+      toastError(e, '清除失败：')
+    } finally {
+      setClearing(false)
+    }
+  }
+
+  const copyPushCurl = () => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:7863'
+    void copyText(deviceTokenPushCurl(origin, a.uid)).then(
+      () => toast.success('已复制该账号的按号推送 curl（请替换 <你的api_key> 与令牌值）'),
+      () => toast.danger('复制失败，请手动查看接入文档'),
+    )
+  }
+
+  const badge = data ? deviceTokenBadge(data, 'account') : null
+  const updatedMs = timeMs(data?.updated_at)
+  const expiresMs = timeMs(data?.expires_at)
+
+  return (
+    <Section title="外部设备令牌">
+      {isLoading && !data ? (
+        <p className="flex items-center gap-2 py-1 text-xs text-muted">
+          <Spinner size="sm" />正在检查该账号的外部设备令牌状态…
+        </p>
+      ) : isError && !data ? (
+        <div className="flex items-center justify-between gap-2 py-1 text-xs text-warning">
+          <span className="break-words">{errorMessage(error)}</span>
+          <Button size="sm" variant="secondary" className="shrink-0" onPress={() => void refetch()}>重试</Button>
+        </div>
+      ) : data ? (
+        <>
+          <Row label="命中状态">
+            <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+              {badge && <Chip size="sm" variant="soft" color={badge.color}>{badge.label}</Chip>}
+              <span className="text-xs text-muted">{deviceTokenModeLabel(data)}</span>
+            </span>
+          </Row>
+          {data.token_prefix && (
+            <Row label="脱敏指纹">
+              <span className="break-all font-mono text-xs">
+                {data.token_prefix}{data.token_len ? ` · ${data.token_len} B` : ''}
+              </span>
+            </Row>
+          )}
+          {updatedMs != null && !isZeroTime(data.updated_at) && (
+            <Row label="最近更新">{ago(data.updated_at, now)}（{dateTime(updatedMs)}）</Row>
+          )}
+          {expiresMs != null && (
+            <Row label="TTL 到期">{dateTime(expiresMs)}</Row>
+          )}
+          {data.ready && data.stale && (
+            <p className="mt-1 text-xs text-warning">该令牌已超过 5 分钟未更新，建议检查外部供票是否正常刷新。</p>
+          )}
+          {data.hint && (
+            <p className="mt-1 break-words text-xs text-muted">{data.hint}</p>
+          )}
+          <div className="flex flex-wrap items-center gap-1.5 pt-2">
+            <Button size="sm" variant="secondary" isPending={refreshing} onPress={() => void refresh()}>
+              <ArrowsRotateRight />立即检查
+            </Button>
+            <Button size="sm" variant="ghost" onPress={copyPushCurl}>
+              <Copy />复制按号推送 curl
+            </Button>
+            {data.mode === 'push_per_account' && data.ready && (
+              <Button
+                size="sm"
+                variant="danger-soft"
+                isPending={clearing}
+                onPress={() => ask({
+                  title: '清除该账号的推送令牌？',
+                  body: '将从内存移除该账号的按号推送令牌，不影响磁盘文件或全局配置。',
+                  confirmLabel: '清除',
+                  onConfirm: () => void clearAccountPush(),
+                })}
+              >
+                <TrashBin />清除该号推送
+              </Button>
+            )}
+          </div>
+        </>
+      ) : null}
+      {confirmEl}
+    </Section>
+  )
+}
+
 function Body({ a, health, proxy, now, busy, run, onBind, onNoteDirty, onPriorityDirty }: {
   a: Account
   health: Health
@@ -324,6 +447,9 @@ function Body({ a, health, proxy, now, busy, run, onBind, onNoteDirty, onPriorit
             </Section>
           </>
         )}
+
+        <Separator />
+        <AccountDeviceTokenSection key={a.uid} a={a} now={now} />
 
         <Separator />
         <Section title="分组与优先级">

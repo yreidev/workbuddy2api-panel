@@ -25,10 +25,25 @@ type deviceTokenPushReq struct {
 // deviceTokenStatus 返回当前外部设备令牌（X-Device-Token）的脱敏状态快照，绝不暴露完整正文。
 func (p *Panel) deviceTokenStatus(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Upstream == nil {
-		writeJSON(w, http.StatusOK, upstream.DeviceTokenStatus{Source: "none"})
+		writeJSON(w, http.StatusOK, upstream.DeviceTokenStatus{Mode: "none", Source: "none"})
 		return
 	}
 	writeJSON(w, http.StatusOK, p.cfg.Upstream.DeviceTokenStatus())
+}
+
+// accountDeviceTokenStatus 返回单个账号实际命中的外部设备令牌脱敏状态（绝不暴露完整正文）。
+func (p *Panel) accountDeviceTokenStatus(w http.ResponseWriter, r *http.Request) {
+	uid := strings.TrimSpace(r.PathValue("uid"))
+	a := p.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	if p.cfg.Upstream == nil {
+		writeJSON(w, http.StatusOK, upstream.DeviceTokenStatus{Mode: "none", Source: "none"})
+		return
+	}
+	writeJSON(w, http.StatusOK, p.cfg.Upstream.AccountDeviceTokenStatus(a))
 }
 
 // deviceTokenRefresh 清除文件读取缓存并淘汰过期推送条目，返回最新脱敏状态。

@@ -1095,8 +1095,8 @@ export interface ProxyInput {
 
 /** 外部设备令牌（X-Device-Token）脱敏状态快照，绝不包含完整令牌正文 */
 export interface DeviceTokenStatus {
-  mode?: 'push_per_account' | 'push_global' | 'dir' | 'file' | 'config' | 'none'
-  source: 'push' | 'file' | 'config' | 'none'
+  mode?: 'push_per_account' | 'push_global' | 'dir' | 'file' | 'account_file' | 'config' | 'none'
+  source: 'push' | 'file' | 'account' | 'config' | 'none'
   ready: boolean
   stale?: boolean
   token_prefix?: string

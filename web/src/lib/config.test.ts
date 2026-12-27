@@ -196,4 +196,15 @@ describe('配置表单', () => {
     expect((fromForm(toForm({})) as { schedule: Record<string, unknown> }).schedule.checkin_on_add).toBe(false)
     expect((fromForm(toForm({ schedule: { checkin_on_add: true } })) as { schedule: Record<string, unknown> }).schedule.checkin_on_add).toBe(true)
   })
+
+  it('外部设备令牌路径在上游与高级页：热生效、可清空提交', () => {
+    expect(tabOfField('device_token_file')).toBe('upstream')
+    expect(field('device_token_file').path).toEqual(['upstream', 'device_token_file'])
+    expect(field('device_token_file').restart).toBeFalsy()
+    expect(field('device_token_file').clearable).toBe(true)
+    const filled = fromForm({ ...toForm({}), device_token_file: '/app/device-tokens' }) as { upstream: Record<string, unknown> }
+    expect(filled.upstream.device_token_file).toBe('/app/device-tokens')
+    const cleared = fromForm({ ...toForm({ upstream: { device_token_file: '/app/device-tokens' } }), device_token_file: '' }) as { upstream: Record<string, unknown> }
+    expect(cleared.upstream.device_token_file).toBe('')
+  })
 })

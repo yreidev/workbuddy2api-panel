@@ -23,6 +23,7 @@ import type { SaveConfigResp } from '../../lib/types'
 import { BusyButton, Confirm, Loaded } from '../../components/Feedback'
 import { FloatingActionBar } from '../../components/FloatingActionBar'
 import { InfoTip } from '../../components/Panel'
+import { DeviceTokenCard } from './DeviceTokenCard'
 import { StoreFooter } from './StoreFooter'
 
 const configRouteApi = getRouteApi('/config')
@@ -90,6 +91,9 @@ function ConfigForm({ path, config }: { path?: string; config: Record<string, un
       void qc.invalidateQueries({ queryKey: qk.version })
       // 改了官方公告开关，顶栏角标与公告弹窗跟着变
       void qc.invalidateQueries({ queryKey: qk.announcements })
+      // 改了外部设备令牌路径，状态卡与账号详情跟着重读
+      void qc.invalidateQueries({ queryKey: qk.deviceToken })
+      void qc.invalidateQueries({ queryKey: ['account_device_token'] })
     } catch (e) {
       toastError(e, '保存失败：')
     } finally {
@@ -124,6 +128,7 @@ function ConfigForm({ path, config }: { path?: string; config: Record<string, un
           return (
             <Tabs.Panel key={t.id} id={t.id} className="pt-4">
               <div className={`grid gap-4 ${twoUp ? 'md:grid-cols-2' : ''}`}>
+                {t.id === 'upstream' && <DeviceTokenCard active={tab === 'upstream'} />}
                 {t.sections.map((s, i) => (
                   <Card key={s.title ?? i} className="gap-4">
                     {s.title && <Card.Header><Card.Title>{s.title}</Card.Title></Card.Header>}

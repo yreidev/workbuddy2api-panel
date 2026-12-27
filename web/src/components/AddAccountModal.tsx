@@ -13,11 +13,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { accountName, creditsText, MANUAL_DISABLE_REASON } from '../lib/accounts'
 import { api, errorMessage, post, upload } from '../lib/api'
 import { copyText } from '../lib/clipboard'
-import { ago, isZeroTime } from '../lib/format'
+import { deviceTokenMetaParts, deviceTokenModeLabel } from '../lib/deviceToken'
 import { defaultPoolOf, poolSummary } from '../lib/proxies'
 import { qk, useDeviceToken, useProxies } from '../lib/queries'
 import { TARGETS } from '../lib/targets'
-import type { DeviceTokenRefreshResp, DeviceTokenStatus, ImportResp, LoginPoll, LoginStart } from '../lib/types'
+import type { DeviceTokenRefreshResp, ImportResp, LoginPoll, LoginStart } from '../lib/types'
 import { BusyButton } from './Feedback'
 import { FileDropZone } from './FileDropZone'
 import { ProviderAccountForm } from './ProviderAccountForm'
@@ -137,23 +137,6 @@ function AddAccountBody({ onClose }: { onClose: () => void }) {
   )
 }
 
-function deviceTokenModeLabel(d: DeviceTokenStatus): string {
-  switch (d.mode) {
-    case 'push_per_account':
-      return '按号推送 API'
-    case 'push_global':
-      return '全局推送 API'
-    case 'dir':
-      return '外部按号目录'
-    case 'file':
-      return '外部实时文件'
-    case 'config':
-      return '静态配置'
-    default:
-      return '未配置'
-  }
-}
-
 /** 国内版添加账号时展示外部 X-Device-Token 脱敏健康状态，支持手动刷新 */
 function DeviceTokenBanner() {
   const qc = useQueryClient()
@@ -211,9 +194,7 @@ function DeviceTokenBanner() {
   }
   if (!data) return null
 
-  const updated = !isZeroTime(data.updated_at) ? `更新于 ${ago(data.updated_at)}` : ''
-  const countText = data.active_accounts ? `覆盖 ${data.active_accounts} 个账号` : ''
-  const metaParts = [countText, data.token_prefix ? `前缀 ${data.token_prefix}` : '', updated].filter(Boolean)
+  const metaParts = deviceTokenMetaParts(data)
 
   if (data.ready) {
     const status = data.stale ? 'warning' : 'success'

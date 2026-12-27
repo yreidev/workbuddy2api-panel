@@ -1,0 +1,61 @@
+// SPDX-FileCopyrightText: 2026 yreidev 与贡献者（见 NOTICE）
+// SPDX-License-Identifier: AGPL-3.0-only
+// 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
+
+import { describe, expect, it } from 'vitest'
+import {
+  deviceTokenBadge, deviceTokenMetaParts, deviceTokenModeLabel, deviceTokenPushCurl,
+} from './deviceToken'
+
+describe('外部设备令牌脱敏展示工具', () => {
+  it('按生效模式返回准确中文标签', () => {
+    expect(deviceTokenModeLabel({ mode: 'push_per_account' })).toBe('按号推送 API')
+    expect(deviceTokenModeLabel({ mode: 'push_global' })).toBe('全局推送 API')
+    expect(deviceTokenModeLabel({ mode: 'dir' })).toBe('外部按号目录')
+    expect(deviceTokenModeLabel({ mode: 'file' })).toBe('外部实时文件')
+    expect(deviceTokenModeLabel({ mode: 'account_file' })).toBe('账号凭证缓存')
+    expect(deviceTokenModeLabel({ mode: 'config' })).toBe('静态配置兜底')
+    expect(deviceTokenModeLabel({ mode: 'none' })).toBe('未配置')
+  })
+
+  it('区分全局与单账号的就绪、陈旧、未命中与未配置状态胶囊', () => {
+    expect(deviceTokenBadge({ ready: true, source: 'push', mode: 'push_global' }, 'global'))
+      .toEqual({ label: '已对接就绪', color: 'success' })
+    expect(deviceTokenBadge({ ready: true, source: 'push', mode: 'push_per_account' }, 'account'))
+      .toEqual({ label: '已附带', color: 'success' })
+    expect(deviceTokenBadge({ ready: true, stale: true, source: 'file', mode: 'file' }, 'global'))
+      .toEqual({ label: '待更新', color: 'warning' })
+    expect(deviceTokenBadge({ ready: false, source: 'file', mode: 'dir' }, 'account'))
+      .toEqual({ label: '未命中', color: 'warning' })
+    expect(deviceTokenBadge({ ready: false, source: 'none', mode: 'none', hint: '已配置 upstream.device_token_file，但文件不存在' }, 'global'))
+      .toEqual({ label: '未就绪', color: 'warning' })
+    expect(deviceTokenBadge({ ready: false, source: 'none', mode: 'none' }, 'global'))
+      .toEqual({ label: '未配置', color: 'default' })
+    expect(deviceTokenBadge({ ready: false, source: 'none', mode: 'none' }, 'account'))
+      .toEqual({ label: '未附带', color: 'default' })
+  })
+
+  it('拼出脱敏元数据段且不包含任何原始密钥', () => {
+    const now = Date.parse('2026-12-27T04:10:00Z')
+    const parts = deviceTokenMetaParts({
+      source: 'push',
+      mode: 'push_per_account',
+      ready: true,
+      active_accounts: 3,
+      token_prefix: 'v3:a1b2c3d4…',
+      token_len: 1064,
+      updated_at: '2026-12-27T04:08:00Z',
+    }, now)
+    expect(parts).toEqual(['覆盖 3 个账号', '前缀 v3:a1b2c3d4…（1064 B）', '更新于 2 分钟前'])
+  })
+
+  it('生成带占位符的全局与按号推送 curl 示例', () => {
+    const globalCmd = deviceTokenPushCurl('https://gw.example.com/')
+    expect(globalCmd).toContain('PUT "https://gw.example.com/panel/api/device_token"')
+    expect(globalCmd).toContain('<你的api_key>')
+    expect(globalCmd).toContain('<外部设备令牌>')
+
+    const acctCmd = deviceTokenPushCurl('https://gw.example.com', 'u-1/a')
+    expect(acctCmd).toContain('PUT "https://gw.example.com/panel/api/accounts/u-1%2Fa/device_token"')
+  })
+})
