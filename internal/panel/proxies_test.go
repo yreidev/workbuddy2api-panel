@@ -574,7 +574,7 @@ func TestImportExportProxy(t *testing.T) {
 		autoWantCode(t, rec, 200)
 		out := autoDecode(t, rec)
 		notes, _ := out["notes"].([]any)
-		if out["imported"] != float64(1) || len(notes) != 1 || !strings.Contains(fmt.Sprint(notes[0]), "uid=a2: 先不签到，没绑代理") {
+		if out["imported"] != float64(1) || len(notes) != 1 || !strings.Contains(fmt.Sprint(notes[0]), "文件 1 · 对象：先不签到，代理不可用或未绑定") {
 			t.Fatalf("导入结果: %v", out)
 		}
 	})

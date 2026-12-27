@@ -16,33 +16,38 @@ function hasDraggedFiles(e: DragEvent): boolean {
   return Array.from(e.dataTransfer?.types ?? []).includes('Files')
 }
 
-export function FileDropZone({ accept, title, hint, buttonLabel, busy = false, onFile }: {
+export function FileDropZone({ accept, title, hint, buttonLabel, busy = false, onFile, onFiles }: {
   accept: string
   title: string
   hint: string
   buttonLabel: string
   busy?: boolean
-  onFile: (file: File) => void | Promise<void>
-}) {
+} & (
+  | { onFile: (file: File) => void | Promise<void>; onFiles?: never }
+  | { onFiles: (files: File[]) => void | Promise<void>; onFile?: never }
+)) {
   const inputRef = useRef<HTMLInputElement>(null)
   const dragDepth = useRef(0)
   const [dragging, setDragging] = useState(false)
   const [pickedName, setPickedName] = useState('')
   const [rejectMsg, setRejectMsg] = useState('')
 
-  const handleFile = async (file: File | undefined) => {
-    if (!file || busy) return
-    if (!matchesAccept(file, accept)) {
-      setRejectMsg(`仅支持 ${formatAcceptHint(accept)} 文件，已忽略「${file.name}」`)
-      if (inputRef.current) inputRef.current.value = ''
-      return
-    }
-    setRejectMsg('')
-    setPickedName(file.name)
-    try {
-      await onFile(file)
-    } finally {
-      if (inputRef.current) inputRef.current.value = ''
+  const handleFiles = async (list: FileList | null) => {
+    if (!list?.length || busy) return
+    // 拖放事件结束后 DataTransfer 会失效，先同步复制所有文件。
+    const files = Array.from(list)
+    if (inputRef.current) inputRef.current.value = ''
+    const selected = onFiles ? files : files.slice(0, 1)
+    const valid = selected.filter((file) => matchesAccept(file, accept))
+    const ignored = selected.length - valid.length
+    setRejectMsg(ignored ? `仅支持 ${formatAcceptHint(accept)} 文件，已忽略 ${ignored} 个不匹配的文件` : '')
+    setPickedName('')
+    if (onFiles) {
+      setPickedName(valid.length ? `已选 ${valid.length} 个文件` : '')
+      await onFiles(valid)
+    } else if (valid.length) {
+      setPickedName(valid[0].name)
+      await onFile(valid[0])
     }
   }
 
@@ -74,7 +79,7 @@ export function FileDropZone({ accept, title, hint, buttonLabel, busy = false, o
     e.stopPropagation()
     dragDepth.current = 0
     setDragging(false)
-    void handleFile(e.dataTransfer.files?.[0])
+    void handleFiles(e.dataTransfer.files)
   }
 
   return (
@@ -96,8 +101,10 @@ export function FileDropZone({ accept, title, hint, buttonLabel, busy = false, o
         ref={inputRef}
         type="file"
         accept={accept}
+        multiple={!!onFiles}
+        disabled={busy}
         hidden
-        onChange={(e) => void handleFile(e.target.files?.[0])}
+        onChange={(e) => void handleFiles(e.target.files)}
       />
       <m.div
         animate={{ scale: dragging ? 1.08 : 1, y: dragging ? -2 : 0 }}

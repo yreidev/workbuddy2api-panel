@@ -8,10 +8,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"math/rand/v2"
+	"mime/multipart"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -74,7 +76,7 @@ type cockpitAccount struct {
 //     企业 ID、域、设备 token 原样保留；
 //   - cockpit tools 导出的账号（snake_case 字段）：没有企业 ID / 域，域按 domain 推断。
 //
-// 文件可以是单个对象（单个导出的 workbuddy-<uid>.json）或数组（批量导出 / cockpit）。
+// 文件可以是单个对象（单个导出的 workbuddy-<uid>.json）或数组（支持嵌套与连续数组），可重复提交 file 字段。
 //
 //	POST /panel/api/import（旧路径 /panel/api/import/cockpit 保留，同一个处理）
 //	Content-Type: multipart/form-data
@@ -84,44 +86,67 @@ type cockpitAccount struct {
 // 凭证里又没带代理的号沿用原来的绑定。导入后现在不能出站的号（代理不通、在等代理、没绑代理）先不签到，
 // 记进 notes。
 //
-// 返回 {ok, total, imported, skipped, errors, notes}。
+// 返回 {ok, total, imported, skipped, duplicates, failed_files, errors, notes}。
 func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		writeErr(w, http.StatusBadRequest, "parse form: "+err.Error())
+	const maxBytes = 32 << 20
+	// ParseMultipartForm 的参数只控制内存，不限制上传总量。额外预留表单头空间。
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes+(1<<20))
+	if err := r.ParseMultipartForm(maxBytes); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "上传超过 32 MiB")
+			return
+		}
+		writeErr(w, http.StatusBadRequest, "无法解析上传表单")
 		return
 	}
-	file, _, err := r.FormFile("file")
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "missing file field: "+err.Error())
+	defer r.MultipartForm.RemoveAll()
+	files := r.MultipartForm.File["file"]
+	if len(files) == 0 {
+		writeErr(w, http.StatusBadRequest, "missing file field")
 		return
 	}
-	defer file.Close()
-
-	raw, err := io.ReadAll(file)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "read file: "+err.Error())
+	var size int64
+	for _, file := range files {
+		size += file.Size
+	}
+	if size > maxBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, "上传超过 32 MiB")
 		return
 	}
-
-	items, err := splitImportItems(raw)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
-		return
+	var items []importItem
+	var errs, notes []string
+	for i, file := range files {
+		prefix := fmt.Sprintf("文件 %d · ", i+1)
+		batch, err := readImportFile(file)
+		if err != nil {
+			errs = append(errs, prefix+err.Error())
+			continue
+		}
+		if len(items)+len(batch) > maxImportItems {
+			writeErr(w, http.StatusBadRequest, "单批最多 50000 项")
+			return
+		}
+		for j := range batch {
+			batch[j].where = prefix + batch[j].where
+		}
+		items = append(items, batch...)
 	}
+	failedFiles := len(errs)
 	if len(items) == 0 {
-		writeErr(w, http.StatusBadRequest, "empty accounts array")
+		writeErr(w, http.StatusBadRequest, strings.Join(errs, "；"))
 		return
 	}
-
 	pool := strings.TrimSpace(r.FormValue("proxy_pool"))
 	if p.cfg.Proxies != nil && pool != "" && pool != proxies.NoPool && p.cfg.Proxies.PoolByName(pool) != pool {
-		writeErr(w, http.StatusNotFound, "代理池不存在："+pool)
+		writeErr(w, http.StatusNotFound, "代理池不存在")
 		return
 	}
 	var imported, skipped, outboundCount int
-	var errs, notes []string
-
-	for i, item := range items {
+	duplicates := 0
+	seen := make(map[string]string)
+	for _, entry := range items {
+		item, where := entry.raw, entry.where
 		var a *auth.Auth
 		var msg string
 		if isGatewayAuth(item) {
@@ -131,20 +156,27 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		if a == nil {
 			skipped++
-			errs = append(errs, fmt.Sprintf("#%d: %s", i+1, msg))
+			errs = append(errs, where+"："+msg)
 			continue
 		}
 		uid := a.UID
+		if previous, ok := seen[uid]; ok {
+			duplicates++
+			skipped++
+			errs = append(errs, where+"：与"+previous+"重复，已跳过")
+			continue
+		}
 		if p.cfg.Proxies != nil && a.ProxyBinding().Empty() {
 			a.SetProxyBinding(p.cfg.Proxies.Binding(uid)) // 凭证里没带绑定：已有的号沿用原来的（新号是零值）
 		}
 
 		if err := a.SaveAtomic(); err != nil {
 			skipped++
-			errs = append(errs, fmt.Sprintf("uid=%s: save auth failed: %v", uid, err))
+			errs = append(errs, where+"：保存凭证失败")
 			continue
 		}
 
+		seen[uid] = where
 		p.cfg.Pool.Add(a)
 		p.cfg.Pool.Revive(uid)
 		if p.cfg.Proxies != nil {
@@ -154,7 +186,7 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 				p.cfg.Proxies.TrackInto(a, pool)
 			}
 			if reason := p.cfg.Proxies.Blocked(uid); reason != "" {
-				notes = append(notes, fmt.Sprintf("uid=%s: 先不签到，%s", uid, reason))
+				notes = append(notes, where+"：先不签到，代理不可用或未绑定")
 				imported++
 				continue
 			}
@@ -162,7 +194,7 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 
 		// 批量导入多账号时在相邻账号出站前留出随机节拍；请求已取消时跳过后续出站。
 		if r.Context().Err() != nil || (outboundCount > 0 && !sleepImportGap(r.Context())) {
-			notes = append(notes, fmt.Sprintf("uid=%s: 请求已取消，已保存凭证并跳过初始化出站请求（余额/签到/国际激活）", uid))
+			notes = append(notes, where+"：请求已取消，已保存凭证并跳过初始化出站请求（余额/签到/国际激活）")
 			imported++
 			continue
 		}
@@ -171,14 +203,14 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 		// 顺带激活 + 余额刷新（可选签到；幂等；失败仅记日志，不阻断导入）。
 		if a.IsGlobal() {
 			if activated, err := p.cfg.Upstream.GlobalCompleteRegistration(a); err != nil {
-				log.Printf("panel: import global 注册激活 uid=%s: %v", uid, err)
+				log.Printf("panel: import global 注册激活 %s 失败", where)
 			} else if activated {
-				log.Printf("panel: import global 注册激活 uid=%s 完成", uid)
+				log.Printf("panel: import global 注册激活 %s 完成", where)
 			}
 			if claimed, err := p.cfg.Upstream.ClaimTrial(a); err != nil {
-				log.Printf("panel: import global trial uid=%s: %v", uid, err)
+				log.Printf("panel: import global trial %s 失败", where)
 			} else if claimed {
-				log.Printf("panel: import global trial uid=%s 已领", uid)
+				log.Printf("panel: import global trial %s 已领", where)
 			}
 		}
 		if p.checkinOnAdd() && !a.IsEnterprise() {
@@ -189,7 +221,7 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 				if upstream.IsAlreadyCheckin(err) {
 					p.cfg.Pool.NoteCheckinDone(uid)
 				} else {
-					log.Printf("panel: import checkin uid=%s: %v", uid, err)
+					log.Printf("panel: import checkin %s 失败", where)
 				}
 			} else {
 				p.cfg.Pool.NoteCheckinDone(uid)
@@ -206,28 +238,98 @@ func (p *Panel) importAccounts(w http.ResponseWriter, r *http.Request) {
 	total := len(items)
 	log.Printf("panel: import finished total=%d imported=%d skipped=%d", total, imported, skipped)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"total":    total,
-		"imported": imported,
-		"skipped":  skipped,
-		"errors":   errs,
-		"notes":    notes,
+		"ok":           true,
+		"total":        total,
+		"imported":     imported,
+		"skipped":      skipped,
+		"duplicates":   duplicates,
+		"failed_files": failedFiles,
+		"errors":       errs,
+		"notes":        notes,
 	})
 }
 
-// splitImportItems 把导入文件拆成逐项的 JSON：单个对象视为一项，数组逐元素。
-func splitImportItems(raw []byte) ([]json.RawMessage, error) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) > 0 && raw[0] == '{' {
-		var probe map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &probe); err != nil {
-			return nil, err
-		}
-		return []json.RawMessage{raw}, nil
+const maxImportItems = 50000
+
+type importItem struct {
+	raw   json.RawMessage
+	where string
+}
+
+func readImportFile(file *multipart.FileHeader) ([]importItem, error) {
+	f, err := file.Open()
+	if err != nil {
+		return nil, errors.New("打开失败")
 	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil, err
+	defer f.Close()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return nil, errors.New("读取失败")
+	}
+	return splitImportItems(raw)
+}
+
+// 先验证整个文件，再写入；仅展开凭证外层数组，不改对象内的数组和数字。
+func splitImportItems(raw []byte) ([]importItem, error) {
+	var items []importItem
+	// 只解析一次数组层次。More 负责跳过空白，分隔符和闭合由标准库校验。
+	var walk func(*json.Decoder, []byte, string, int) error
+	walk = func(dec *json.Decoder, data []byte, path string, depth int) error {
+		next := bytes.TrimLeft(data[dec.InputOffset():], ", \t\r\n")
+		if len(next) == 0 || next[0] != '[' {
+			if len(items) >= maxImportItems {
+				return errors.New("单文件最多 50000 项")
+			}
+			var item json.RawMessage
+			if err := dec.Decode(&item); err != nil {
+				return err
+			}
+			items = append(items, importItem{item, path})
+			return nil
+		}
+		if depth >= 32 {
+			return fmt.Errorf("%s：数组嵌套超过 32 层", path)
+		}
+		if _, err := dec.Token(); err != nil {
+			return err
+		}
+		for i := 1; dec.More(); i++ {
+			if err := walk(dec, data, fmt.Sprintf("%s[%d]", path, i), depth+1); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	}
+	rest := raw
+	rawObject := false
+	for part := 1; ; part++ {
+		rest = bytes.TrimLeft(rest, " \t\r\n\ufeff")
+		if len(rest) == 0 {
+			break
+		}
+		path := fmt.Sprintf("数组 %d", part)
+		if rest[0] == '{' && part == 1 {
+			path = "对象"
+			rawObject = true
+		} else if rest[0] != '[' || rawObject {
+			return nil, fmt.Errorf("第 %d 段：请提供单个对象或连续数组", part)
+		}
+		dec := json.NewDecoder(bytes.NewReader(rest))
+		if err := walk(dec, rest, path, 0); err != nil {
+			offset := dec.InputOffset() + 1
+			var syntax *json.SyntaxError
+			if errors.As(err, &syntax) {
+				offset = syntax.Offset
+			} else if err != io.EOF && err != io.ErrUnexpectedEOF {
+				return nil, err
+			}
+			return nil, fmt.Errorf("第 %d 段：JSON 格式错误（文件第 %d 字节）", part, int64(len(raw)-len(rest))+offset)
+		}
+		rest = rest[dec.InputOffset():]
+	}
+	if len(items) == 0 {
+		return nil, errors.New("文件为空或数组没有账号")
 	}
 	return items, nil
 }
@@ -249,14 +351,14 @@ func isGatewayAuth(item json.RawMessage) bool {
 func (p *Panel) gatewayImportAuth(item json.RawMessage) (*auth.Auth, string) {
 	a, err := auth.Parse(item)
 	if err != nil {
-		return nil, err.Error()
+		return nil, "网关凭证格式错误"
 	}
 	a.UID = strings.TrimSpace(a.UID)
 	if a.UID == "" || strings.TrimSpace(a.RefreshToken) == "" {
-		return nil, fmt.Sprintf("missing required fields (uid=%s)", a.UID)
+		return nil, "缺少必填字段"
 	}
 	if !validImportUID(a.UID) {
-		return nil, fmt.Sprintf("invalid uid (uid=%s)", a.UID)
+		return nil, "UID 格式错误"
 	}
 	a.FilePath = filepath.Join(p.cfg.AuthDir, fmt.Sprintf("workbuddy-%s.json", a.UID))
 	_, _ = a.BackfillRealm()
@@ -267,16 +369,16 @@ func (p *Panel) gatewayImportAuth(item json.RawMessage) (*auth.Auth, string) {
 func (p *Panel) cockpitImportAuth(item json.RawMessage) (*auth.Auth, string) {
 	var acc cockpitAccount
 	if err := json.Unmarshal(item, &acc); err != nil {
-		return nil, "invalid json: " + err.Error()
+		return nil, "需要账号对象，请检查字段类型"
 	}
 	uid := strings.TrimSpace(acc.UID)
 	at := strings.TrimSpace(acc.AccessToken)
 	rt := strings.TrimSpace(acc.RefreshToken)
 	if uid == "" || at == "" || rt == "" {
-		return nil, fmt.Sprintf("missing required fields (id=%s)", acc.ID)
+		return nil, "缺少必填字段"
 	}
 	if !validImportUID(uid) {
-		return nil, fmt.Sprintf("invalid uid (id=%s)", acc.ID)
+		return nil, "UID 格式错误"
 	}
 
 	// expires_at 兼容秒与毫秒；未提供（<=0）保持 0，让首次使用或保活刷新补回真实到期时间，
@@ -304,7 +406,7 @@ func (p *Panel) cockpitImportAuth(item json.RawMessage) (*auth.Auth, string) {
 	}
 	realm := auth.ResolveRealm(explicitRealm, acc.Domain)
 	if _, err := auth.BackfillRealmFor(a, realm); err != nil {
-		return nil, fmt.Sprintf("uid=%s: set realm failed: %v", uid, err)
+		return nil, "设置地区失败"
 	}
 	return a, ""
 }
