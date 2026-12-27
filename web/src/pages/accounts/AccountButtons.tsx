@@ -11,7 +11,7 @@ import type { AccountAction } from './useAccountActions'
 
 /**
  * 账号操作按钮组：
- * - 表格（nowrap）：仅内联保留「恢复类动作（解冻/恢复选号）+ 测活」，其余收纳进「更多 ···」下拉菜单，
+ * - 表格（nowrap）：登录失效时允许换行，内联保留「恢复类动作（解冻/恢复选号）+ 重新登录 + 测活」，其余收纳进「更多 ···」下拉菜单，
  *   彻底解决 1440px 宽屏下右侧操作列被裁切的问题，并隔离高危「移除」。
  * - 卡片（compact）：常用运维按钮（签到/余额/任务/测活 + 恢复）平铺，低频与破坏性操作（暂停选号/禁用/移除）
  *   收纳到右侧「更多 ···」菜单，避免与主按钮视觉打架或误点移除。
@@ -52,13 +52,12 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
     </Button>
   )
 
-  const recoveryBtn = expired
-    ? btn('relogin', '重新登录', { variant: 'secondary', className: 'bg-accent-soft text-accent-soft-foreground' })
-    : frozen
-      ? btn('revive', '解冻', { variant: 'secondary', className: 'bg-accent-soft text-accent-soft-foreground' })
-      : a.paused
-        ? btn('resume', '恢复选号', { variant: 'secondary', className: 'bg-accent-soft text-accent-soft-foreground' })
-        : null
+  const loginButton = btn('relogin', '重新登录')
+  const recoveryBtn = frozen
+    ? btn('revive', '解冻', { variant: 'secondary', className: 'bg-accent-soft text-accent-soft-foreground' })
+    : a.paused
+      ? btn('resume', '恢复选号', { variant: 'secondary', className: 'bg-accent-soft text-accent-soft-foreground' })
+      : null
 
   const moreMenu = (includeQuick: boolean) => (
     <Dropdown>
@@ -110,8 +109,9 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
 
   if (nowrap) {
     return (
-      <div className="flex flex-nowrap items-center justify-end gap-0.5">
+      <div className={`flex items-center justify-end gap-0.5 ${expired ? 'flex-wrap' : 'flex-nowrap'}`}>
         {recoveryBtn}
+        {expired && loginButton}
         {btn('liveness', '测活', { ariaLabel: '测活：给这个号发一条最短的对话，看它现在能不能用' })}
         {moreMenu(true)}
       </div>
@@ -129,6 +129,7 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
           {canGrowthTasks && btn('tasks', '任务')}
           {btn('liveness', '测活', { ariaLabel: '测活：给这个号发一条最短的对话，看它现在能不能用' })}
           {recoveryBtn}
+          {expired && loginButton}
         </div>
         {moreMenu(false)}
       </div>
@@ -148,7 +149,7 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
         </Tooltip>
       )}
       {!a.disabled && btn('disable', '禁用')}
-      {!expired && btn('relogin', '重新登录')}
+      {loginButton}
       {extra}
       {btn('remove', '移除', { className: 'text-danger' })}
     </div>
