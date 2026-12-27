@@ -10,7 +10,7 @@
 //  2. 按号目录（upstream.device_token_file 指向目录）：
 //     按 <dir>/<uid>.txt（兼容无后缀 <dir>/<uid>）5 秒热读，缺号直接返回空、绝不跨号回退；
 //  3. 单文件（upstream.device_token_file 指向普通文件）：
-//     5 秒热读缓存，上限 4096 字节，适合外部定时原子更新。
+//     5 秒热读缓存，上限 64 KiB，适合外部定时原子更新。
 package upstream
 
 import (
@@ -39,8 +39,8 @@ var (
 var deviceTokenFileTTL = 5 * time.Second
 
 const (
-	// deviceTokenFileMaxLen 单个设备令牌最大字节数（4 KiB），超过视为异常内容拒绝注入。
-	deviceTokenFileMaxLen = 4096
+	// deviceTokenFileMaxLen 单个设备令牌最大字节数（64 KiB），兼容含完整特征块的长令牌，超过视为异常内容拒绝注入。
+	deviceTokenFileMaxLen = 64 << 10
 	// deviceTokenStaleAfter 动态来源超过此时长未更新时，状态接口标记 stale=true 提示外部刷新。
 	deviceTokenStaleAfter = 5 * time.Minute
 	// deviceTokenMaxPushTTL 推送令牌允许设置的最大硬过期时长（24 小时）。
@@ -113,7 +113,7 @@ func SanitizeDeviceTokenUID(uid string) string {
 	return uid
 }
 
-// ValidateDeviceToken 校验外部输入的设备令牌：去首尾空白，非空、不超过 4096 字节且不含任何 ASCII 控制字符。
+// ValidateDeviceToken 校验外部输入的设备令牌：去首尾空白，非空、不超过 64 KiB 且不含任何 ASCII 控制字符。
 func ValidateDeviceToken(tok string) (string, error) {
 	tok = strings.TrimSpace(tok)
 	if tok == "" {
@@ -709,7 +709,7 @@ func (c *Client) RefreshDeviceToken() DeviceTokenStatus {
 }
 
 // loginEnvDeviceToken 读取登录专用环境变量 CODEBUDDY_LOGIN_DEVICE_TOKEN（直传）或
-// CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE（文件路径，4 KiB 上限、拒绝控制字符）。
+// CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE（文件路径，64 KiB 上限、拒绝控制字符）。
 // 两者均未设置或格式非法时返回空串，绝不伪造。
 func loginEnvDeviceToken() string {
 	if raw := os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN"); strings.TrimSpace(raw) != "" {
@@ -727,7 +727,7 @@ func loginEnvDeviceToken() string {
 	return ""
 }
 
-// LoginDeviceToken 解析 OAuth 登录链路与落盘用的 X-Device-Token（全链路统一 4 KiB 校验上限）：
+// LoginDeviceToken 解析 OAuth 登录链路与落盘用的 X-Device-Token（全链路统一 64 KiB 校验上限）：
 //  1. 环境变量 CODEBUDDY_LOGIN_DEVICE_TOKEN / CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE；
 //  2. 若 uid 非空，按账号解析实时源（按号推送 > 按号目录/单文件 > 全局推送 > 全局静态配置）；
 //  3. 回落无账号解析（单文件 / 按号目录 default.txt / 全局推送 / 全局静态配置）。

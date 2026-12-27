@@ -220,6 +220,12 @@ func TestDeviceTokenPushedAPI(t *testing.T) {
 		t.Fatalf("超上限 TTL 应拒绝，got %v", err)
 	}
 
+	// 精确 64 KiB 令牌应通过推送校验并被 resolveDeviceToken 原样返回。
+	tok64k := "v3:" + strings.Repeat("k", deviceTokenFileMaxLen-3)
+	if st64, err := c.SetPushedDeviceToken("", tok64k, 10*time.Minute); err != nil || !st64.Ready || st64.TokenLen != deviceTokenFileMaxLen {
+		t.Fatalf("64 KiB 推送应放行: st=%+v err=%v", st64, err)
+	}
+
 	// 全局推送生效并覆盖静态兜底。
 	st, err := c.SetPushedDeviceToken("", "v3:global-pushed-secret-value-12345", 10*time.Minute)
 	if err != nil {
@@ -275,17 +281,39 @@ func TestDeviceTokenPushedAPI(t *testing.T) {
 	}
 }
 
-// TestDeviceTokenFileTooLarge 文件超过 4KB 或含换行控制字符时忽略不注入。
+// TestDeviceTokenFileTooLarge 验证 38 KiB / 64 KiB 长令牌正常放行，文件超过 64 KiB 或含换行控制字符时忽略不注入。
 func TestDeviceTokenFileTooLarge(t *testing.T) {
 	dir := t.TempDir()
+	save := resetDeviceTokenFileCache()
+	defer save()
+	a := &auth.Auth{AccessToken: "at", UID: "u1"}
+
+	// 38 KiB（模拟含完整特征块的长 v3 令牌）与精确 64 KiB 上限均应正常读取并放行。
+	tok38k := "v3:" + strings.Repeat("a", (38<<10)-3)
+	fp38k := filepath.Join(dir, "device_token_38k")
+	if err := os.WriteFile(fp38k, []byte(tok38k+"\n"), 0o600); err != nil {
+		t.Fatalf("write 38k file: %v", err)
+	}
+	c := &Client{DeviceTokenFile: fp38k}
+	if got := c.resolveDeviceToken(a); got != tok38k {
+		t.Fatalf("38 KiB 令牌应放行，got len=%d want %d", len(got), len(tok38k))
+	}
+
+	tok64k := "v3:" + strings.Repeat("b", deviceTokenFileMaxLen-3)
+	fp64k := filepath.Join(dir, "device_token_64k")
+	if err := os.WriteFile(fp64k, []byte(tok64k), 0o600); err != nil {
+		t.Fatalf("write 64k file: %v", err)
+	}
+	c.SetDeviceTokenFile(fp64k)
+	if got := c.resolveDeviceToken(a); got != tok64k {
+		t.Fatalf("精确 64 KiB 令牌应放行，got len=%d want %d", len(got), len(tok64k))
+	}
+
 	fp := filepath.Join(dir, "device_token")
 	if err := os.WriteFile(fp, []byte(strings.Repeat("x", deviceTokenFileMaxLen+1)), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
-	save := resetDeviceTokenFileCache()
-	defer save()
-	a := &auth.Auth{AccessToken: "at", UID: "u1"}
-	c := &Client{DeviceTokenFile: fp}
+	c.SetDeviceTokenFile(fp)
 	if tok := c.resolveDeviceToken(a); tok != "" {
 		t.Errorf("resolveDeviceToken() = %q want empty (file too large)", tok)
 	}
@@ -300,14 +328,14 @@ func TestDeviceTokenFileTooLarge(t *testing.T) {
 	}
 }
 
-// TestLoginDeviceTokenPriorityAndHeaders 验证登录链路的 X-Device-Token 解析优先级（支持 >1KB
-// 真实长度令牌至 4 KiB）、拒绝非法值，并在 auth/state、auth/token、account 三步全链路一致注入。
+// TestLoginDeviceTokenPriorityAndHeaders 验证登录链路的 X-Device-Token 解析优先级（支持真实长令牌
+// 至 64 KiB）、拒绝非法值，并在 auth/state、auth/token、account 三步全链路一致注入。
 func TestLoginDeviceTokenPriorityAndHeaders(t *testing.T) {
 	save := resetDeviceTokenFileCache()
 	defer save()
 
 	dir := t.TempDir()
-	longTok := "v3:" + strings.Repeat("A", 1063) // 1066 字节，验证不误拒 >1KB 的完整 v3 令牌
+	longTok := "v3:" + strings.Repeat("A", (38<<10)-3) // 38 KiB，验证不误拒含完整特征块的真实长 v3 令牌
 	envFile := filepath.Join(dir, "env_dt.txt")
 	cfgFile := filepath.Join(dir, "cfg_dt.txt")
 	if err := os.WriteFile(envFile, []byte(longTok+"\n"), 0o600); err != nil {
@@ -326,10 +354,10 @@ func TestLoginDeviceTokenPriorityAndHeaders(t *testing.T) {
 		t.Fatalf("未设环境变量应复用 device_token_file，got %q", got)
 	}
 
-	// 2. 设置 CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE（1066B）→ 优先于 upstream.device_token_file。
+	// 2. 设置 CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE（38 KiB）→ 优先于 upstream.device_token_file。
 	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE", envFile)
 	if got := c.LoginDeviceToken(""); got != longTok {
-		t.Fatalf("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE 应优先且支持 1066B 令牌，len=%d", len(got))
+		t.Fatalf("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE 应优先且支持 38 KiB 令牌，len=%d", len(got))
 	}
 
 	// 3. 设置 CODEBUDDY_LOGIN_DEVICE_TOKEN → 最高优先级；并在登录全三步注入一致的 X-Device-Token。

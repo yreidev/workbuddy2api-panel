@@ -103,7 +103,23 @@ func TestDeviceTokenEndpoints(t *testing.T) {
 		t.Fatalf("按号推送状态异常: %+v", refResp)
 	}
 
-	// 4. 非法输入校验（空 token、含换行、非法 TTL、非法 UID、过大请求体）。
+	// 4. 大令牌（38 KiB）正常放行，且绝不回显原文。
+	largeTok := "v3:large-" + strings.Repeat("z", (38<<10)-9)
+	rec = putJSON(t, p, "/panel/api/device_token", `{"token":"`+largeTok+`","ttl_seconds":300}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("38 KiB token push status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), strings.Repeat("z", 32)) {
+		t.Fatal("大令牌 push 响应不得回显正文")
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &refResp); err != nil {
+		t.Fatal(err)
+	}
+	if !refResp.OK || !refResp.Status.Ready {
+		t.Fatalf("38 KiB token push 状态异常: %+v", refResp)
+	}
+
+	// 5. 非法输入校验（空 token、含换行、非法 TTL、非法 UID、超 64 KiB 令牌、超 128 KiB 请求体）。
 	for _, tc := range []struct {
 		name, path, body string
 		want             int
@@ -113,7 +129,8 @@ func TestDeviceTokenEndpoints(t *testing.T) {
 		{"bad_ttl", "/panel/api/device_token", `{"token":"v3:valid-token-1234567","ttl_seconds":999999}`, http.StatusBadRequest},
 		{"bad_json", "/panel/api/device_token", `{not-json`, http.StatusBadRequest},
 		{"bad_uid", "/panel/api/accounts/bad.uid/device_token", `{"token":"v3:valid-token-1234567"}`, http.StatusBadRequest},
-		{"oversize_body", "/panel/api/device_token", `{"token":"` + strings.Repeat("a", 20000) + `"}`, http.StatusRequestEntityTooLarge},
+		{"oversize_token", "/panel/api/device_token", `{"token":"` + strings.Repeat("a", (64<<10)+1) + `"}`, http.StatusBadRequest},
+		{"oversize_body", "/panel/api/device_token", `{"token":"` + strings.Repeat("a", maxDeviceTokenPushBodyBytes+100) + `"}`, http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := putJSON(t, p, tc.path, tc.body)
@@ -123,7 +140,7 @@ func TestDeviceTokenEndpoints(t *testing.T) {
 		})
 	}
 
-	// 5. 全局推送与 DELETE 清理。
+	// 6. 全局推送与 DELETE 清理。
 	rec = putJSON(t, p, "/panel/api/device_token", `{"token":"v3:global-push-secret-xyz123456","ttl_seconds":300}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("global push status=%d body=%s", rec.Code, rec.Body.String())
@@ -165,7 +182,7 @@ func TestDeviceTokenEndpoints(t *testing.T) {
 		t.Fatalf("清空全部后应为 none: %+v", refResp.Status)
 	}
 
-	// 6. Upstream 未注入时：GET/POST 优雅降级，PUT/DELETE 回 503。
+	// 7. Upstream 未注入时：GET/POST 优雅降级，PUT/DELETE 回 503。
 	pNil := New(Config{})
 	if r := get(pNil, http.MethodGet, "/panel/api/device_token"); r.Code != http.StatusOK {
 		t.Fatalf("nil upstream GET=%d", r.Code)

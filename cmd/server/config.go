@@ -238,7 +238,7 @@ type Config struct {
 		// 解析按实时源优先：按号推送 API > device_token_file（外部实时文件/按号目录）>
 		// 全局推送 API > 账号文件里的 device_token > 本项。未配置时不发，绝不伪造。
 		DeviceToken string `json:"device_token"`
-		// DeviceTokenFile 外部实时设备令牌路径（5 秒热读缓存，单文件上限 4096 字节，支持单文件与按号目录 <dir>/<uid>.txt）。
+		// DeviceTokenFile 外部实时设备令牌路径（5 秒热读缓存，单文件上限 64 KiB，支持单文件与按号目录 <dir>/<uid>.txt）。
 		DeviceTokenFile string `json:"device_token_file"`
 		// PassthroughIP 是否透传客户端 IP 给上游（默认 false，反代安全边界）。
 		PassthroughIP bool `json:"passthrough_ip"`

@@ -15,7 +15,7 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/upstream"
 )
 
-const maxDeviceTokenPushBodyBytes = 16 << 10
+const maxDeviceTokenPushBodyBytes = 128 << 10
 
 type deviceTokenPushReq struct {
 	Token      string `json:"token"`

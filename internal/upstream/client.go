@@ -748,7 +748,7 @@ type Client struct {
 	// auth.Auth.DeviceToken > DeviceToken（config 全局静态兜底）。
 	DeviceToken string
 
-	// DeviceTokenFile 外部实时设备令牌路径（5 秒热读缓存，上限 4096 字节；支持单文件与按号目录 <dir>/<uid>.txt）。
+	// DeviceTokenFile 外部实时设备令牌路径（5 秒热读缓存，上限 64 KiB；支持单文件与按号目录 <dir>/<uid>.txt）。
 	DeviceTokenFile string
 
 	// dtPushMu 保护通过面板 API 推送的外部实时设备令牌（仅驻留进程内存，绝不落盘）。

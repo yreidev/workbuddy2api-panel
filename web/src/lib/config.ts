@@ -244,7 +244,7 @@ export const CONFIG_TABS: ConfigTab[] = [
             label: '外部设备令牌路径',
             kind: 'text',
             placeholder: '留空 = 不读外部文件（填文件为单文件模式，填目录为按号 <uid>.txt 模式）',
-            hint: '每 5 秒热读（单文件上限 4096 字节），保存即生效；Docker 请只读挂载父目录。也可用面板推送 API 免改文件接入',
+            hint: '每 5 秒热读（单文件上限 64 KiB），保存即生效；Docker 请只读挂载父目录。也可用面板推送 API 免改文件接入',
             clearable: true,
           },
           toggle('sanitize_blacklist_fingerprints', ['features', 'sanitize_blacklist_fingerprints'], '出站请求指纹脱敏'),
