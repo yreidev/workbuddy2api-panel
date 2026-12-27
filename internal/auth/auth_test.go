@@ -291,3 +291,47 @@ func TestLoadDirDuplicateUIDWarning(t *testing.T) {
 		t.Errorf("expected WARN with both paths, got output: %s", string(raw))
 	}
 }
+
+// TestReplaceAtomicRetiresOld 验证替换落盘后会退役旧对象，阻止并发旧刷新把旧令牌写回磁盘；
+// 落盘失败时旧对象保持未退役。
+func TestReplaceAtomicRetiresOld(t *testing.T) {
+	fp := filepath.Join(t.TempDir(), "workbuddy-u1.json")
+	oldAuth := &Auth{UID: "u1", AccessToken: "at-old", RefreshToken: "rt-old", FilePath: fp}
+	if err := oldAuth.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 新凭证非法（空 token）导致写盘失败时，旧对象不得被误标 retired。
+	badNext := &Auth{UID: "u1", AccessToken: "", FilePath: fp}
+	if err := ReplaceAtomic(oldAuth, badNext); err == nil {
+		t.Fatal("空 accessToken 应拒绝写盘")
+	}
+	if oldAuth.IsRetired() {
+		t.Fatal("写盘失败后旧对象不应被标记为 retired")
+	}
+
+	nextAuth := &Auth{UID: "u1", AccessToken: "at-new", RefreshToken: "rt-new", FilePath: fp}
+	if err := ReplaceAtomic(oldAuth, nextAuth); err != nil {
+		t.Fatalf("ReplaceAtomic 失败: %v", err)
+	}
+	if !oldAuth.IsRetired() {
+		t.Fatal("ReplaceAtomic 成功后旧对象应标记为 retired")
+	}
+
+	// 模拟并发旧刷新写盘：应静默跳过，磁盘仍保留新凭证。
+	oldAuth.AccessToken = "at-stale-refresh"
+	if err := oldAuth.SaveAtomic(); err != nil {
+		t.Fatalf("已退役对象的 SaveAtomic 应静默跳过，got %v", err)
+	}
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AccessToken != "at-new" || got.RefreshToken != "rt-new" {
+		t.Fatalf("磁盘凭证被旧对象覆盖: at=%q rt=%q", got.AccessToken, got.RefreshToken)
+	}
+}

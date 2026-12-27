@@ -18,6 +18,7 @@ import { ago, fmtTok } from '../../lib/format'
 import { toastError, useNow, usePagedList, useStartedToast, useStoredChoice } from '../../lib/hooks'
 import { useGroups } from '../../lib/queries'
 import type { Account, Overview, ProxyAccount } from '../../lib/types'
+import { AddAccountModal } from '../../components/AddAccountModal'
 import { Empty } from '../../components/Feedback'
 import { FloatingActionBar } from '../../components/FloatingActionBar'
 import { Pagination } from '../../components/Pagination'
@@ -79,8 +80,9 @@ export function WorkBuddyAccounts({ filterKey, data, fetchedAt, status: controll
   const [detail, setDetail] = useState<string | null>(null)
   const [tasksOf, setTasksOf] = useState<string | null>(null)
   const [livenessOf, setLivenessOf] = useState<string | null>(null)
+  const [reloginOf, setReloginOf] = useState<string | null>(null)
   const [bindUids, setBindUids] = useState<string[] | null>(null)
-  const { busy, run, confirmEl } = useAccountActions(setTasksOf, setLivenessOf)
+  const { busy, run, confirmEl } = useAccountActions(setTasksOf, setLivenessOf, setReloginOf)
 
   const px = data.proxies
   const proxiesInUse = !!px && (px.pools > 0 || px.proxies > 0 || px.require_bound)
@@ -176,6 +178,7 @@ export function WorkBuddyAccounts({ filterKey, data, fetchedAt, status: controll
   }, [accountByUid])
   const tasksAcct = tasksOf ? accountByUid.get(tasksOf) ?? null : null
   const livenessAcct = livenessOf ? accountByUid.get(livenessOf) ?? null : null
+  const reloginAcct = reloginOf ? accountByUid.get(reloginOf) ?? null : null
 
   const tiles: { id: StatusFilter; label: string; value: number; color?: string }[] = [
     { id: 'all', label: workBuddyOnly ? '全部账号' : '全部', value: summaryCounts.total },
@@ -423,6 +426,7 @@ export function WorkBuddyAccounts({ filterKey, data, fetchedAt, status: controll
       />
       <TasksModal uid={tasksOf} name={tasksAcct ? accountName(tasksAcct) : tasksOf?.slice(0, 16) || ''} onClose={() => setTasksOf(null)} />
       <LivenessModal account={livenessAcct} onClose={() => setLivenessOf(null)} />
+      <AddAccountModal open={!!reloginAcct} mode="relogin" account={reloginAcct ?? undefined} onClose={() => setReloginOf(null)} />
       <BindProxyModal uids={bindUids} onClose={() => setBindUids(null)} />
       {confirmEl}
     </>

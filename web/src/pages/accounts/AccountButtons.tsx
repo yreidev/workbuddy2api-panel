@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
-import { useState, type ReactNode } from 'react'
-import { AddAccountModal } from '../../components/AddAccountModal'
+import type { ReactNode } from 'react'
 import { Ellipsis } from '@gravity-ui/icons'
 import { Button, Dropdown, Label, Separator, Tooltip } from '@heroui/react'
-import { isFrozen, type Health } from '../../lib/accounts'
+import { isFrozen, isSessionExpired, type Health } from '../../lib/accounts'
 import type { Account } from '../../lib/types'
 import type { AccountAction } from './useAccountActions'
 
@@ -30,10 +29,7 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
   busy: string | null
   run: (a: Account, action: AccountAction) => void
 }) {
-  const [loggingIn, setLoggingIn] = useState(false)
-  const expired = a.disabled && ['12153 session dead', 'refresh session dead'].includes(a.disabled_reason ?? '')
-  const loginButton = <Button size="sm" variant="secondary" onPress={() => setLoggingIn(true)}>重新登录</Button>
-  const loginModal = loggingIn && <AddAccountModal open account={a} onClose={() => setLoggingIn(false)} />
+  const expired = isSessionExpired(a)
   const frozen = isFrozen(health)
   const canCheckin = !a.enterprise
   const canGrowthTasks = !a.enterprise && a.realm !== 'global'
@@ -56,11 +52,13 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
     </Button>
   )
 
-  const recoveryBtn = expired ? loginButton : frozen
-    ? btn('revive', '解冻', { variant: 'secondary', className: 'bg-accent-soft text-accent-soft-foreground' })
-    : a.paused
-      ? btn('resume', '恢复选号', { variant: 'secondary', className: 'bg-accent-soft text-accent-soft-foreground' })
-      : null
+  const recoveryBtn = expired
+    ? btn('relogin', '重新登录', { variant: 'secondary', className: 'bg-accent-soft text-accent-soft-foreground' })
+    : frozen
+      ? btn('revive', '解冻', { variant: 'secondary', className: 'bg-accent-soft text-accent-soft-foreground' })
+      : a.paused
+        ? btn('resume', '恢复选号', { variant: 'secondary', className: 'bg-accent-soft text-accent-soft-foreground' })
+        : null
 
   const moreMenu = (includeQuick: boolean) => (
     <Dropdown>
@@ -74,7 +72,7 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
         <Ellipsis className="size-4" />
       </Button>
       <Dropdown.Popover placement="bottom end">
-        <Dropdown.Menu onAction={(k) => k === 'relogin' ? setLoggingIn(true) : run(a, k as AccountAction)}>
+        <Dropdown.Menu onAction={(k) => run(a, k as AccountAction)}>
           {!expired ? <Dropdown.Item id="relogin" textValue="重新登录"><Label>重新登录</Label></Dropdown.Item> : null}
           {includeQuick && canCheckin ? (
             <Dropdown.Item id="checkin" textValue={a.checkin_done ? '重新签到' : '签到'}>
@@ -116,7 +114,6 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
         {recoveryBtn}
         {btn('liveness', '测活', { ariaLabel: '测活：给这个号发一条最短的对话，看它现在能不能用' })}
         {moreMenu(true)}
-        {loginModal}
       </div>
     )
   }
@@ -134,7 +131,6 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
           {recoveryBtn}
         </div>
         {moreMenu(false)}
-        {loginModal}
       </div>
     )
   }
@@ -152,8 +148,7 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
         </Tooltip>
       )}
       {!a.disabled && btn('disable', '禁用')}
-      {!expired && loginButton}
-      {loginModal}
+      {!expired && btn('relogin', '重新登录')}
       {extra}
       {btn('remove', '移除', { className: 'text-danger' })}
     </div>

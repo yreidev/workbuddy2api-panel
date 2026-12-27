@@ -71,6 +71,9 @@ type Auth struct {
 	// proxyURL 凭证顶层的 proxy_url（CLIProxyAPI 插件等工具的写法）：只在导入、启动时用来认出该绑
 	// 哪个代理（TakeProxyURL），取走即清空，不写回。
 	proxyURL string
+	// retired 该凭证对象已被新登录/重新登录或移除替换；置为 true 后 SaveAtomic 直接跳过写盘，
+	// 防止并发在途刷新把旧凭证写回磁盘覆盖新凭证。读写均持 a.mu。
+	retired bool
 }
 
 // ProxyBinding 号绑的出站代理。ID 为空而 Pool 非空 = 绑了池但池里暂时没有空位（等代理）。
@@ -119,6 +122,45 @@ func (a *Auth) Lock() { a.mu.Lock() }
 
 // Unlock 释放 a.Lock 获取的锁。
 func (a *Auth) Unlock() { a.mu.Unlock() }
+
+// Retire 将当前凭证对象标为已退役，阻止其后续 SaveAtomic 覆写已被新凭证替换或移除的磁盘文件。
+func (a *Auth) Retire() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.retired = true
+	a.mu.Unlock()
+}
+
+// IsRetired 报告该凭证对象是否已被替换或移除。
+func (a *Auth) IsRetired() bool {
+	if a == nil {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.retired
+}
+
+// ReplaceAtomic 将 next 原子落盘并把 old 标为已退役，阻止旧凭证对象并发写回覆盖新文件。
+// 全程持 old.mu：等正在进行的旧 SaveAtomic 结束，新凭证写盘成功后再置 old.retired=true；
+// 若新凭证写盘失败，old 维持未退役、原状态不受影响。
+func ReplaceAtomic(old, next *Auth) error {
+	if next == nil {
+		return fmt.Errorf("nil auth")
+	}
+	if old == nil || old == next {
+		return next.SaveAtomic()
+	}
+	old.mu.Lock()
+	defer old.mu.Unlock()
+	if err := next.SaveAtomic(); err != nil {
+		return err
+	}
+	old.retired = true
+	return nil
+}
 
 // AccessTokenValue 加锁读取 AccessToken（出站请求头一律经此取值，勿直读字段）。
 //
@@ -508,10 +550,13 @@ func (a *Auth) documentLocked() map[string]any {
 
 // SaveAtomic 以嵌套形原子写回 FilePath（tmp + rename），保持嵌套形（插件可读）格式。
 // 全程持 a.mu：防止与 RefreshToken 修改 token 字段并发，杜绝写回半更新。
-// 防御：accessToken 为空时拒绝写回，避免误用空凭证覆盖有效文件。
+// 防御：accessToken 为空时拒绝写回，避免误用空凭证覆盖有效文件；对象已退役（retired）时静默跳过。
 func (a *Auth) SaveAtomic() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.retired {
+		return nil
+	}
 	if strings.TrimSpace(a.AccessToken) == "" {
 		return fmt.Errorf("save refused: empty accessToken (uid=%s)", a.UID)
 	}

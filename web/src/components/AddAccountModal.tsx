@@ -10,7 +10,7 @@ import {
   Alert, Button, Description, Label, ListBox, Modal, Select, Spinner, Tabs, toast, Typography,
 } from '@heroui/react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { creditsText } from '../lib/accounts'
+import { accountName, creditsText } from '../lib/accounts'
 import { api, errorMessage, post, upload } from '../lib/api'
 import { copyText } from '../lib/clipboard'
 import { ago, isZeroTime } from '../lib/format'
@@ -66,28 +66,45 @@ function PoolPicker({ value, onChange, realm, description }: { value: string; on
   )
 }
 
-/** 登录完成后要告诉用户的代理情况和签到结果；没有返回空数组 */
-function loginNotes(d: LoginPoll): string[] {
-  const p = d.proxy
-  const proxy = d.proxy_kept
-    ? (p?.proxy_name ? `原来就在号池里，沿用原来的代理「${p.proxy_name}」` : p?.pool ? `原来就在号池里，沿用原来的池「${p.pool_name || p.pool}」` : '')
-    : p?.proxy_name ? `绑在代理「${p.proxy_name}」上（池「${p.pool_name || p.pool}」）`
-    : p?.waiting ? `在等代理：池「${p.pool_name || p.pool}」里没有空位，加了代理或调高上限后自动补上`
-    : ''
-  return [proxy, d.checkin_message].filter((s): s is string => !!s)
+export interface ReloginTarget {
+  uid: string
+  nickname?: string
+  note?: string
+  realm?: string
 }
 
-export function AddAccountModal({ open, onClose, account }: { account?: { uid: string; nickname?: string; realm?: string }; open: boolean; onClose: () => void }) {
+/** 登录完成后要告诉用户的代理情况、签到结果和禁用保留说明；没有返回空数组 */
+function loginNotes(d: LoginPoll, relogin: boolean): string[] {
+  const p = d.proxy
+  const proxy = relogin
+    ? (p?.blocked || '')
+    : d.proxy_kept
+      ? (p?.proxy_name ? `原来就在号池里，沿用原来的代理「${p.proxy_name}」` : p?.pool ? `原来就在号池里，沿用原来的池「${p.pool_name || p.pool}」` : '')
+      : p?.proxy_name ? `绑在代理「${p.proxy_name}」上（池「${p.pool_name || p.pool}」）`
+      : p?.waiting ? `在等代理：池「${p.pool_name || p.pool}」里没有空位，加了代理或调高上限后自动补上`
+      : ''
+  const disabled = d.still_disabled ? '原账号处于手动禁用状态，已保留禁用；如需恢复选号，请手动点「解冻」' : ''
+  return [proxy, d.checkin_message, disabled].filter((s): s is string => !!s)
+}
+
+export function AddAccountModal({ open, onClose, account, mode }: { account?: ReloginTarget; mode?: 'add' | 'relogin'; open: boolean; onClose: () => void }) {
+  const relogin = mode === 'relogin' || !!account
   return (
     <Modal.Backdrop isOpen={open} onOpenChange={(v) => { if (!v) onClose() }}>
       <Modal.Container size="md" placement="auto">
         <Modal.Dialog>
           <Modal.CloseTrigger />
           <Modal.Header>
-            <Modal.Heading>{account ? '重新登录' : '添加账号'}</Modal.Heading>
+            <Modal.Heading>{relogin ? '重新登录' : '添加账号'}</Modal.Heading>
           </Modal.Header>
           {/* 每次打开都是新的一轮：关闭时卸载内容，登录轮询随之停止 */}
-          {open && (account ? <LoginPanel realm={account.realm || 'cn'} account={account} onClose={onClose} /> : <AddAccountBody onClose={onClose} />)}
+          {open && (account ? (
+            <Modal.Body className="flex flex-col gap-4">
+              <LoginPanel realm={account.realm || 'cn'} account={account} onClose={onClose} />
+            </Modal.Body>
+          ) : (
+            <AddAccountBody onClose={onClose} />
+          ))}
         </Modal.Dialog>
       </Modal.Container>
     </Modal.Backdrop>
@@ -241,7 +258,7 @@ function DeviceTokenBanner() {
   )
 }
 
-function LoginPanel({ realm, onClose, account }: { account?: { uid: string; nickname?: string }; realm: string; onClose: () => void }) {
+function LoginPanel({ realm, onClose, account }: { account?: ReloginTarget; realm: string; onClose: () => void }) {
   const qc = useQueryClient()
   const [pool, setPool] = useState(DEFAULT_POOL)
   const [session, setSession] = useState<LoginStart | null>(null)
@@ -257,9 +274,9 @@ function LoginPanel({ realm, onClose, account }: { account?: { uid: string; nick
     refetchInterval: (q) => (q.state.data?.done || q.state.error ? false : 3000),
   })
   const done = poll.data?.done ? poll.data : null
-  const notes = done ? loginNotes(done) : []
+  const notes = done ? loginNotes(done, !!account) : []
 
-  // 登录完成后自动关；有代理、签到的说明要看时不自动关
+  // 登录完成后自动关；有代理、签到或手动禁用保留的说明要看时不自动关
   const autoClose = !!done && notes.length === 0
   useEffect(() => {
     if (!done) return
@@ -275,7 +292,10 @@ function LoginPanel({ realm, onClose, account }: { account?: { uid: string; nick
     setStarting(true)
     setStartError('')
     try {
-      setSession(await post<LoginStart>(account ? `accounts/${encodeURIComponent(account.uid)}/relogin` : 'login/start', { realm, pool: poolParam(pool) }))
+      setSession(await post<LoginStart>(
+        account ? `accounts/${encodeURIComponent(account.uid)}/relogin` : 'login/start',
+        account ? {} : { realm, pool: poolParam(pool) },
+      ))
     } catch (e) {
       setStartError(errorMessage(e))
     } finally {
@@ -285,13 +305,17 @@ function LoginPanel({ realm, onClose, account }: { account?: { uid: string; nick
 
   if (done) {
     const credits = done.credits != null && done.credits >= 0 ? ' · 积分 ' + creditsText(done.credits, done.credits_total) : ''
+    const summary = account
+      ? (done.still_disabled ? '凭证已更新（账号仍处于禁用状态）' : '凭证已更新')
+      : '账号已载入池中'
+    const displayName = account ? accountName({ ...account, nickname: done.nickname || account.nickname }) : (done.nickname || done.uid)
     return (
       <Alert status="success">
         <Alert.Indicator />
         <Alert.Content>
-          <Alert.Title>{account ? '已重新登录' : '已添加'} {done.nickname || done.uid}{done.realm === 'global' ? '（国际版）' : ''}</Alert.Title>
+          <Alert.Title>{account ? '已重新登录' : '已添加'} {displayName}{done.realm === 'global' ? '（国际版）' : ''}</Alert.Title>
           <Alert.Description>
-            账号已载入池中{credits}
+            {summary}{credits}
             {notes.map((n) => <span key={n} className="block break-all">{n}</span>)}
           </Alert.Description>
         </Alert.Content>
@@ -330,7 +354,7 @@ function LoginPanel({ realm, onClose, account }: { account?: { uid: string; nick
   return (
     <div className="flex flex-col gap-4">
       {realm === 'cn' && <DeviceTokenBanner />}
-      {account && <p className="text-sm">请用原账号「{account.nickname || account.uid}」（{realm === 'global' ? '国际版' : '国内版'}）授权。登录其他账号不会覆盖原记录。</p>}
+      {account && <p className="text-sm">请用原账号「{accountName(account)}」（{realm === 'global' ? '国际版' : '国内版'}）授权。登录其他账号不会覆盖原记录。</p>}
       {!account && realm === 'global' && <p className="text-sm text-muted">国际版登录后，网关自动完成注册地区、激活与试用额度领取（如开启「添加后立即签到」也会同步尝试签到）。</p>}
       {!account && <PoolPicker
         value={pool}

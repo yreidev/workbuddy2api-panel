@@ -496,6 +496,9 @@ func (p *Pool) Remove(uid string) *auth.Auth {
 	if !ok {
 		return nil
 	}
+	if e.a != nil {
+		e.a.Retire()
+	}
 	delete(p.byUID, uid)
 	p.dirty.Store(true)
 	p.saveLocked()
@@ -506,6 +509,9 @@ func (p *Pool) Remove(uid string) *auth.Auth {
 // 调用方必须已持有 p.mu；Add 与 SyncToDir 共用此 upsert 逻辑。
 func (p *Pool) upsertLocked(a *auth.Auth) {
 	if e, ok := p.byUID[a.UID]; ok {
+		if e.a != nil && e.a != a {
+			e.a.Retire()
+		}
 		e.a = a // 保留 credits/cooling 状态
 		return
 	}

@@ -5,6 +5,8 @@
 package pool
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -162,5 +164,103 @@ func TestStatusDisabledReasonClearedByRevive(t *testing.T) {
 	}
 	if st.Reason != "" {
 		t.Errorf("revive 后 reason=%q want 空", st.Reason)
+	}
+}
+
+// TestReplaceLoginConcurrencyGuards 验证重新登录替换后的并发防护：
+// 1. 主动重登清掉旧会话遗留的连续 12153 计数；
+// 2. 旧凭证退役，后续 SaveAtomic 不会覆盖新凭证文件；
+// 3. 旧请求持旧 *auth.Auth 调 DisableAuth / NoteSessionDeadAuth 不会误伤新会话；
+// 4. old.FilePath 为空时保留 next.FilePath，账号已变更与写盘失败返回对应哨兵错误。
+func TestReplaceLoginConcurrencyGuards(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "workbuddy-u1.json")
+	p := New("")
+	oldAuth := &auth.Auth{UID: "u1", AccessToken: "at-old", RefreshToken: "rt-old", FilePath: fp}
+	if err := oldAuth.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
+	p.Add(oldAuth)
+	// 先累计 2 次 12153（距阈值还差 1 次，账号未禁用）。
+	p.NoteSessionDead("u1")
+	p.NoteSessionDead("u1")
+
+	nextAuth := &auth.Auth{UID: "u1", AccessToken: "at-new", RefreshToken: "rt-new", FilePath: filepath.Join(dir, "ignored.json")}
+	if err := p.ReplaceLogin(oldAuth, nextAuth); err != nil {
+		t.Fatalf("ReplaceLogin 失败: %v", err)
+	}
+	if nextAuth.FilePath != fp {
+		t.Fatalf("应沿用原文件路径 %q，got %q", fp, nextAuth.FilePath)
+	}
+	if !oldAuth.IsRetired() {
+		t.Fatal("替换后旧凭证应已退役")
+	}
+
+	// 旧对象并发写盘不得覆盖磁盘上的新凭证。
+	oldAuth.AccessToken = "at-stale"
+	if err := oldAuth.SaveAtomic(); err != nil {
+		t.Fatalf("旧对象 SaveAtomic 应静默返回 nil: %v", err)
+	}
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, err := auth.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk.AccessToken != "at-new" {
+		t.Fatalf("磁盘凭证被旧对象覆盖: %q", disk.AccessToken)
+	}
+
+	// 旧在途请求的 DisableAuth / NoteSessionDeadAuth 不得影响新凭证。
+	if p.DisableAuth(oldAuth, "refresh session dead") {
+		t.Fatal("旧凭证不应能禁用已替换的新账号")
+	}
+	for range 5 {
+		if p.NoteSessionDeadAuth(oldAuth) {
+			t.Fatal("旧凭证的 12153 计数不应触发禁用")
+		}
+	}
+	if st, _ := p.Status("u1"); st.Disabled {
+		t.Fatalf("新凭证不应被旧请求禁用: %+v", st)
+	}
+
+	// 主动重登后已清零旧 12153 计数：新会话前两次 12153 不应触发禁用，第三次才禁用。
+	for i := 1; i <= 2; i++ {
+		if p.NoteSessionDeadAuth(nextAuth) {
+			t.Fatalf("重登后第 %d 次 12153 不应立即禁用（旧计数应已清零）", i)
+		}
+	}
+	if !p.NoteSessionDeadAuth(nextAuth) {
+		t.Fatal("新会话连续第 3 次 12153 应触发禁用")
+	}
+	if st, _ := p.Status("u1"); !st.Disabled || st.DisabledReason != sessionDeadReason {
+		t.Fatalf("期望被 12153 禁用，got %+v", st)
+	}
+
+	// 再次对过期指针 oldAuth 调 ReplaceLogin 应报 ErrAccountChanged。
+	if err := p.ReplaceLogin(oldAuth, &auth.Auth{UID: "u1", AccessToken: "at-3"}); !errors.Is(err, ErrAccountChanged) {
+		t.Fatalf("过期目标应报 ErrAccountChanged，got %v", err)
+	}
+
+	// 写盘失败应返回 ErrSaveAuth（例如空 accessToken）。
+	if err := p.ReplaceLogin(nextAuth, &auth.Auth{UID: "u1", AccessToken: ""}); !errors.Is(err, ErrSaveAuth) {
+		t.Fatalf("写盘失败应报 ErrSaveAuth，got %v", err)
+	}
+	if nextAuth.IsRetired() {
+		t.Fatal("写盘失败时当前凭证不得退役")
+	}
+
+	// old.FilePath 为空时保留 next.FilePath。
+	memOld := &auth.Auth{UID: "u2", AccessToken: "at-old"}
+	p.Add(memOld)
+	fp2 := filepath.Join(dir, "workbuddy-u2.json")
+	memNext := &auth.Auth{UID: "u2", AccessToken: "at-new", FilePath: fp2}
+	if err := p.ReplaceLogin(memOld, memNext); err != nil {
+		t.Fatalf("old.FilePath 为空时应使用 next.FilePath 落盘: %v", err)
+	}
+	if _, err := os.Stat(fp2); err != nil {
+		t.Fatalf("应落盘到 %q: %v", fp2, err)
 	}
 }

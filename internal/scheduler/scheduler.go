@@ -984,7 +984,7 @@ func (s *Scheduler) runKeepalive(ctx context.Context, force bool) {
 			log.Printf("keepalive %s: %v", label, err)
 			var ue *upstream.Error
 			if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && !st.Disabled {
-				if s.cfg.Pool.NoteSessionDead(st.UID) {
+				if s.cfg.Pool.NoteSessionDeadAuth(a) {
 					log.Printf("keepalive %s: 连续 %d 次 12153 session dead — 禁用", label, pool.SessionDeadThreshold())
 				}
 			}
@@ -1071,7 +1071,7 @@ func (s *Scheduler) runBalanceRefresh(ctx context.Context, paced bool) {
 				log.Printf("balance %s: %v", logfmt.Label(uid, a.Nickname), err)
 				var ue *upstream.Error
 				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && !disabled {
-					if s.cfg.Pool.NoteSessionDead(uid) {
+					if s.cfg.Pool.NoteSessionDeadAuth(a) {
 						log.Printf("balance %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(uid, a.Nickname), pool.SessionDeadThreshold())
 					}
 				}

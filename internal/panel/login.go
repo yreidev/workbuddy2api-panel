@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
+	"github.com/yreidev/workbuddy2api-panel/internal/pool"
 	"github.com/yreidev/workbuddy2api-panel/internal/proxies"
 	"github.com/yreidev/workbuddy2api-panel/internal/upstream"
 )
@@ -130,7 +131,11 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 	p.loginMu.Lock()
 	p.logins[st.State] = loginSession{target: target, created: time.Now(), realm: realm, trace: st.Trace, pool: pool, hold: hold, proxy: proxy}
 	p.loginMu.Unlock()
-	log.Printf("panel: 发起 OAuth 添加账号 realm=%s（state=%s...）", realm, st.State[:min(8, len(st.State))])
+	if target != nil {
+		log.Printf("panel: 发起 OAuth 重新登录 uid=%s realm=%s（state=%s...）", target.UID, realm, st.State[:min(8, len(st.State))])
+	} else {
+		log.Printf("panel: 发起 OAuth 添加账号 realm=%s（state=%s...）", realm, st.State[:min(8, len(st.State))])
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": st.AuthURL, "state": st.State, "realm": realm})
 }
 
@@ -194,7 +199,6 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, "授权已结束，请重新发起登录")
 			return
 		}
-		defer p.releaseLogin(sess.hold)
 		if acct.UID != sess.target.UID || acct.EnterpriseID != sess.target.EnterpriseID {
 			writeErr(w, http.StatusConflict, "登录的账号或企业与原账号不符，未更新凭证")
 			return
@@ -245,7 +249,11 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	if sess.target != nil {
 		if err := p.cfg.Pool.ReplaceLogin(sess.target, a); err != nil {
-			writeErr(w, http.StatusConflict, err.Error())
+			if errors.Is(err, pool.ErrAccountChanged) {
+				writeErr(w, http.StatusConflict, err.Error())
+			} else {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+			}
 			return
 		}
 	} else {
@@ -258,7 +266,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	var proxyView proxies.AccountView
 	if p.cfg.Proxies != nil {
-		if existing || sess.pool == proxies.NoPool {
+		if sess.target != nil || existing || sess.pool == proxies.NoPool {
 			p.cfg.Proxies.Track(a, false)
 		} else {
 			p.cfg.Proxies.TrackInto(a, sess.pool) // 占的代理没了就在这个池（没选池就是默认池）里重新分
@@ -323,8 +331,16 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	p.loginMu.Lock()
 	delete(p.logins, state)
 	p.loginMu.Unlock()
-	log.Printf("panel: 新账号已热加载 uid=%s nickname=%q realm=%s（免重启生效）", acct.UID, acct.Nickname, sess.realm)
-	writeJSON(w, http.StatusOK, map[string]any{
+	stillDisabled := false
+	if sess.target != nil {
+		if st, ok := p.cfg.Pool.Status(acct.UID); ok {
+			stillDisabled = st.Disabled
+		}
+		log.Printf("panel: 原账号已重新登录 uid=%s nickname=%q realm=%s still_disabled=%v", acct.UID, acct.Nickname, sess.realm, stillDisabled)
+	} else {
+		log.Printf("panel: 新账号已热加载 uid=%s nickname=%q realm=%s（免重启生效）", acct.UID, acct.Nickname, sess.realm)
+	}
+	resp := map[string]any{
 		"done":            true,
 		"uid":             acct.UID,
 		"nickname":        acct.Nickname,
@@ -335,7 +351,11 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		// proxy 号的代理情况（没装代理池或没绑时是零值）；proxy_kept 号原来就在号池里，沿用了原来的绑定。
 		"proxy":      proxyView,
 		"proxy_kept": existing && p.cfg.Proxies != nil,
-	})
+	}
+	if stillDisabled {
+		resp["still_disabled"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // releaseLogin 放掉登录在代理池里占的位子（没装代理池或没占位时什么都不做）。

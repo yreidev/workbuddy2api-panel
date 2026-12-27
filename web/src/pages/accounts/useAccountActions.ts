@@ -13,15 +13,19 @@ import { qk } from '../../lib/queries'
 import type { Account } from '../../lib/types'
 import { useConfirm } from '../../components/useConfirm'
 
-export type AccountAction = 'checkin' | 'balance' | 'tasks' | 'liveness' | 'revive' | 'pause' | 'resume' | 'disable' | 'remove'
+export type AccountAction = 'checkin' | 'balance' | 'tasks' | 'liveness' | 'relogin' | 'revive' | 'pause' | 'resume' | 'disable' | 'remove'
 
-/** openTasks、openLiveness 打开任务弹窗、测活弹窗（两个弹窗由账号页管） */
-export function useAccountActions(openTasks: (uid: string) => void, openLiveness: (uid: string) => void) {
+/** openTasks、openLiveness、openRelogin 打开任务、测活、重新登录弹窗（三个弹窗由账号页统一管） */
+export function useAccountActions(
+  openTasks: (uid: string) => void,
+  openLiveness: (uid: string) => void,
+  openRelogin: (uid: string) => void,
+) {
   const qc = useQueryClient()
   const [busy, setBusy] = useState<string | null>(null)
   const [confirmEl, ask] = useConfirm()
 
-  const exec = useCallback(async (uid: string, action: Exclude<AccountAction, 'tasks' | 'liveness'>, enterprise = false) => {
+  const exec = useCallback(async (uid: string, action: Exclude<AccountAction, 'tasks' | 'liveness' | 'relogin'>, enterprise = false) => {
     setBusy(uid + ':' + action)
     try {
       if (action === 'checkin') {
@@ -59,6 +63,7 @@ export function useAccountActions(openTasks: (uid: string) => void, openLiveness
   const run = useCallback((a: Account, action: AccountAction) => {
     if (action === 'tasks') return openTasks(a.uid)
     if (action === 'liveness') return openLiveness(a.uid)
+    if (action === 'relogin') return openRelogin(a.uid)
     if (action === 'remove') {
       return ask({
         title: '移除账号「' + accountName(a) + '」？',
@@ -76,7 +81,7 @@ export function useAccountActions(openTasks: (uid: string) => void, openLiveness
       })
     }
     void exec(a.uid, action, !!a.enterprise)
-  }, [ask, exec, openTasks, openLiveness])
+  }, [ask, exec, openTasks, openLiveness, openRelogin])
 
   return { busy, run, confirmEl }
 }
