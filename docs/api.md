@@ -30,7 +30,7 @@
 
 Base URL 多写了 `/v1`、请求成了 `/v1/v1/...` 时，网关不校验密钥、不打上游，直接回 400 说明怎么改（Claude Code 的路径按 Anthropic 格式，其余按 OpenAI 格式）。不回 404 是因为 Claude Code 收到 404 一律提示模型不存在，看不到原因。
 
-鉴权规则：
+鉴权规则（[媒体接口](#媒体接口)除外）：
 
 - `/v1/*` 和 `/mcp` 认管理员密钥（`api_key`）和[客户端密钥](#客户端密钥)，放在 `Authorization: Bearer <密钥>`；除了 `/v1/chat/completions` 和 `/v1/models`，这些端点在没有 `Authorization` 头时也认 `x-api-key: <密钥>`（Claude Code 用 `ANTHROPIC_API_KEY` 时发这个头）。
 - `/status` 和面板只认管理员密钥。
@@ -48,6 +48,23 @@ Trae／Qoder 对话会区分目录不匹配（404）、本地账号队满（429�
 额度上游失败返回 HTTP 200 的查询状态，`error` 明确说明原因；此时 `snapshot` 保留上次成功结果，`checked_at` 为本次尝试时间，`snapshot.fetched_at` 为旧数据时间。没有旧快照时不提供数字。客户端必须检查 `error`，不能仅按 HTTP 200 判断查余额成功。失败不修改推理冷却／错误；令牌刷新失败的保护规则仍生效。
 
 `GET /panel/api/providers` 的每个账号新增可选 `quota`，与上述查询状态一致，只读缓存、不触发上游；成功快照持久化，重启后也会返回。接口不返回额度响应中的 UID、升级链接或凭证。当前支持 Trae 国内账号和 Qoder 国内 `displayMode=qoder`；Qoder 国际版及其他额度响应明确报未确认／未支持。
+
+## 媒体接口
+
+需管理员[逐项启用](configuration.md#可选媒体服务)。复用现有监听地址，例如已有网关监听 `:7888` 时使用 `http://localhost:7888/v1`，不新开端口。只接受 `Authorization: Bearer <已授权客户端密钥>`，不接受管理员密钥、匿名或 `x-api-key`。不影响聊天、默认模型或 `/v1/models`。
+
+| 方法与路径 | 请求与返回 |
+|---|---|
+| `POST /v1/images/generations` | JSON `{"model":"example-model","prompt":"云朵","size":"1024x1024"}`，可省略 `size`。只生成一张，使用 `b64_json`，不返回或代取 URL |
+| `POST /v1/videos` | JSON `{"model":"example-model","prompt":"云朵","seconds":"4","size":"1280x720"}`，后两项可选，时长为字符串 `4`、`8` 或 `12`。向后端发送 `multipart/form-data`；记下响应的 `id` |
+| `GET /v1/videos/{id}` | 仅创建任务的客户端可查，状态为 `queued`、`in_progress`、`completed` 或 `failed` |
+| `GET /v1/videos/{id}/content` | 完成后取 `video/mp4`，仅整段下载，不支持分片、变体或重定向 |
+
+编号为网关生成的随机值，非后端编号。映射只在本进程内存保留 24 小时，最多 4096 项；重启即失效，多实例需固定到创建时的进程。无权限、已过期或未知编号均返回 404。后端必须提供唯一任务编号。没有列表、编辑、文件上传、外部引用、回调或自定义 URL 参数。
+
+每组最多 4 个并发请求，创建请求仅收 `application/json`，最大 64 KiB；图片 JSON、视频任务 JSON 和 MP4 上限分别为 16 MiB、256 KiB 和 64 MiB。后端超时 3 分钟（504），不跟随重定向，不使用代理环境变量，不透传 Cookie、客户端密钥或上游错误正文。重定向、后端鉴权失败、格式不符和响应超限返回 502；其他后端错误保留错误状态码。媒体内容不进聊天请求记录。
+
+每次成功创建、查询或下载均计一次客户端请求，失败退还次数；不扣工作账号积分，不推算 token 或费用。请为轮询和下载留足次数。第三方仍可能计费，超时不代表后端未接单，网关不会自动重试。仅用本地模拟服务验证；真实 Agent2API 版本的图片返回格式和各视频后端兼容性未确认。
 
 ## 客户端密钥
 

@@ -43,6 +43,7 @@ import (
 
 // Config handler 依赖。
 type Config struct {
+	Media     *MediaGateway
 	Providers *providers.Manager
 	Pool      *pool.Pool
 	Upstream  *upstream.Client
@@ -186,6 +187,9 @@ func NewHandler(cfg Config) *Handler {
 	}
 	h.mux.HandleFunc("POST /v1/chat/completions", h.withKeyAuth(sdktranslator.FormatOpenAI, false, h.chatCompletions))
 	h.registerBridgeRoutes()
+	if cfg.Media != nil {
+		cfg.Media.register(h)
+	}
 	h.mux.HandleFunc("GET /v1/models", h.withKeyAuth(sdktranslator.FormatOpenAI, false, h.models))
 	h.mux.HandleFunc("GET /status", h.withAuth(h.status))
 	h.mux.HandleFunc("GET /healthz", h.healthz)

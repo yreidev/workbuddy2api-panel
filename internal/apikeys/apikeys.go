@@ -619,9 +619,28 @@ func (s *Store) AdmitTarget(id, target, model string, now time.Time) *Denied {
 	if model != "" && !k.AllowsTargetModel(target, model) {
 		return &Denied{Status: 403, Code: "model_not_allowed", Message: fmt.Sprintf("密钥「%s」不能用模型 %s，允许的模型：%s", k.Name, model, strings.Join(k.Models, "、"))}
 	}
+	return s.reserveLocked(k, now, targets.WorkBuddy(target))
+}
+
+// AdmitMedia 只供另有管理员授权的媒体入口使用，不借用任何账号平台。
+// 媒体没有可核实的 token、积分或账号分组，带这些约束的密钥一律拒绝。
+func (s *Store) AdmitMedia(id, model string, now time.Time) *Denied {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := s.findLocked(id)
+	if d := s.checkLocked(k, now); d != nil {
+		return d
+	}
+	if !k.AllowsModel(model) || len(k.Groups) > 0 || k.DailyLimit.Tokens > 0 || k.TotalLimit.Tokens > 0 || k.DailyLimit.Credits > 0 || k.TotalLimit.Credits > 0 {
+		return &Denied{Status: 403, Code: "media_not_allowed", Message: "密钥限制不允许该媒体请求"}
+	}
+	return s.reserveLocked(k, now, false)
+}
+
+func (s *Store) reserveLocked(k *Key, now time.Time, countCredits bool) *Denied {
 	rollDay(k, now)
 	daily, total := k.DailyLimit, k.TotalLimit
-	if !targets.WorkBuddy(target) {
+	if !countCredits {
 		daily.Credits = 0
 		total.Credits = 0
 	}

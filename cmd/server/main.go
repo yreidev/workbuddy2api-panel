@@ -150,6 +150,10 @@ func loadOrInitConfig(path string) (*Config, error) {
 }
 
 func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updater, up *upstream.Client, ln net.Listener) (restart bool, err error) {
+	media, err := server.MediaFromEnv()
+	if err != nil {
+		return false, err
+	}
 	auths, err := auth.LoadDir(cfg.AuthDir)
 	if err != nil {
 		return false, fmt.Errorf("load auths: %w", err)
@@ -503,6 +507,7 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	log.SetOutput(io.MultiWriter(os.Stderr, pn.Logs()))
 
 	h := server.NewHandler(server.Config{
+		Media:        media,
 		Providers:    providerManager,
 		Pool:         p,
 		Upstream:     up,
