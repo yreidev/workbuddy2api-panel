@@ -23,14 +23,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
+	"github.com/yreidev/workbuddy2api-panel/internal/logfmt"
 	"github.com/yreidev/workbuddy2api-panel/internal/session"
 )
 
@@ -119,16 +123,54 @@ func (c *Client) Search(ctx context.Context, a *auth.Auth, q SearchQuery, meta C
 
 	ctx, cancel := context.WithTimeout(ctx, searchTimeout)
 	defer cancel()
-	req, err := newAccountRequest(ctx, a, http.MethodPost, c.chatBase(a)+searchPath, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
 	if meta.ConversationID == "" {
 		meta.ConversationID = session.NewUUIDv7()
 	}
-	c.searchHeaders(req, a, meta)
-	resp, err := doDecoded(c.HTTP, req)
+	targetURL := c.chatBase(a) + searchPath
+	hreq, err := newAccountRequest(ctx, a, http.MethodPost, targetURL, nil)
 	if err != nil {
+		return nil, err
+	}
+	c.searchHeaders(hreq, a, meta)
+	header := hreq.Header
+
+	var resp *http.Response
+	for attempt := 0; attempt < 2; attempt++ {
+		var reused, wroteOK, gotFirstByte atomic.Bool
+		trace := &httptrace.ClientTrace{
+			GetConn: func(string) {
+				reused.Store(false)
+				wroteOK.Store(false)
+				gotFirstByte.Store(false)
+			},
+			GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) },
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					wroteOK.Store(true)
+				}
+			},
+			GotFirstResponseByte: func() { gotFirstByte.Store(true) },
+		}
+		req, reqErr := newAccountRequest(httptrace.WithClientTrace(ctx, trace), a, http.MethodPost, targetURL, bytes.NewReader(body))
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		req.Header = header.Clone()
+		start := time.Now()
+		resp, err = doDecoded(c.HTTP, req)
+		if err == nil {
+			break
+		}
+		elapsed := time.Since(start)
+		if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
+			return nil, fmt.Errorf("search: %w", err)
+		}
+		roundTripCloseIdle(c.HTTP.Transport)
+		if attempt == 0 && ctx.Err() == nil && shouldRetryStaleReusedConn(err, reused.Load(), wroteOK.Load(), gotFirstByte.Load(), elapsed) {
+			log.Printf("WARN: [upstream] search acct=%s: reused idle conn failed (%s), retrying once on fresh connection",
+				logfmt.Label(a.UID, a.Nickname), logfmt.MaskIPs(err.Error()))
+			continue
+		}
 		return nil, fmt.Errorf("search: %w", err)
 	}
 	defer resp.Body.Close()

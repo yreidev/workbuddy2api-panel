@@ -10,9 +10,14 @@
 package upstream
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
+	"io"
 	"net"
 	"net/http"
+	"strings"
+	"syscall"
 	"time"
 )
 
@@ -30,10 +35,16 @@ const (
 	// 层兜底（ResponseHeaderTimeout 只在请求写完后才计时），只能干等到
 	// HTTP.Client.Timeout(120s)。
 	tlsHandshakeTimeout = 10 * time.Second
-	// idleConnTimeout 空闲连接池保留时长。从 90s 收到 30s：WAF 风暴后上游
-	// NGI 常态性掐闲置连接，90s 池里的连接多半已死（kongjianguan 同款取值）；
-	// 复用侧仍有 15s keepalive 兜底识别。
-	idleConnTimeout = 30 * time.Second
+	// idleConnTimeout 空闲连接池保留时长。此前从 90s 收到 30s，实测国际版边缘节点
+	// www.workbuddy.ai 约在 10~15s 主动关闭空闲 HTTP/1.1 连接（#44），且 Go net/http
+	// 不会解析服务端的 Keep-Alive: timeout 头，导致 12~30s 间隔复用到已半闭连接并在
+	// 大正文 POST 写入中途触发 "use of closed network connection"。收紧到 10s 主动
+	// 避开边缘断连死区，保留高频突发复用，并由下方的复用陈旧连接单次重拨兜底。
+	idleConnTimeout = 10 * time.Second
+	// staleConnReadRetryWindow 复用空闲连接上，小正文 POST 一次刷入内核缓冲后立即
+	// 读到服务端先前发出的 FIN/RST（EOF / ECONNRESET / server closed idle connection）
+	// 的允许重拨窗口；超过该窗口才读错宁可不重试，避免服务端已受理推理导致重复扣费。
+	staleConnReadRetryWindow = 2 * time.Second
 	// responseHeaderTimeout 聊天 SSE 首字节前（响应头）硬上限。从 120s 收到
 	// 60s：kongjianguan 笔记实录成功请求 TTFB 曾到 16s（慢模型冷启动），
 	// 60s ≈ 3.75× 观测最坏健康首包，留足慢冷启动余量；同时把半死连接场景的
@@ -123,4 +134,43 @@ func roundTripCloseIdle(rt http.RoundTripper) {
 	if ci, ok := rt.(closeIdler); ok {
 		ci.CloseIdleConnections()
 	}
+}
+
+// shouldRetryStaleReusedConn 判定一次传输层失败是否属于「复用了服务端已关闭的
+// HTTP/1.1 空闲连接」导致的假失败（Go 标准库对非幂等 POST 在已写出部分字节后拒绝自动重试，
+// 典型报错为 write tcp ...: use of closed network connection / broken pipe / EOF）：
+//   - 必须是复用的空闲连接（reused=true），新建连接失败绝不重试；
+//   - 尚未收到服务端任何响应字节（gotFirstByte=false）；
+//   - 排除调用方取消、代理拨号/路由错误与网络超时；
+//   - 请求尚未完整写出（!wroteOK）或写阶段错误（net.ErrClosed / EPIPE / Op=="write"）：
+//     HTTP/1.1 带 Content-Length 的 POST 未写完，服务端不可能受理，零重复扣费风险；
+//   - 已写出小正文后在极短窗口（< staleConnReadRetryWindow）内读到对端先前关闭
+//     （EOF / ECONNRESET / ECONNABORTED / server closed idle connection）：允许清池重拨一次。
+func shouldRetryStaleReusedConn(err error, reused, wroteOK, gotFirstByte bool, elapsed time.Duration) bool {
+	if err == nil || !reused || gotFirstByte || IsRouteError(err) || isProxyDialError(err) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return false
+	}
+	var opErr *net.OpError
+	isWriteOp := errors.As(err, &opErr) && opErr.Op == "write"
+	isStaleErr := errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		strings.Contains(err.Error(), "server closed idle connection")
+	if !wroteOK {
+		return isWriteOp || isStaleErr
+	}
+	if isWriteOp || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	return elapsed < staleConnReadRetryWindow && isStaleErr
 }

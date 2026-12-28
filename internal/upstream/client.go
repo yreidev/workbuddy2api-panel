@@ -2116,16 +2116,6 @@ type chatOnceResult struct {
 // 保证切入口时请求头原样复用、请求体每次重新造 bytes.NewReader，只换 scheme+host。
 // rt 非 nil 时用地址层的「钉 IP」Transport 发这次请求（URL、Host、SNI 都不变）。
 func (c *Client) chatStreamOnce(ctx context.Context, a *auth.Auth, origin string, header http.Header, prepared []byte, rt http.RoundTripper) chatOnceResult {
-	// reqCtx 的 cancel 在每个出口显式调用（Do 失败 / ≥400 / 成功分支移交 monitorBody）。
-	// 从调用方 ctx 派生：保留取消传播（父 ctx 取消 → 本 ctx 取消），
-	// 同时 monitorBody.Close 仍能独立 cancel 本分支（空闲掐流）。
-	reqCtx, cancel := context.WithCancel(ctx)
-	req, err := newAccountRequest(reqCtx, a, http.MethodPost, origin+chatCompletionsPath, bytes.NewReader(prepared))
-	if err != nil {
-		cancel()
-		return chatOnceResult{err: err}
-	}
-	req.Header = header.Clone()
 	hc := c.chatHTTP()
 	if rt != nil {
 		// 钉 IP 的 Transport 独立（连接池里的连接连的是别的 IP）：复制 client 只换
@@ -2134,56 +2124,90 @@ func (c *Client) chatStreamOnce(ctx context.Context, a *auth.Auth, origin string
 		cp.Transport = rt
 		hc = &cp
 	}
-	start := time.Now()
-	resp, err := doDecoded(hc, req)
-	if err != nil {
-		cancel()
-		debuglog.Printf("[upstream] chat_stream acct=%s: transport error after %s: %v",
-			logfmt.Label(a.UID, a.Nickname), time.Since(start).Round(time.Millisecond), err)
-		if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
-			// 调用方（客户端或前端反代）已取消请求，并非上游连接故障：不按 ERR 误报，
-			// 也不清空共享空闲连接池（避免连累其他并发请求）。
-			log.Printf("WARN: [upstream] chat_stream acct=%s: request canceled by caller: %v", logfmt.Label(a.UID, a.Nickname), err)
+	for attempt := 0; attempt < 2; attempt++ {
+		// reqCtx 的 cancel 在每个出口显式调用（Do 失败 / ≥400 / 成功分支移交 monitorBody）。
+		// 从调用方 ctx 派生：保留取消传播（父 ctx 取消 → 本 ctx 取消），
+		// 同时 monitorBody.Close 仍能独立 cancel 本分支（空闲掐流）。
+		reqCtx, cancel := context.WithCancel(ctx)
+		var reused, wroteOK, gotFirstByte atomic.Bool
+		trace := &httptrace.ClientTrace{
+			GetConn: func(string) {
+				reused.Store(false)
+				wroteOK.Store(false)
+				gotFirstByte.Store(false)
+			},
+			GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) },
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					wroteOK.Store(true)
+				}
+			},
+			GotFirstResponseByte: func() { gotFirstByte.Store(true) },
+		}
+		req, err := newAccountRequest(httptrace.WithClientTrace(reqCtx, trace), a, http.MethodPost, origin+chatCompletionsPath, bytes.NewReader(prepared))
+		if err != nil {
+			cancel()
 			return chatOnceResult{err: err}
 		}
-		log.Printf("ERR: [upstream] chat_stream acct=%s: transport error: %v", logfmt.Label(a.UID, a.Nickname), err)
-		// 传输层失败 → 清空所用 Transport 的空闲连接（连接层加固）：失败连接可能仍
-		// 留在空闲池里，下一个请求会继续捡到它——仅靠 IdleConnTimeout 等过期
-		// 不够，主动清池才断根。
-		roundTripCloseIdle(hc.Transport)
-		return chatOnceResult{err: err}
+		req.Header = header.Clone()
+		start := time.Now()
+		resp, err := doDecoded(hc, req)
+		if err != nil {
+			cancel()
+			elapsed := time.Since(start)
+			debuglog.Printf("[upstream] chat_stream acct=%s: transport error after %s (attempt=%d reused=%t wrote=%t): %v",
+				logfmt.Label(a.UID, a.Nickname), elapsed.Round(time.Millisecond), attempt+1, reused.Load(), wroteOK.Load(), err)
+			if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
+				// 调用方（客户端或前端反代）已取消请求，并非上游连接故障：不按 ERR 误报，
+				// 也不清空共享空闲连接池（避免连累其他并发请求）。
+				log.Printf("WARN: [upstream] chat_stream acct=%s: request canceled by caller: %v", logfmt.Label(a.UID, a.Nickname), err)
+				return chatOnceResult{err: err}
+			}
+			// 传输层失败 → 清空所用 Transport 的空闲连接（连接层加固）：失败连接可能仍
+			// 留在空闲池里，下一个请求会继续捡到它——仅靠 IdleConnTimeout 等过期
+			// 不够，主动清池才断根。
+			roundTripCloseIdle(hc.Transport)
+			if attempt == 0 && ctx.Err() == nil && shouldRetryStaleReusedConn(err, reused.Load(), wroteOK.Load(), gotFirstByte.Load(), elapsed) {
+				log.Printf("WARN: [upstream] chat_stream acct=%s: reused idle conn failed (%s), retrying once on fresh connection",
+					logfmt.Label(a.UID, a.Nickname), logfmt.MaskIPs(err.Error()))
+				continue
+			}
+			log.Printf("ERR: [upstream] chat_stream acct=%s: transport error: %v", logfmt.Label(a.UID, a.Nickname), err)
+			return chatOnceResult{err: err}
+		}
+		debuglog.Printf("[upstream] chat_stream acct=%s: response headers in %s status=%d (idle_timeout=%s)",
+			logfmt.Label(a.UID, a.Nickname), time.Since(start).Round(time.Millisecond), resp.StatusCode, c.IdleTimeout)
+		if resp.StatusCode >= 400 {
+			raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			cancel()
+			// body 读失败（掐流/截断）→ 传输层错误：半截 raw 不交回调用方进 Classify，
+			// 否则 handler 侧 applyErrorPolicy 会按误判分类罚号。
+			if rerr != nil {
+				log.Printf("ERR: [upstream] chat_stream acct=%s: read body: %v", logfmt.Label(a.UID, a.Nickname), rerr)
+				return chatOnceResult{err: fmt.Errorf("read body: %w", rerr)}
+			}
+			kind := Classify(resp.StatusCode, string(raw))
+			log.Printf("WARN: [upstream] chat_stream acct=%s: upstream %d %s body=%s",
+				logfmt.Label(a.UID, a.Nickname), resp.StatusCode, kind, truncate(string(raw), 200))
+			// ≥400 直接返回（#119 后 global 单路径 /v2，chat 层无 fallback 链）。
+			// 分类一次、随 Kind 信封返回（含 Retry-After 头解析）：
+			// ErrNone 是防御分支（≥400 不应产生 None），返回原文让 handler 兜底。
+			if kind == ErrNone {
+				return chatOnceResult{status: resp.StatusCode, body: raw}
+			}
+			ue := &Error{Kind: kind, Status: resp.StatusCode, Msg: truncate(string(raw), 200)}
+			if d, ok := ParseRetryAfter(resp.Header); ok {
+				ue.RetryAfter = d
+			}
+			return chatOnceResult{status: resp.StatusCode, body: raw, err: ue}
+		}
+		// 成功分支：cancel 所有权交给 monitorBody（其 Close 会 cancel）；
+		// IdleTimeout<=0 时 monitorBody 原样返回底流、无人调 cancel——可接受：
+		// 取消传播由 http.Transport 在 body Close / 父 ctx 取消时处理，连接正常清理。
+		return chatOnceResult{rc: monitorBody(resp.Body, c.IdleTimeout, cancel), status: resp.StatusCode, cancel: cancel}
 	}
-	debuglog.Printf("[upstream] chat_stream acct=%s: response headers in %s status=%d (idle_timeout=%s)",
-		logfmt.Label(a.UID, a.Nickname), time.Since(start).Round(time.Millisecond), resp.StatusCode, c.IdleTimeout)
-	if resp.StatusCode >= 400 {
-		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-		cancel()
-		// body 读失败（掐流/截断）→ 传输层错误：半截 raw 不交回调用方进 Classify，
-		// 否则 handler 侧 applyErrorPolicy 会按误判分类罚号。
-		if rerr != nil {
-			log.Printf("ERR: [upstream] chat_stream acct=%s: read body: %v", logfmt.Label(a.UID, a.Nickname), rerr)
-			return chatOnceResult{err: fmt.Errorf("read body: %w", rerr)}
-		}
-		kind := Classify(resp.StatusCode, string(raw))
-		log.Printf("WARN: [upstream] chat_stream acct=%s: upstream %d %s body=%s",
-			logfmt.Label(a.UID, a.Nickname), resp.StatusCode, kind, truncate(string(raw), 200))
-		// ≥400 直接返回（#119 后 global 单路径 /v2，chat 层无 fallback 链）。
-		// 分类一次、随 Kind 信封返回（含 Retry-After 头解析）：
-		// ErrNone 是防御分支（≥400 不应产生 None），返回原文让 handler 兜底。
-		if kind == ErrNone {
-			return chatOnceResult{status: resp.StatusCode, body: raw}
-		}
-		ue := &Error{Kind: kind, Status: resp.StatusCode, Msg: truncate(string(raw), 200)}
-		if d, ok := ParseRetryAfter(resp.Header); ok {
-			ue.RetryAfter = d
-		}
-		return chatOnceResult{status: resp.StatusCode, body: raw, err: ue}
-	}
-	// 成功分支：cancel 所有权交给 monitorBody（其 Close 会 cancel）；
-	// IdleTimeout<=0 时 monitorBody 原样返回底流、无人调 cancel——可接受：
-	// 取消传播由 http.Transport 在 body Close / 父 ctx 取消时处理，连接正常清理。
-	return chatOnceResult{rc: monitorBody(resp.Body, c.IdleTimeout, cancel), status: resp.StatusCode, cancel: cancel}
+	return chatOnceResult{}
 }
 
 // ModelInfo 动态模型信息（含 maxInputTokens/maxOutputTokens + 上游模型对象全字段）。

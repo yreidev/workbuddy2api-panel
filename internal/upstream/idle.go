@@ -54,11 +54,12 @@ func (b *idleMonitoringBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Close 停掉后台 goroutine、取消请求 context、关闭底流，保证无泄漏。
+// Close 停掉后台 goroutine、先关闭底流再取消请求 context，避免正常收尾时与 readLoop 竞态。
 func (b *idleMonitoringBody) Close() error {
 	b.stopOnce.Do(func() { close(b.stopCh) })
+	err := b.rc.Close()
 	b.cancel()
-	return b.rc.Close()
+	return err
 }
 
 func (b *idleMonitoringBody) idleFor() time.Duration {
