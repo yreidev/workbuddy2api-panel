@@ -112,7 +112,26 @@ Trae／Qoder 对话会区分目录不匹配（404）、本地账号队满（429�
 
 为兼容 Magpie 的模型目录，支持图像输入的 WorkBuddy 模型也会带上 `"modalities": {"input": ["text", "image"]}`。可选的思考档位另以 `supported_reasoning_levels` 字符串数组返回，例如 `["high", "xhigh"]`。这个兼容数组省略关闭思考的档位，原有的 `supports_images`、`reasoning_supported_efforts`、`reasoning_default_effort` 等字段继续按原规则返回。
 
-同名模型可走多个域时，裸名的视觉（`supports_images`、`modalities`）和思考档位（`reasoning_supported_efforts`、`reasoning_default_effort`、`can_disable_thinking`、`supported_reasoning_levels`）只声明各域共有的能力；任一可选域不支持图片时，裸名的 `modalities` 显式标为纯文本 `{"input": ["text"]}` 并省略 `supports_images`。要使用某个域特有的能力，可选对应的带前缀模型。
+为便于 CC Switch 等第三方配置切换工具自动识别模型参数，每个条目还会附带标准 `meta` 对象（按已确认的非空字段输出，不编造未知能力）：
+
+```json
+"meta": {
+  "name": "DeepSeek V4.1 Flash",
+  "context_length": 1000000,
+  "max_output_tokens": 384000,
+  "tool_call": true,
+  "reasoning": true,
+  "reasoning_options": [{"type": "effort", "values": ["low", "high", "max"]}],
+  "input_modalities": ["text"],
+  "output_modalities": ["text"]
+}
+```
+
+非 WorkBuddy 多平台（Qoder / TraeWork / Trae Code / 商汤小浣熊）同样会返回 `meta` 对象、纯文本 `modalities`（`{"input": ["text"]}`）以及已从上游获取的上下文、输出上限与思考档位（如商汤小浣熊的 `raccoon_thinking` 映射为标准 `effort` 档位）；未知字段一律省略。
+
+同名模型可走多个域时，裸名的视觉（`supports_images`、`modalities`）和思考档位（`reasoning_supported_efforts`、`reasoning_default_effort`、`can_disable_thinking`、`supported_reasoning_levels`）以及 `meta` 只声明各域共有的能力；任一可选域不支持图片时，裸名的 `modalities` 显式标为纯文本 `{"input": ["text"]}` 并省略 `supports_images`。要使用某个域特有的能力，可选对应的带前缀模型。
+
+配置了全局对外展示白名单（[`models.visible_mode`](configuration.md#对外展示白名单) 设为 `whitelist`）时，`/v1/models` 仅输出命中 `models.visible` 的最终对外条目（在跨域裸名与精确路由别名生成之后过滤，并与客户端密钥的模型白名单取交集）；这只影响列表展示，不拦截未列模型的手动点名或路由调用。
 
 被[隐藏](#隐藏模型)或[渠道级禁用](#隐藏模型)的模型，以及当前调用者可用账号池中**全部账号都确定性拒接**的模型（单号「不接的模型」、所属分组「这组号不接的模型」、上游 `11158` 或新平台套餐无权自动屏蔽）不列；账号因 `6004` 等临时限流处于软冷却时仍正常保留在目录中，不会导致模型列表闪烁。只在池里企业号自己的目录里出现的模型也会以 `cn:` 前缀列出，并带 `"enterprise_only": true`；请求只派给目录里有它的企业号，见[企业版模型](tasks.md#禁用暂停与企业版账号)。
 
@@ -135,6 +154,14 @@ Claude Code、Codex 不配模型时发的是自家官方模型名（如 Claude C
 - 命中时日志打一行 `model route <原名> -> <候选链>`；全部候选均不在已知目录里时，Claude Code / Codex 入口返回 404 并指出是哪条规则。
 
 客户端界面上显示的仍是它自己的模型名，实际用的是规则目标。
+
+## 对外展示白名单
+
+面板「模型与档位 → 对外展示列表（`/v1/models`）」提供立即生效的全局列表过滤（[`models.visible_mode` / `models.visible`](configuration.md#对外展示白名单)）：
+
+- `visible_mode` 默认 `all`（全量展示）；切到 `whitelist` 后，`/v1/models` 仅输出命中 `models.visible` 的最终对外 ID（支持 `*` 通配、不区分大小写，可填精确路由别名、跨域裸名或带渠道前缀的模型名）；
+- **只控制 `/v1/models` 列表展示，不拦截对话调用或路由转发**，因此可只对外露出自定义路由别名而隐藏底层 `cn:` / `global:` 原名；
+- `whitelist` 模式下名单为空时 `/v1/models` 返回空数组 `[]`；客户端密钥的模型白名单继续在其之上取交集，不会越权放行。
 
 ## 隐藏模型与渠道级禁用
 

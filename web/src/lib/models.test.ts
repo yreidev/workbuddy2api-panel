@@ -6,9 +6,10 @@
 // 上游能力是单选，这里是多选，单个能力的结果一致）。
 import { describe, expect, it } from 'vitest'
 import {
-  addHiddenModel, blockedFromConfig, EMPTY_MODEL_FILTER, filterModels, hiddenFromConfig, hiddenModelSet, isChannelBlockedModel,
-  isGroupBlockedModel, isPoolBlockedModel, modelAvailability, modelBlockState,
-  probeFor, rateValue, type ModelFilter, type ModelSort,
+  addHiddenModel, addVisibleModel, blockedFromConfig, crossRealmEnabledFromConfig, EMPTY_MODEL_FILTER, filterModels,
+  hiddenFromConfig, hiddenModelSet, isChannelBlockedModel, isGroupBlockedModel, isModelVisible, isPoolBlockedModel,
+  modelAvailability, modelBlockState, probeFor, rateValue, visibleFromConfig, visibleModeFromConfig,
+  type ModelFilter, type ModelSort,
 } from './models'
 import type { Model, ModelLockRow, RequestEvent } from './types'
 
@@ -149,6 +150,37 @@ describe('models.hidden', () => {
     expect(modelAvailability('cn:auto', [], [], () => '', blockOf({ id: 'cn:auto' }))?.label).toBe('已禁用')
     expect(modelAvailability('global:gpt-5', [], [], () => '', blockOf({ id: 'global:gpt-5' }))?.label).toBe('已屏蔽')
     expect(modelAvailability('cn:hy3', [], [], () => '', blockOf({ id: 'cn:hy3' }))?.label).toBe('已隐藏')
+  })
+})
+
+describe('models.visible', () => {
+  it('读配置：visible_mode 仅认 whitelist，其余回落 all；visible 丢弃非字符串', () => {
+    expect(visibleModeFromConfig({})).toBe('all')
+    expect(visibleModeFromConfig({ models: { visible_mode: 'other' } })).toBe('all')
+    expect(visibleModeFromConfig({ models: { visible_mode: ' WHITELIST ' } })).toBe('whitelist')
+    expect(visibleFromConfig({})).toEqual([])
+    expect(visibleFromConfig({ models: { visible: ['my-gpt', 1, 'cn:glm-*'] } })).toEqual(['my-gpt', 'cn:glm-*'])
+    expect(crossRealmEnabledFromConfig({})).toBe(false)
+    expect(crossRealmEnabledFromConfig({ pool: { cross_realm: 'off' } })).toBe(false)
+    expect(crossRealmEnabledFromConfig({ pool: { cross_realm: 'merge' } })).toBe(true)
+    expect(crossRealmEnabledFromConfig({ pool: { cross_realm: 'cn_first' } })).toBe(true)
+    expect(crossRealmEnabledFromConfig({ pool: { cross_realm: true } })).toBe(true)
+  })
+  it('添加：规整显式渠道前缀、大小写去重、拦截空白与空前缀', () => {
+    expect(addVisibleModel([], ' my-alias ')).toEqual(['my-alias'])
+    expect(addVisibleModel(['my-alias'], 'MY-ALIAS')).toEqual(['my-alias'])
+    expect(addVisibleModel([], 'workbuddy:cn:GLM-*')).toEqual(['cn:GLM-*'])
+    expect(addVisibleModel(['cn:GLM-*'], 'CN:glm-*')).toEqual(['cn:GLM-*'])
+    expect(typeof addVisibleModel([], 'cn:glm 5.2')).toBe('string')
+    expect(typeof addVisibleModel([], 'cn:')).toBe('string')
+    expect(typeof addVisibleModel([], 'traework:cn:')).toBe('string')
+  })
+  it('匹配：all 恒为真，whitelist 按 * 通配不区分大小写匹配最终 ID', () => {
+    expect(isModelVisible('cn:glm-5.2', 'all', [])).toBe(true)
+    expect(isModelVisible('cn:glm-5.2', 'whitelist', [])).toBe(false)
+    expect(isModelVisible('my-alias', 'whitelist', ['my-*', 'cn:glm-5.2'])).toBe(true)
+    expect(isModelVisible('CN:GLM-5.2', 'whitelist', ['my-*', 'cn:glm-5.2'])).toBe(true)
+    expect(isModelVisible('global:glm-5.2', 'whitelist', ['my-*', 'cn:glm-5.2'])).toBe(false)
   })
 })
 

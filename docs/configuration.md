@@ -189,14 +189,23 @@
 
 `match` 与目标不能为空，不能含空白字符，单条最多 16 个候选目标；`match` 不含单个 `*` 时目标不能带 `*`，否则启动和面板保存都会报错。一般在面板「模型与档位 → 模型路由」里编辑，保存即生效。
 
+### 对外展示白名单
+
+`models.visible_mode` 与 `models.visible` 控制 `GET /v1/models` 的全局对外展示范围，**只影响列表展示，不拦截点名调用或模型路由转发**，热生效：
+
+- `models.visible_mode`：`all`（默认，全量展示）或 `whitelist`（仅展示命中 `models.visible` 的条目）；
+- `models.visible`：白名单模式下的模型或 `*` 通配模式列表（不区分大小写，匹配最终对外 ID，支持精确路由别名、跨域裸名与带渠道前缀的完整 ID）；在跨域裸名与精确路由别名生成之后过滤，并与客户端密钥的模型白名单取交集；`whitelist` 模式下为空列表时 `/v1/models` 返回空数组 `[]`。完整行为见 [API 参考](api.md#对外展示白名单)。
+
 ### 隐藏模型与渠道级禁用
 
-`models.hidden` 可使用 `traecode:cn:模型名` 等完整新平台名称，裸名仍只作用于 WorkBuddy。`models.hidden` 是不对外的模型名单：`/v1/models` 不列，点名调用回 400 + `model_unavailable`。带 `cn:` / `global:` 前缀的只藏那个域，不带前缀的两个域都藏；精确匹配、区分大小写，不认通配。按经模型路由改写后实际发给上游的模型判，和客户端密钥的模型白名单叠加。默认为空。完整行为见 [API 参考](api.md#隐藏模型)。
+`models.hidden` 可使用 `traecode:cn:模型名` 等完整新平台名称，裸名仍只作用于 WorkBuddy。`models.hidden` 是不对外的模型名单：`/v1/models` 不列，点名调用回 400 + `model_unavailable`。带 `cn:` / `global:` 前缀的只藏那个域，不带前缀的两个域都藏；精确匹配、区分大小写，不认通配。按经模型路由改写后实际发给上游的模型判，和客户端密钥的模型白名单叠加。默认为空。完整行为见 [API 参考](api.md#隐藏模型与渠道级禁用)。
 
-`models.blocked` 是**按渠道禁用**的模型名单：每项必须带已注册的渠道前缀（`cn:`、`global:`、`traework:cn:`、`traecode:cn:`、`qoder:cn:`、`qoder:global:`），支持 `*` 通配且不区分大小写。命中的渠道模型从 `/v1/models` 过滤，点名该渠道调用回 400 + `model_unavailable`；WorkBuddy 开启跨域合池时，只禁用其中一个域的模型后裸名请求会自动走未禁用的另一域。默认为空，在面板「模型与档位 → 渠道级禁用的模型」里编辑即刻生效。
+`models.blocked` 是**按渠道禁用**的模型名单：每项必须带已注册的渠道前缀（`cn:`、`global:`、`traework:cn:`、`traecode:cn:`、`qoder:cn:`、`qoder:global:`、`raccoon:cn:`），支持 `*` 通配且不区分大小写。命中的渠道模型从 `/v1/models` 过滤，点名该渠道调用回 400 + `model_unavailable`；WorkBuddy 开启跨域合池时，只禁用其中一个域的模型后裸名请求会自动走未禁用的另一域。默认为空，在面板「模型与档位 → 渠道级禁用的模型」里编辑即刻生效。
 
 ```json
 "models": {
+  "visible_mode": "all",
+  "visible": ["claude-sonnet-4-6", "cn:deepseek-*"],
   "hidden": ["glm-4.7", "global:gpt-5.5"],
   "blocked": ["global:deepseek-*", "traework:cn:claude-*"]
 }

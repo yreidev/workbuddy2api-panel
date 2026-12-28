@@ -273,6 +273,14 @@ func number(v any) int64 {
 	}
 	return 0
 }
+func firstPositive(nums ...int64) int64 {
+	for _, n := range nums {
+		if n > 0 {
+			return n
+		}
+	}
+	return 0
+}
 func text(v any) string           { s, _ := v.(string); return s }
 func object(v any) map[string]any { m, _ := v.(map[string]any); return m }
 func seconds(v any) int64 {

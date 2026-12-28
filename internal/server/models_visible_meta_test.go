@@ -1,0 +1,355 @@
+// SPDX-FileCopyrightText: 2026 yreidev 与贡献者（见 NOTICE）
+// SPDX-License-Identifier: AGPL-3.0-only
+// 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
+
+// models_visible_meta_test.go 验证全局 /v1/models 可见白名单模式（models.visible_mode / models.visible）
+// 以及 /v1/models 条目的标准 meta 对象与多平台（含 Raccoon）元数据透出。
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yreidev/workbuddy2api-panel/internal/apikeys"
+	"github.com/yreidev/workbuddy2api-panel/internal/auth"
+	"github.com/yreidev/workbuddy2api-panel/internal/livecfg"
+	"github.com/yreidev/workbuddy2api-panel/internal/providers"
+)
+
+// TestModelsVisibleWhitelistMode 全局 /v1/models 可见白名单模式：
+//   - whitelist 模式仅展示命中白名单的最终对外 id（支持精确路由别名、跨域裸名、前缀与 * 通配）；
+//   - 不拦截未列模型的点名对话与路由调用；
+//   - 与客户端密钥权限严格取交集（绝不越权放行）；
+//   - whitelist 模式下空名单返回空 JSON 数组 []。
+func TestModelsVisibleWhitelistMode(t *testing.T) {
+	auth.SetGlobalEnabled(true)
+	t.Cleanup(func() { auth.SetGlobalEnabled(true) })
+	resetModelsCache(t)
+
+	cn := &auth.Auth{UID: "cn1", AccessToken: "at-cn", ExpiresAt: 9999999999, Domain: "www.codebuddy.cn"}
+	gl := &auth.Auth{UID: "g1", AccessToken: "at-global", ExpiresAt: 9999999999, Domain: "www.workbuddy.ai"}
+	cu := &crossRealmUpstream{}
+	up := cu.client(t, []string{"m-both", "m-cn"}, []string{"m-both", "m-global"})
+	if _, err := up.FetchModels(cn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := up.FetchModels(gl); err != nil {
+		t.Fatal(err)
+	}
+
+	keys, err := apikeys.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cnOnly := createKey(t, keys, apikeys.Input{
+		Name:           "仅国内",
+		Enabled:        true,
+		AllowedTargets: []string{"workbuddy:cn"},
+	})
+	live := livecfg.New(livecfg.Snapshot{
+		APIKey:     "sk-master",
+		CrossRealm: livecfg.CrossRealmMerge,
+		ModelRoutes: []livecfg.ModelRoute{
+			{Match: "my-global-alias", Target: "global:m-global"},
+			{Match: "my-cn-alias", Target: "cn:m-cn"},
+		},
+		VisibleMode:   livecfg.ModelsVisibleWhitelist,
+		VisibleModels: livecfg.NormalizeVisibleModels([]string{"my-*-alias", "m-both"}),
+	})
+	h := NewHandler(Config{
+		Pool: testPoolWith(cn, gl), Upstream: up, GlobalEnabled: true, Keys: keys, Live: live,
+	})
+
+	listIDs := func(secret string) []string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		req.Header.Set("Authorization", "Bearer "+secret)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /v1/models code=%d body=%s", rec.Code, rec.Body)
+		}
+		var out struct {
+			Data []map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, 0, len(out.Data))
+		for _, m := range out.Data {
+			ids = append(ids, m["id"].(string))
+		}
+		sort.Strings(ids)
+		return ids
+	}
+
+	// 1. 管理员密钥：只列命中的路由别名和裸名 m-both，不列底层 cn:/global: 原名。
+	if got, want := listIDs("sk-master"), []string{"m-both", "my-cn-alias", "my-global-alias"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("admin whitelist ids=%v want %v", got, want)
+	}
+
+	// 2. 仅允许 workbuddy:cn 的客户端密钥：取交集后看不到指向 global 的 my-global-alias。
+	if got, want := listIDs(cnOnly.Secret), []string{"m-both", "my-cn-alias"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("cnOnly whitelist ids=%v want %v", got, want)
+	}
+
+	// 3. 白名单不拦截未在列表里的模型点名调用（cn:m-cn 和 global:m-global 均可正常对话）。
+	rec := post(h, "/v1/chat/completions", `{"model":"cn:m-cn","messages":[{"role":"user","content":"hi"}],"stream":true}`, "Authorization", "Bearer sk-master")
+	if rec.Code != http.StatusOK || cu.lastModel() != "m-cn" || cu.lastChat() != "cn.fake" {
+		t.Fatalf("未在可见白名单中的模型仍应允许点名调用: code=%d model=%s host=%s body=%s", rec.Code, cu.lastModel(), cu.lastChat(), rec.Body)
+	}
+	rec = post(h, "/v1/chat/completions", `{"model":"my-global-alias","messages":[{"role":"user","content":"hi"}],"stream":true}`, "Authorization", "Bearer sk-master")
+	if rec.Code != http.StatusOK || cu.lastModel() != "m-global" || cu.lastChat() != "global.fake" {
+		t.Fatalf("指向隐藏原名的路由别名应正常转发: code=%d model=%s host=%s body=%s", rec.Code, cu.lastModel(), cu.lastChat(), rec.Body)
+	}
+
+	// 4. 白名单模式 + 空名单 → 返回空数组 []，不能是 null。
+	snap := live.Load()
+	snap.VisibleModels = nil
+	live.Store(snap)
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer sk-master")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"data":[]`) {
+		t.Fatalf("空白名单应返回空数组: code=%d body=%s", rec.Code, rec.Body)
+	}
+}
+
+// TestModelsMetaStructuredObject 验证 /v1/models 标准 meta 对象：
+//   - WorkBuddy 视觉 + 推理模型、显式纯文本非推理模型、未声明能力模型；
+//   - 跨域裸名交集降级同步到 meta；
+//   - 精确路由别名继承目标的 meta；
+//   - 非 WorkBuddy 多平台（Raccoon）思考档位与纯文本模态同步到顶层与 meta。
+func TestModelsMetaStructuredObject(t *testing.T) {
+	auth.SetGlobalEnabled(true)
+	t.Cleanup(func() { auth.SetGlobalEnabled(true) })
+	resetModelsCache(t)
+
+	cn := &auth.Auth{UID: "cn1", AccessToken: "at-cn", ExpiresAt: 9999999999, Domain: "www.codebuddy.cn"}
+	gl := &auth.Auth{UID: "g1", AccessToken: "at-global", ExpiresAt: 9999999999, Domain: "www.workbuddy.ai"}
+	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
+		if strings.Contains(authz, "at-global") {
+			return 200, `{"code":0,"data":{"models":[
+				{"id":"shared-model","name":"Shared Global","maxInputTokens":500000,"maxOutputTokens":64000,"supportsImages":false,"supportsReasoning":true,"supportsToolCall":true,"reasoning":{"supportedEfforts":["high"],"defaultEffort":"high"}}
+			],"agents":[{"name":"cli","models":["shared-model"]}]}}`, false
+		}
+		return 200, `{"code":0,"data":{"models":[
+			{"id":"shared-model","name":"Shared CN","maxInputTokens":1000000,"maxOutputTokens":131072,"supportsImages":true,"supportsReasoning":true,"supportsToolCall":true,"reasoning":{"supportedEfforts":["low","high","max"],"defaultEffort":"high"}},
+			{"id":"text-plain","name":"Plain Model","maxInputTokens":65536,"maxOutputTokens":8192,"supportsImages":false,"supportsReasoning":false,"supportsToolCall":false},
+			{"id":"unknown-flags","maxInputTokens":32768}
+		],"agents":[{"name":"cli","models":["shared-model","text-plain","unknown-flags"]}]}}`, false
+	})
+	up.GlobalEnabled = true
+	up.ChatBaseGlobal = "https://global.fake"
+	up.BillingBaseGlobal = "https://global.fake"
+
+	// 挂载一个 Raccoon 平台账号，验证多平台（含思考档位与不支持思考）元数据透出。
+	pmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/web/auth/v1/user_info":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"id":             "r1",
+					"name":           "test-raccoon",
+					"trusted_device": map[string]any{"needs_bind": false},
+				},
+			})
+		case "/api/web/llm/v2/model_catalog":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"categories": []any{
+						map[string]any{
+							"type": "chat",
+							"models": []any{
+								map[string]any{
+									"model_name":  "r-think",
+									"description": "Raccoon Think",
+									"params": map[string]any{
+										"context_window":    256000,
+										"max_output_tokens": 32768,
+										"raccoon_thinking": map[string]any{
+											"managed":       true,
+											"supported":     true,
+											"can_disable":   true,
+											"default_level": "level_4",
+											"display_levels": []any{
+												map[string]any{"value": "level_4"},
+												map[string]any{"value": "level_2"},
+											},
+										},
+									},
+								},
+								map[string]any{
+									"model_name":  "r-nothink",
+									"description": "Raccoon Plain",
+									"params": map[string]any{
+										"context_window": 128000,
+										"raccoon_thinking": map[string]any{
+											"managed":   false,
+											"supported": false,
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(pmSrv.Close)
+
+	pmBase, err := url.Parse(pmSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm, err := providers.Open("", &http.Client{Transport: providerTransport{base: pmBase}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pm.Close() })
+	if _, err := pm.Import(t.Context(), providers.AccountInput{
+		Target: "raccoon:cn",
+		Name:   "test-raccoon",
+		Credential: providers.Credential{
+			AccessToken: makeServerRaccoonJWT(time.Now().Add(time.Hour).Unix()),
+			UID:         "r1",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewHandler(Config{
+		Pool:          testPoolWith(cn, gl),
+		Upstream:      up,
+		Providers:     pm,
+		GlobalEnabled: true,
+		Live: livecfg.New(livecfg.Snapshot{
+			CrossRealm: livecfg.CrossRealmMerge,
+			ModelRoutes: []livecfg.ModelRoute{
+				{Match: "alias-plain", Target: "cn:text-plain"},
+			},
+		}),
+	})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]map[string]any{}
+	for _, m := range out.Data {
+		byID[m["id"].(string)] = m
+	}
+
+	// 1. WorkBuddy 视觉 + 多档推理模型。
+	cnShared := byID["cn:shared-model"]
+	meta, _ := cnShared["meta"].(map[string]any)
+	wantSharedMeta := map[string]any{
+		"name":              "Shared CN",
+		"context_length":    1000000,
+		"max_output_tokens": 131072,
+		"tool_call":         true,
+		"reasoning":         true,
+		"reasoning_options": []map[string]any{{"type": "effort", "values": []string{"low", "high", "max"}}},
+		"input_modalities":  []string{"text", "image"},
+		"output_modalities": []string{"text"},
+	}
+	if !jsonEqual(meta, wantSharedMeta) {
+		t.Errorf("cn:shared-model meta=%v\nwant=%v", meta, wantSharedMeta)
+	}
+
+	// 2. 跨域裸名 shared-model：CN 视觉 + Global 纯文本 → 交集降级为纯文本；档位交集为 ["high"]。
+	bareShared := byID["shared-model"]
+	bareMeta, _ := bareShared["meta"].(map[string]any)
+	if !jsonEqual(bareMeta["input_modalities"], []string{"text"}) {
+		t.Errorf("跨域裸名 input_modalities 应降级为纯文本: %v", bareMeta["input_modalities"])
+	}
+	if !jsonEqual(bareMeta["reasoning_options"], []map[string]any{{"type": "effort", "values": []string{"high"}}}) {
+		t.Errorf("跨域裸名 reasoning_options 应取档位交集: %v", bareMeta["reasoning_options"])
+	}
+
+	// 3. WorkBuddy 显式纯文本 & 非推理模型：顶层保持兼容省略 modalities，meta 显式输出 text & reasoning:false。
+	plain := byID["cn:text-plain"]
+	if _, hasTopMod := plain["modalities"]; hasTopMod {
+		t.Errorf("WorkBuddy 纯文本顶层 modalities 应保持省略以兼容既有调用方: %v", plain["modalities"])
+	}
+	plainMeta, _ := plain["meta"].(map[string]any)
+	if !jsonEqual(plainMeta["input_modalities"], []string{"text"}) || plainMeta["reasoning"] != false {
+		t.Errorf("cn:text-plain meta 应带纯文本与 reasoning=false: %v", plainMeta)
+	}
+	// 路由别名 alias-plain 继承 cn:text-plain 的 meta（含纯文本与 reasoning:false）。
+	aliasMeta, _ := byID["alias-plain"]["meta"].(map[string]any)
+	if !jsonEqual(aliasMeta, plainMeta) {
+		t.Errorf("alias-plain meta=%v want %v", aliasMeta, plainMeta)
+	}
+
+	// 4. 上游未下发 supportsImages / supportsReasoning 时，meta 不编造 input_modalities / reasoning。
+	unkMeta, _ := byID["cn:unknown-flags"]["meta"].(map[string]any)
+	if _, has := unkMeta["input_modalities"]; has {
+		t.Errorf("未知视觉能力不应编造 input_modalities: %v", unkMeta)
+	}
+	if _, has := unkMeta["reasoning"]; has {
+		t.Errorf("未知推理能力不应编造 reasoning: %v", unkMeta)
+	}
+	if unkMeta["context_length"] != float64(32768) {
+		t.Errorf("cn:unknown-flags context_length=%v", unkMeta["context_length"])
+	}
+
+	// 5. 多平台 Raccoon（可调思考）：顶层 + meta 同步透出排序后的低/高档位、默认档、可关闭与纯文本模态。
+	rThink := byID["raccoon:cn:r-think"]
+	if rThink["supports_reasoning"] != true || rThink["can_disable_thinking"] != true || rThink["reasoning_default_effort"] != "high" {
+		t.Errorf("raccoon:cn:r-think 顶层思考字段异常: %v", rThink)
+	}
+	if !jsonEqual(rThink["reasoning_supported_efforts"], []string{"low", "high"}) || !jsonEqual(rThink["supported_reasoning_levels"], []string{"low", "high"}) {
+		t.Errorf("raccoon:cn:r-think 档位异常: %v", rThink)
+	}
+	if !jsonEqual(rThink["modalities"], map[string][]string{"input": {"text"}}) {
+		t.Errorf("raccoon:cn:r-think modalities=%v", rThink["modalities"])
+	}
+	rThinkMeta, _ := rThink["meta"].(map[string]any)
+	wantRThinkMeta := map[string]any{
+		"name":              "Raccoon Think",
+		"context_length":    256000,
+		"max_output_tokens": 32768,
+		"tool_call":         true,
+		"reasoning":         true,
+		"reasoning_options": []map[string]any{{"type": "effort", "values": []string{"low", "high"}}},
+		"input_modalities":  []string{"text"},
+		"output_modalities": []string{"text"},
+	}
+	if !jsonEqual(rThinkMeta, wantRThinkMeta) {
+		t.Errorf("raccoon:cn:r-think meta=%v\nwant=%v", rThinkMeta, wantRThinkMeta)
+	}
+
+	// 6. 多平台 Raccoon（不支持思考）：顶层与 meta 均为 reasoning=false，不编造 max_output_tokens。
+	rNoThink := byID["raccoon:cn:r-nothink"]
+	rNoThinkMeta, _ := rNoThink["meta"].(map[string]any)
+	if rNoThink["supports_reasoning"] != false || rNoThinkMeta["reasoning"] != false {
+		t.Errorf("raccoon:cn:r-nothink 应明确标出不支持思考: top=%v meta=%v", rNoThink, rNoThinkMeta)
+	}
+	if _, has := rNoThinkMeta["max_output_tokens"]; has {
+		t.Errorf("未知输出上限不应编造 max_output_tokens: %v", rNoThinkMeta)
+	}
+	if !jsonEqual(rNoThinkMeta["input_modalities"], []string{"text"}) {
+		t.Errorf("raccoon:cn:r-nothink input_modalities=%v", rNoThinkMeta["input_modalities"])
+	}
+}

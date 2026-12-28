@@ -6,7 +6,7 @@
 // 模型目录一次拉全（几十条），筛选排序都在前端做：改条件零延迟，也不会每调一次筛选就打一次上游。
 import type { Account, Group, Model, ModelLockRow, Probe, RequestEvent } from './types'
 import { globMatch } from './routes'
-import { parseModelTarget, publicModelId, targetName } from './targets'
+import { parseModelTarget, parseModelTargetFold, publicModelId, targetName } from './targets'
 
 export type RealmFilter = 'all' | 'cn' | 'global'
 export type Capability = 'tools' | 'vision' | 'reasoning' | 'default'
@@ -126,6 +126,56 @@ export function blockedFromConfig(cfg: Record<string, unknown>): string[] {
   if (!models || typeof models !== 'object') return []
   const raw = (models as Record<string, unknown>).blocked
   return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string') : []
+}
+
+export type VisibleMode = 'all' | 'whitelist'
+
+/** 读配置里的 models.visible_mode：仅认 whitelist，其余均回落 all */
+export function visibleModeFromConfig(cfg: Record<string, unknown>): VisibleMode {
+  const models = cfg.models
+  if (!models || typeof models !== 'object') return 'all'
+  const raw = (models as Record<string, unknown>).visible_mode
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'whitelist' ? 'whitelist' : 'all'
+}
+
+/** 读配置里的 models.visible：缺失或形状不对 → 空表，非字符串的项丢掉 */
+export function visibleFromConfig(cfg: Record<string, unknown>): string[] {
+  const models = cfg.models
+  if (!models || typeof models !== 'object') return []
+  const raw = (models as Record<string, unknown>).visible
+  return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string') : []
+}
+
+/** 读配置里的 pool.cross_realm 是否开启跨域负载均衡（merge / cn_first / 兼容老布尔 true） */
+export function crossRealmEnabledFromConfig(cfg: Record<string, unknown>): boolean {
+  const pool = cfg.pool
+  if (!pool || typeof pool !== 'object') return false
+  const raw = (pool as Record<string, unknown>).cross_realm
+  return raw === true || raw === 'merge' || raw === 'cn_first'
+}
+
+/** 往全局可见白名单里加一项：去空白、校验无内部空白和空前缀、规整显式渠道前缀并按不区分大小写去重。非法时返回错误文案。 */
+export function addVisibleModel(list: string[], raw: string): string[] | string {
+  const m = raw.trim()
+  if (!m) return list
+  if (/\s/.test(m)) return '模型名或通配规则不能包含空白字符'
+  if (m.length > 128) return '单条规则最长 128 个字符'
+  const parsed = parseModelTargetFold(m)
+  let canon = m
+  if (parsed.target) {
+    if (!parsed.native.trim()) return '渠道前缀后缺少模型名'
+    canon = publicModelId(parsed.target, parsed.native)
+  }
+  if (list.some((x) => x.toLowerCase() === canon.toLowerCase())) return list
+  if (list.length >= 500) return '白名单最多添加 500 条规则'
+  return [...list, canon]
+}
+
+/** 判断对外模型 ID 在当前展示模式下是否会出现在 /v1/models 中 */
+export function isModelVisible(id: string, mode: VisibleMode, visible: readonly string[]): boolean {
+  if (mode !== 'whitelist') return true
+  if (!id || !visible.length) return false
+  return visible.some((pattern) => !!pattern.trim() && globMatch(pattern.trim(), id))
 }
 
 /** 判断完整模型 id（如 global:gpt-5.5、traework:cn:glm-5.4）是否命中渠道级禁用规则（支持 * 通配，不区分大小写） */

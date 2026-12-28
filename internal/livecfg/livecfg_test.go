@@ -133,6 +133,45 @@ func TestNormalizeAndIsChannelBlocked(t *testing.T) {
 	}
 }
 
+func TestNormalizeAndIsModelVisible(t *testing.T) {
+	if got := NormalizeVisibleMode(""); got != ModelsVisibleAll {
+		t.Fatalf("empty mode=%q want %q", got, ModelsVisibleAll)
+	}
+	if got := NormalizeVisibleMode(" WHITELIST "); got != ModelsVisibleWhitelist {
+		t.Fatalf("whitelist mode=%q want %q", got, ModelsVisibleWhitelist)
+	}
+	if got := NormalizeVisibleModels(nil); got != nil {
+		t.Fatalf("nil visible=%v want nil", got)
+	}
+	norm := NormalizeVisibleModels([]string{" my-gpt ", "workbuddy:cn:GLM-*", "CN:glm-*", "global:gpt-5.5", "traework:cn:", " "})
+	if want := []string{"my-gpt", "cn:GLM-*", "global:gpt-5.5"}; !reflect.DeepEqual(norm, want) {
+		t.Fatalf("NormalizeVisibleModels=%v want %v", norm, want)
+	}
+
+	// 默认模式全量可见。
+	var defaultSnap Snapshot
+	if !defaultSnap.IsModelVisible("cn:glm-5.2") || !defaultSnap.IsModelVisible("my-gpt") {
+		t.Fatal("默认模式所有模型都应可见")
+	}
+	// 白名单模式空名单不展示任何模型。
+	emptyWL := Snapshot{VisibleMode: ModelsVisibleWhitelist}
+	if emptyWL.IsModelVisible("cn:glm-5.2") {
+		t.Fatal("白名单模式空名单不应放行模型")
+	}
+	// 白名单模式按最终 id 匹配（支持精确路由别名、前缀、* 通配、大小写不敏感）。
+	wl := Snapshot{VisibleMode: ModelsVisibleWhitelist, VisibleModels: norm}
+	for _, id := range []string{"my-gpt", "MY-GPT", "cn:glm-5.2", "global:gpt-5.5"} {
+		if !wl.IsModelVisible(id) {
+			t.Errorf("白名单应放行 %q", id)
+		}
+	}
+	for _, id := range []string{"glm-5.2", "global:glm-5.2", "cn:deepseek-v4.1-flash", ""} {
+		if wl.IsModelVisible(id) {
+			t.Errorf("白名单不应放行 %q", id)
+		}
+	}
+}
+
 func TestModelRouteEffectiveTargets(t *testing.T) {
 	if got := (ModelRoute{}).EffectiveTargets(); got != nil {
 		t.Fatalf("empty route EffectiveTargets=%v, want nil", got)

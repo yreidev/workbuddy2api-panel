@@ -361,6 +361,8 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		ModelRoutes:          cfg.ModelRoutes,
 		HiddenModels:         livecfg.NormalizeHiddenModels(cfg.Models.Hidden),
 		ChannelBlocked:       livecfg.NormalizeChannelBlocked(cfg.Models.Blocked),
+		VisibleMode:          livecfg.NormalizeVisibleMode(cfg.Models.VisibleMode),
+		VisibleModels:        livecfg.NormalizeVisibleModels(cfg.Models.Visible),
 	})
 	p.SetChannelBlocked(func(target, model string) bool {
 		return live.Load().IsChannelBlocked(target, model)
@@ -839,7 +841,7 @@ var renameConfig = os.Rename
 // saveConfig 面板保存配置：校验 → 落盘 → 热应用 → 返回需重启的字段列表。
 //
 // 热生效范围（设计取舍）：
-//   - api_key / cooldown.soft_rate / features.sanitize_blacklist_fingerprints / pool.cross_realm / panel.update_check / panel.update_channel / panel.announcements / model_routes / models.hidden → livecfg 快照
+//   - api_key / cooldown.soft_rate / features.sanitize_blacklist_fingerprints / pool.cross_realm / panel.update_check / panel.update_channel / panel.announcements / model_routes / models.hidden / models.blocked / models.visible_mode / models.visible → livecfg 快照
 //   - debug → debuglog.Set（调试模式开关，保存即生效）
 //   - features.sanitize_blacklist_fingerprints / upstream.model_optimization → upstream.Client 的 atomic 开关
 //   - pool.* → pool.SetBreaker/SetMaxInFlight/SetMaxRPM/SetMaxTPM/SetSoftRateMax/SetWeights/SetCostExploreInterval/SetPreferExpiring/SetCreditFloor/SetRestrictionWave
@@ -906,6 +908,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		ModelRoutes:          runtimeCfg.ModelRoutes,
 		HiddenModels:         livecfg.NormalizeHiddenModels(runtimeCfg.Models.Hidden),
 		ChannelBlocked:       livecfg.NormalizeChannelBlocked(runtimeCfg.Models.Blocked),
+		VisibleMode:          livecfg.NormalizeVisibleMode(runtimeCfg.Models.VisibleMode),
+		VisibleModels:        livecfg.NormalizeVisibleModels(runtimeCfg.Models.Visible),
 	})
 	// 调试模式热生效：面板「配置 → 服务 → 调试模式」保存即开关（见 internal/debuglog）。
 	debuglog.Set(runtimeCfg.Debug)

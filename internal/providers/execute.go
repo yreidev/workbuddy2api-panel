@@ -108,9 +108,36 @@ func (m *Manager) CatalogDetails(ctx context.Context, allow func(string, []strin
 				continue
 			}
 			seen[id] = true
-			entry := map[string]any{"id": id, "object": "model", "owned_by": strings.Split(c.target, ":")[0], "target": c.target, "name": md.Name, "supports_tool_call": md.Tools, "validated": false}
+			entry := map[string]any{
+				"id":                 id,
+				"object":             "model",
+				"owned_by":           strings.Split(c.target, ":")[0],
+				"target":             c.target,
+				"name":               md.Name,
+				"supports_tool_call": md.Tools,
+				"modalities":         map[string][]string{"input": {"text"}},
+				"validated":          false,
+			}
 			if md.Context > 0 {
 				entry["context_length"] = md.Context
+			}
+			if md.MaxOutput > 0 {
+				entry["max_output_tokens"] = md.MaxOutput
+			}
+			if md.SupportsReasoning != nil {
+				entry["supports_reasoning"] = *md.SupportsReasoning
+				if *md.SupportsReasoning {
+					if md.CanDisableThinking {
+						entry["can_disable_thinking"] = true
+					}
+					if len(md.Efforts) > 0 {
+						entry["reasoning_supported_efforts"] = slices.Clone(md.Efforts)
+						entry["supported_reasoning_levels"] = slices.Clone(md.Efforts)
+					}
+					if md.DefaultEffort != "" {
+						entry["reasoning_default_effort"] = md.DefaultEffort
+					}
+				}
 			}
 			out = append(out, entry)
 		}

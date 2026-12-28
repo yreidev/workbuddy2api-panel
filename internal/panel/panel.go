@@ -511,6 +511,14 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	}
 
 	platformModels, platformErrors := p.cfg.Providers.CatalogDetails(r.Context(), nil, true)
+	for _, pm := range platformModels {
+		if efforts, ok := pm["reasoning_supported_efforts"]; ok {
+			pm["supported_efforts"] = efforts
+		}
+		if def, ok := pm["reasoning_default_effort"]; ok {
+			pm["default_effort"] = def
+		}
+	}
 	out = append(out, platformModels...)
 	fetchErrs = append(fetchErrs, platformErrors...)
 	if len(out) == 0 {

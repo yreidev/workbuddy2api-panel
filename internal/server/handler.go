@@ -355,7 +355,7 @@ const (
 // models 返回模型列表：纯动态（缓存 10min），失败/无号返回空列表（无静态兜底——
 // 拉不出目录即意味着上游不可用，假名单只会让客户端选到 11102 的模型）。
 func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
-	data := h.modelList()
+	data, metaHints := h.modelListWithHints()
 	data = append(data, h.cfg.Providers.Catalog(r.Context(), func(target string, groups []string) bool { return h.targetAllowed(r.Context(), target, groups, true) })...)
 	// 目录可能需要等待上游；返回前重新读取密钥，按当前权限过滤。
 	key := principalFrom(r.Context()).key
@@ -404,13 +404,192 @@ func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
 	}
 	// 从可选地区重新生成裸名及元数据；新平台为默认上游时不列 WorkBuddy 裸名。
 	if h.cfg.GlobalEnabled && crossRealmOn(live.CrossRealm) {
-		allowed = append(bareModelEntries(bareSources), allowed...)
+		bare := bareModelEntries(bareSources)
+		mergeBareMetaHints(metaHints, bare)
+		allowed = append(bare, allowed...)
 	}
 	allowed = h.applyRoutedModelEntries(r.Context(), live, allowed)
+	inheritRoutedMetaHints(metaHints, allowed)
+	allowed = filterVisibleModels(live, allowed)
+	attachModelMeta(allowed, metaHints)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"object": "list",
 		"data":   allowed,
 	})
+}
+
+type modelMetaHint struct {
+	knownTextOnly     bool
+	knownNonReasoning bool
+}
+
+func modelMetaHintFor(mi upstream.ModelInfo) modelMetaHint {
+	return modelMetaHint{
+		knownTextOnly:     mi.SupportsImagesKnown && !mi.SupportsImages,
+		knownNonReasoning: mi.SupportsReasoningKnown && !mi.SupportsReasoning && !mi.OnlyReasoning,
+	}
+}
+
+func mergeBareMetaHints(hints map[string]modelMetaHint, bare []map[string]any) {
+	if len(hints) == 0 {
+		return
+	}
+	for _, entry := range bare {
+		bareID, _ := entry["id"].(string)
+		realms, _ := entry["realms"].([]string)
+		if bareID == "" || len(realms) == 0 {
+			continue
+		}
+		knownTextOnly := false
+		knownNonReasoning := true
+		for _, realm := range realms {
+			h := hints[realm+":"+bareID]
+			if h.knownTextOnly {
+				knownTextOnly = true
+			}
+			if !h.knownNonReasoning {
+				knownNonReasoning = false
+			}
+		}
+		if knownTextOnly || knownNonReasoning {
+			hints[bareID] = modelMetaHint{knownTextOnly: knownTextOnly, knownNonReasoning: knownNonReasoning}
+		}
+	}
+}
+
+func inheritRoutedMetaHints(hints map[string]modelMetaHint, allowed []map[string]any) {
+	if len(hints) == 0 {
+		return
+	}
+	for _, entry := range allowed {
+		id, _ := entry["id"].(string)
+		routedTo, _ := entry["routed_to"].(string)
+		if id == "" || routedTo == "" {
+			continue
+		}
+		if h, ok := hints[routedTo]; ok {
+			hints[id] = h
+		} else {
+			delete(hints, id)
+		}
+	}
+}
+
+// filterVisibleModels 在 models.visible_mode=whitelist 时，只保留命中 models.visible 的最终对外条目。
+// 仅过滤列表展示，不影响点名调用、模型路由目标解析或密钥权限交集。
+func filterVisibleModels(live livecfg.Snapshot, allowed []map[string]any) []map[string]any {
+	if live.VisibleMode != livecfg.ModelsVisibleWhitelist {
+		return allowed
+	}
+	out := make([]map[string]any, 0, len(allowed))
+	for _, entry := range allowed {
+		id, _ := entry["id"].(string)
+		if live.IsModelVisible(id) {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// attachModelMeta 为 /v1/models 每个条目补充标准 meta 对象（对齐 CC Switch 网关元数据与 models.dev 口径），
+// 保留既有顶层字段不变，仅写出已确认的非空字段，不编造未知能力。
+func attachModelMeta(entries []map[string]any, hints map[string]modelMetaHint) {
+	for _, entry := range entries {
+		id, _ := entry["id"].(string)
+		if meta := buildModelMeta(entry, hints[id]); len(meta) > 0 {
+			entry["meta"] = meta
+		}
+	}
+}
+
+func buildModelMeta(entry map[string]any, hint modelMetaHint) map[string]any {
+	meta := map[string]any{}
+	if name, _ := entry["name"].(string); strings.TrimSpace(name) != "" {
+		meta["name"] = strings.TrimSpace(name)
+	}
+	if ctxLen := int64FromAny(entry["context_length"]); ctxLen > 0 {
+		meta["context_length"] = ctxLen
+	}
+	if maxOut := int64FromAny(entry["max_output_tokens"]); maxOut > 0 {
+		meta["max_output_tokens"] = maxOut
+	}
+	if toolCall, ok := entry["supports_tool_call"].(bool); ok {
+		meta["tool_call"] = toolCall
+	}
+	efforts := stringSliceFromAny(entry["reasoning_supported_efforts"])
+	if supportsReasoning, ok := entry["supports_reasoning"].(bool); ok {
+		meta["reasoning"] = supportsReasoning || len(efforts) > 0
+	} else if entry["only_reasoning"] == true || len(efforts) > 0 {
+		meta["reasoning"] = true
+	} else if hint.knownNonReasoning {
+		meta["reasoning"] = false
+	}
+	if len(efforts) > 0 {
+		meta["reasoning_options"] = []map[string]any{
+			{
+				"type":   "effort",
+				"values": slices.Clone(efforts),
+			},
+		}
+	}
+	if inputMods := inputModalitiesFromEntry(entry, hint); len(inputMods) > 0 {
+		meta["input_modalities"] = inputMods
+	}
+	if len(meta) == 0 {
+		return nil
+	}
+	meta["output_modalities"] = []string{"text"}
+	return meta
+}
+
+func int64FromAny(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	default:
+		return 0
+	}
+}
+
+func stringSliceFromAny(v any) []string {
+	switch s := v.(type) {
+	case []string:
+		return s
+	case []any:
+		out := make([]string, 0, len(s))
+		for _, item := range s {
+			if str, ok := item.(string); ok && str != "" {
+				out = append(out, str)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func inputModalitiesFromEntry(entry map[string]any, hint modelMetaHint) []string {
+	switch mods := entry["modalities"].(type) {
+	case map[string][]string:
+		if len(mods["input"]) > 0 {
+			return slices.Clone(mods["input"])
+		}
+	case map[string]any:
+		if input := stringSliceFromAny(mods["input"]); len(input) > 0 {
+			return input
+		}
+	}
+	if entry["supports_images"] == true {
+		return []string{"text", "image"}
+	}
+	if hint.knownTextOnly {
+		return []string{"text"}
+	}
+	return nil
 }
 
 // applyRoutedModelEntries 将 model_routes 中不含 * 通配的精确规则透出到 /v1/models：
@@ -601,11 +780,12 @@ func applyModelEffortFields(entry map[string]any, realm, id string, remoteEffort
 	}
 }
 
-// modelList 模型列表：CN 模型输出统一加 "cn:" 前缀（gateway 路由协议，与 resolveModel
+// modelListWithHints 模型列表与元信息提示：CN 模型输出统一加 "cn:" 前缀（gateway 路由协议，与 resolveModel
 // 对称）；global.enabled=true 时追加 global: 前缀的国际版名单。
 // 纯动态：动态拉取失败/无号 → 该域空列表，无静态兜底。
-func (h *Handler) modelList() []map[string]any {
+func (h *Handler) modelListWithHints() ([]map[string]any, map[string]modelMetaHint) {
 	out := make([]map[string]any, 0)
+	hints := make(map[string]modelMetaHint)
 	hidden := h.loadLive().HiddenModels // models.hidden：被藏起来的不列
 	cnEntry := func(mi upstream.ModelInfo) map[string]any {
 		entry := map[string]any{
@@ -632,6 +812,9 @@ func (h *Handler) modelList() []map[string]any {
 	for _, mi := range h.fetchDynamicModels() {
 		if _, hide := hidden["cn:"+mi.ID]; !hide {
 			out = append(out, cnEntry(mi))
+			if hint := modelMetaHintFor(mi); hint.knownTextOnly || hint.knownNonReasoning {
+				hints["cn:"+mi.ID] = hint
+			}
 		}
 	}
 	// 企业专属模型：域目录（个人号视角）里没有、池里某个企业号自己的目录里有，
@@ -645,6 +828,9 @@ func (h *Handler) modelList() []map[string]any {
 			entry["enterprise_only"] = true
 			delete(entry, "is_default")
 			out = append(out, entry)
+			if hint := modelMetaHintFor(mi); hint.knownTextOnly || hint.knownNonReasoning {
+				hints["cn:"+mi.ID] = hint
+			}
 		}
 	}
 	// global 模型名单：仅 GlobalEnabled=true 时列出（逃生门）。
@@ -676,6 +862,9 @@ func (h *Handler) modelList() []map[string]any {
 			if mi, ok := globalInfos[id]; ok {
 				entry = applyModelInfoFields(entry, mi)
 				remoteCtx, remoteOut = mi.ContextWindow, mi.MaxTokens
+				if hint := modelMetaHintFor(mi); hint.knownTextOnly || hint.knownNonReasoning {
+					hints["global:"+id] = hint
+				}
 			}
 			entry["context_length"] = upstream.ContextWindowListingV4(id, remoteCtx, h.cfg.Upstream.HTTP)
 			if mo, ok := upstream.MaxOutputTokensListingV4(id, remoteOut, h.cfg.Upstream.HTTP); ok {
@@ -690,7 +879,7 @@ func (h *Handler) modelList() []map[string]any {
 			out = append(bareModelEntries(out), out...)
 		}
 	}
-	return out
+	return out, hints
 }
 
 // bareModelEntries 由带前缀的条目生成不带前缀的条目（两域并集，按名字去重）。

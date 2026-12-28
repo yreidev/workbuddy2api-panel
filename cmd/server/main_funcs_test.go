@@ -448,7 +448,7 @@ func TestSaveConfig(t *testing.T) {
     {"match": " claude-*haiku* ", "target": "cn:glm-5.2 "},
     {"match": " trae:* ", "targets": [" traecode:cn:* ", " cn:* "]}
   ],
-  "models": {"hidden": ["glm-4.7", "global:gpt-5"]}
+  "models": {"hidden": ["glm-4.7", "global:gpt-5"], "visible_mode": "whitelist", "visible": ["my-alias", "cn:glm-*"]}
 }`
 		got, err := saveConfig([]byte(incoming), path, live, p, up, sch, logStores{})
 		if err != nil {
@@ -491,6 +491,12 @@ func TestSaveConfig(t *testing.T) {
 		}
 		if want := livecfg.NormalizeHiddenModels([]string{"glm-4.7", "global:gpt-5"}); !reflect.DeepEqual(snap.HiddenModels, want) {
 			t.Fatalf("隐藏模型未热更新: %+v", snap.HiddenModels)
+		}
+		if snap.VisibleMode != livecfg.ModelsVisibleWhitelist {
+			t.Fatalf("可见模式未热更新: %q", snap.VisibleMode)
+		}
+		if want := livecfg.NormalizeVisibleModels([]string{"my-alias", "cn:glm-*"}); !reflect.DeepEqual(snap.VisibleModels, want) {
+			t.Fatalf("可见白名单未热更新: %+v", snap.VisibleModels)
 		}
 		if !up.SanitizeFingerprints.Load() {
 			t.Fatal("up.SanitizeFingerprints 未热更新")

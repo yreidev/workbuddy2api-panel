@@ -201,7 +201,13 @@ func (t *Trae) Models(ctx context.Context, target string, c Credential) ([]Model
 				if id == "" || strings.HasPrefix(id, "custom_model_") {
 					continue
 				}
-				out = append(out, Model{ID: id, Name: text(md["display_name"]), Native: md})
+				out = append(out, Model{
+					ID:        id,
+					Name:      text(md["display_name"]),
+					Context:   firstPositive(number(md["context_window"]), number(md["max_input_tokens"]), number(object(md["context_window_tokens"])["dev"])),
+					MaxOutput: firstPositive(number(md["max_output_tokens"]), number(md["max_tokens"])),
+					Native:    md,
+				})
 			}
 		}
 		return out, nil
@@ -222,7 +228,15 @@ func (t *Trae) Models(ctx context.Context, target string, c Credential) ([]Model
 			continue
 		}
 		seen[id] = true
-		out = append(out, Model{ID: id, Name: text(display["display_name"]), Tools: true, Context: number(object(md["context_window_tokens"])["dev"]), Native: md})
+		ctxObj := object(md["context_window_tokens"])
+		out = append(out, Model{
+			ID:        id,
+			Name:      text(display["display_name"]),
+			Tools:     true,
+			Context:   number(ctxObj["dev"]),
+			MaxOutput: firstPositive(number(md["max_output_tokens"]), number(md["max_tokens"]), number(ctxObj["max_output"])),
+			Native:    md,
+		})
 	}
 	return out, nil
 }

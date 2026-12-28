@@ -32,11 +32,16 @@ import (
 
 // Model 保留当前账号的目录；Tools 表示适配器支持工具协议，真实模型能力另需验收。
 type Model struct {
-	ID      string         `json:"id"`
-	Name    string         `json:"name"`
-	Tools   bool           `json:"tools"`
-	Context int64          `json:"context_window,omitempty"`
-	Native  map[string]any `json:"-"`
+	ID                 string         `json:"id"`
+	Name               string         `json:"name"`
+	Tools              bool           `json:"tools"`
+	Context            int64          `json:"context_window,omitempty"`
+	MaxOutput          int64          `json:"max_output_tokens,omitempty"`
+	SupportsReasoning  *bool          `json:"supports_reasoning,omitempty"`
+	CanDisableThinking bool           `json:"can_disable_thinking,omitempty"`
+	Efforts            []string       `json:"supported_efforts,omitempty"`
+	DefaultEffort      string         `json:"default_effort,omitempty"`
+	Native             map[string]any `json:"-"`
 }
 
 type Credential struct {

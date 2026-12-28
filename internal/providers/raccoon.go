@@ -189,12 +189,19 @@ func (r *Raccoon) Models(ctx context.Context, _ string, c Credential) ([]Model, 
 			}
 			params := object(item["params"])
 			ctxWindow := number(params["context_window"])
+			maxOut := firstPositive(number(params["max_output_tokens"]), number(params["max_tokens"]))
+			supportsReasoning, canDisable, efforts, defaultEffort := parseRaccoonThinkingMeta(item, params)
 			models = append(models, Model{
-				ID:      id,
-				Name:    display,
-				Tools:   true,
-				Context: ctxWindow,
-				Native:  item,
+				ID:                 id,
+				Name:               display,
+				Tools:              true,
+				Context:            ctxWindow,
+				MaxOutput:          maxOut,
+				SupportsReasoning:  supportsReasoning,
+				CanDisableThinking: canDisable,
+				Efforts:            efforts,
+				DefaultEffort:      defaultEffort,
+				Native:             item,
 			})
 		}
 	}
@@ -256,6 +263,65 @@ var raccoonThinkingOrder = []string{"off", "level_1", "level_2", "level_3", "lev
 
 func raccoonThinkingRank(level string) int {
 	return slices.Index(raccoonThinkingOrder, level)
+}
+
+func raccoonLevelToEffort(level string) string {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "level_1":
+		return "minimal"
+	case "level_2":
+		return "low"
+	case "level_3":
+		return "medium"
+	case "level_4":
+		return "high"
+	case "level_5":
+		return "xhigh"
+	default:
+		return ""
+	}
+}
+
+// parseRaccoonThinkingMeta 将小浣熊上游 params.raccoon_thinking 解析为网关标准思考能力元数据。
+// 与 resolveRaccoonThinkingLevel 保持严格互逆：level_1..level_5 分别对应 minimal/low/medium/high/xhigh。
+func parseRaccoonThinkingMeta(item, params map[string]any) (supportsReasoning *bool, canDisable bool, efforts []string, defaultEffort string) {
+	rt := object(params["raccoon_thinking"])
+	if rt == nil {
+		if v, ok := item["thinking"].(bool); ok {
+			return &v, false, nil, ""
+		}
+		return nil, false, nil, ""
+	}
+	managed, _ := rt["managed"].(bool)
+	supported, hasSupported := rt["supported"].(bool)
+	if !managed || !supported {
+		if hasSupported && !supported {
+			f := false
+			return &f, false, nil, ""
+		}
+		return nil, false, nil, ""
+	}
+	t := true
+	canDisable, _ = rt["can_disable"].(bool)
+	rawLevels, _ := rt["display_levels"].([]any)
+	var levels []string
+	for _, item := range rawLevels {
+		if v := strings.ToLower(strings.TrimSpace(text(object(item)["value"]))); v != "" && raccoonThinkingRank(v) > 0 && !slices.Contains(levels, v) {
+			levels = append(levels, v)
+		}
+	}
+	slices.SortFunc(levels, func(a, b string) int {
+		return raccoonThinkingRank(a) - raccoonThinkingRank(b)
+	})
+	for _, lv := range levels {
+		if eff := raccoonLevelToEffort(lv); eff != "" && !slices.Contains(efforts, eff) {
+			efforts = append(efforts, eff)
+		}
+	}
+	if def := raccoonLevelToEffort(text(rt["default_level"])); def != "" && slices.Contains(efforts, def) {
+		defaultEffort = def
+	}
+	return &t, canDisable, efforts, defaultEffort
 }
 
 // resolveRaccoonThinkingLevel 按官方 shared/client/raccoon-thinking.js 规则将

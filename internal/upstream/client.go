@@ -2247,19 +2247,21 @@ type ModelInfo struct {
 	DefaultEffort string   // reasoning.defaultEffort（新模型键）或 reasoning.effort（老模型键）；空=未返回
 
 	// 模型目录全字段（models-full-fields）：
-	Description        string   // descriptionZh 中文描述
-	Credits            string   // credits 积分倍率原文（如 "x0.05"），仅展示不参与选号
-	Tags               []string // tags 模型标签（含 badge:限时免费 等）
-	Vendor             string   // vendor 厂商标识
-	IsDefault          bool     // isDefault 是否默认模型
-	SupportsReasoning  bool     // supportsReasoning 是否支持推理
-	SupportsToolCall   bool     // supportsToolCall 是否支持工具调用
-	OnlyReasoning      bool     // onlyReasoning 是否纯推理模型
-	SupportsImages     bool     // 顶层 supportsImages（多模态能力，透出到 /v1/models）
-	MaxAllowedSize     int64    // maxAllowedSize 最大允许上下文（与 maxInputTokens 口径并列，上游各自下发）
-	CanDisableThinking bool     // reasoning.canDisableThinking：思考可关（off 档可用）
-	ReasoningEffort    string   // reasoning.effort 推理模式（与 supportedEfforts 数组不同源）
-	ReasoningSummary   string   // reasoning.summary 推理摘要模式（如 "auto"）
+	Description            string   // descriptionZh 中文描述
+	Credits                string   // credits 积分倍率原文（如 "x0.05"），仅展示不参与选号
+	Tags                   []string // tags 模型标签（含 badge:限时免费 等）
+	Vendor                 string   // vendor 厂商标识
+	IsDefault              bool     // isDefault 是否默认模型
+	SupportsReasoning      bool     // supportsReasoning 是否支持推理
+	SupportsReasoningKnown bool     // 上游显式下发了 supportsReasoning（区分已知非推理与未知）
+	SupportsToolCall       bool     // supportsToolCall 是否支持工具调用
+	OnlyReasoning          bool     // onlyReasoning 是否纯推理模型
+	SupportsImages         bool     // 顶层 supportsImages（多模态能力，透出到 /v1/models）
+	SupportsImagesKnown    bool     // 上游显式下发了 supportsImages（区分已知纯文本与未知）
+	MaxAllowedSize         int64    // maxAllowedSize 最大允许上下文（与 maxInputTokens 口径并列，上游各自下发）
+	CanDisableThinking     bool     // reasoning.canDisableThinking：思考可关（off 档可用）
+	ReasoningEffort        string   // reasoning.effort 推理模式（与 supportedEfforts 数组不同源）
+	ReasoningSummary       string   // reasoning.summary 推理摘要模式（如 "auto"）
 
 	// 优惠（modelPromotions，/v3/config data.modelPromotions）：Credits 是**牌价**
 	//（转正后基准倍率），Promo* 是当前生效的限时优惠——面板据此显示「生效价 +
@@ -2291,8 +2293,8 @@ type dynModelEntry struct {
 	MaxOutputTokens int64    `json:"maxOutputTokens"`
 	MaxAllowedSize  int64    `json:"maxAllowedSize"`
 	Disabled        bool     `json:"disabled"`
-	SupportsImages  bool     `json:"supportsImages"`
-	SupportsReason  bool     `json:"supportsReasoning"`
+	SupportsImages  *bool    `json:"supportsImages"`
+	SupportsReason  *bool    `json:"supportsReasoning"`
 	SupportsTool    bool     `json:"supportsToolCall"`
 	OnlyReasoning   bool     `json:"onlyReasoning"`
 	Reasoning       struct {
@@ -2311,26 +2313,38 @@ func (m dynModelEntry) modelInfo() ModelInfo {
 	if def == "" {
 		def = m.Reasoning.Effort
 	}
+	var supportsImages, supportsImagesKnown bool
+	if m.SupportsImages != nil {
+		supportsImages = *m.SupportsImages
+		supportsImagesKnown = true
+	}
+	var supportsReason, supportsReasonKnown bool
+	if m.SupportsReason != nil {
+		supportsReason = *m.SupportsReason
+		supportsReasonKnown = true
+	}
 	return ModelInfo{
-		ID:                 m.ID,
-		Name:               m.Name,
-		ContextWindow:      m.MaxInputTokens,
-		MaxTokens:          m.MaxOutputTokens,
-		Efforts:            m.Reasoning.SupportedEfforts,
-		DefaultEffort:      def,
-		SupportsImages:     m.SupportsImages,
-		Description:        m.Description,
-		Credits:            m.Credits,
-		Tags:               m.Tags,
-		Vendor:             m.Vendor,
-		IsDefault:          m.IsDefault,
-		SupportsReasoning:  m.SupportsReason,
-		SupportsToolCall:   m.SupportsTool,
-		OnlyReasoning:      m.OnlyReasoning,
-		MaxAllowedSize:     m.MaxAllowedSize,
-		CanDisableThinking: m.Reasoning.CanDisableThinking,
-		ReasoningEffort:    m.Reasoning.Effort,
-		ReasoningSummary:   m.Reasoning.Summary,
+		ID:                     m.ID,
+		Name:                   m.Name,
+		ContextWindow:          m.MaxInputTokens,
+		MaxTokens:              m.MaxOutputTokens,
+		Efforts:                m.Reasoning.SupportedEfforts,
+		DefaultEffort:          def,
+		SupportsImages:         supportsImages,
+		SupportsImagesKnown:    supportsImagesKnown,
+		Description:            m.Description,
+		Credits:                m.Credits,
+		Tags:                   m.Tags,
+		Vendor:                 m.Vendor,
+		IsDefault:              m.IsDefault,
+		SupportsReasoning:      supportsReason,
+		SupportsReasoningKnown: supportsReasonKnown,
+		SupportsToolCall:       m.SupportsTool,
+		OnlyReasoning:          m.OnlyReasoning,
+		MaxAllowedSize:         m.MaxAllowedSize,
+		CanDisableThinking:     m.Reasoning.CanDisableThinking,
+		ReasoningEffort:        m.Reasoning.Effort,
+		ReasoningSummary:       m.Reasoning.Summary,
 	}
 }
 

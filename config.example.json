@@ -124,6 +124,8 @@
   "model_routes": [],
   "models": {
     "hidden": [],
-    "blocked": []
+    "blocked": [],
+    "visible_mode": "all",
+    "visible": []
   }
 }

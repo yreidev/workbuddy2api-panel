@@ -379,7 +379,14 @@ func (q *Qoder) Models(ctx context.Context, target string, c Credential) ([]Mode
 		if model["enabled"] == false {
 			continue
 		}
-		out = append(out, Model{ID: key, Name: text(model["display_name"]), Tools: true, Context: number(model["max_input_tokens"]), Native: model})
+		out = append(out, Model{
+			ID:        key,
+			Name:      text(model["display_name"]),
+			Tools:     true,
+			Context:   number(model["max_input_tokens"]),
+			MaxOutput: firstPositive(number(model["max_output_tokens"]), number(model["max_tokens"])),
+			Native:    model,
+		})
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("%w（上游目录全部停用）", errQoderCatalogUnavailable)

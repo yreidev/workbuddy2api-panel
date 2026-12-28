@@ -40,7 +40,19 @@ type Snapshot struct {
 	// ChannelBlocked 渠道级禁用的模型模式表（target -> 原生模型通配模式列表，如 "workbuddy:global" -> ["gpt-*"]），
 	// 见 NormalizeChannelBlocked；nil = 无渠道级屏蔽。只读共享，不得修改。
 	ChannelBlocked map[string][]string
+	// VisibleMode 控制 GET /v1/models 的全局可见模式：ModelsVisibleWhitelist 仅展示命中 VisibleModels
+	// 的条目，空或 ModelsVisibleAll 全量展示。只控制列表展示，不拦截实际对话调用。
+	VisibleMode string
+	// VisibleModels 白名单模式下允许在 GET /v1/models 中对外展示的模型/通配模式列表（支持 * 通配，
+	// 不区分大小写，匹配最终对外 id）。只读共享，不得修改。
+	VisibleModels []string
 }
+
+// models.visible_mode 的两档（Snapshot.VisibleMode）：控制 /v1/models 列表对外展示范围。
+const (
+	ModelsVisibleAll       = "all"       // 默认：全量展示
+	ModelsVisibleWhitelist = "whitelist" // 白名单模式：仅展示命中 VisibleModels 的条目
+)
 
 // pool.cross_realm 的三档（Snapshot.CrossRealm）：不带前缀的模型名怎么在两个域之间分。
 const (
@@ -113,6 +125,54 @@ func (s Snapshot) IsChannelBlocked(target, native string) bool {
 	}
 	for _, pattern := range s.ChannelBlocked[target] {
 		if glob.Match(pattern, native) {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeVisibleMode 规整 models.visible_mode：仅认 whitelist，其余均回落 all。
+func NormalizeVisibleMode(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), ModelsVisibleWhitelist) {
+		return ModelsVisibleWhitelist
+	}
+	return ModelsVisibleAll
+}
+
+// NormalizeVisibleModels 规整 models.visible 列表：去空白、规整显式渠道前缀（如 workbuddy:cn:x → cn:x），
+// 按不区分大小写去重；空表返回 nil。裸名和路由别名原样保留。
+func NormalizeVisibleModels(visible []string) []string {
+	var out []string
+	for _, raw := range visible {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			continue
+		}
+		if target, native, explicit := targets.ParseFold(m); explicit {
+			native = strings.TrimSpace(native)
+			if native == "" {
+				continue
+			}
+			m = targets.Public(target, native)
+		}
+		if !slices.ContainsFunc(out, func(x string) bool { return strings.EqualFold(x, m) }) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// IsModelVisible 报告对外模型 id 在当前全局展示模式下是否应列在 GET /v1/models 中。
+// 非 whitelist 模式恒返回 true；whitelist 模式下空名单返回 false，其余按 * 通配不区分大小写匹配最终对外 id。
+func (s Snapshot) IsModelVisible(id string) bool {
+	if s.VisibleMode != ModelsVisibleWhitelist {
+		return true
+	}
+	if id == "" || len(s.VisibleModels) == 0 {
+		return false
+	}
+	for _, pattern := range s.VisibleModels {
+		if glob.Match(pattern, id) {
 			return true
 		}
 	}

@@ -54,6 +54,12 @@ type Config struct {
 		// 支持 * 通配、不区分大小写。该渠道下所有存量及新增账号均不接匹配模型；开启跨域负载均衡发裸名时
 		// 会自动避开被屏蔽的域。缺省为空。热生效。
 		Blocked []string `json:"blocked"`
+		// VisibleMode 控制 GET /v1/models 的全局对外展示模式："all"（缺省，全量展示）或
+		// "whitelist"（仅展示命中 models.visible 的条目）。仅控制列表展示，不拦截点名调用或路由转发。热生效。
+		VisibleMode string `json:"visible_mode"`
+		// Visible 白名单模式下允许在 GET /v1/models 中对外展示的模型或通配模式（支持 * 通配、不区分大小写，
+		// 匹配最终对外 id，含精确路由别名、跨域裸名与带渠道前缀的模型）。仅在 visible_mode="whitelist" 时生效。热生效。
+		Visible []string `json:"visible"`
 	} `json:"models"`
 
 	Panel struct {
@@ -430,6 +436,7 @@ func Default() *Config {
 	// ChatBase/BillingBase 缺省空（回落内置默认）。
 	c.Global.Enabled = true
 	c.Features.SanitizeBlacklistFingerprints = true
+	c.Models.VisibleMode = livecfg.ModelsVisibleAll
 	c.Prompt.Mode = "passthrough" // 缺省 passthrough：透传客户端原始 system（对齐上游；custom 由用户显式选择）
 	c.Pool.MaxInFlight = 3
 	// MaxInFlightGlobal 缺省 2：global 域 WAF 风控更紧，压低单号并发（WAF 403 修复
@@ -871,6 +878,9 @@ func (c *Config) normalize() error {
 	if err := c.normalizeModelsBlocked(); err != nil {
 		return err
 	}
+	if err := c.normalizeModelsVisible(); err != nil {
+		return err
+	}
 	if err := c.normalizeDNSServers(); err != nil {
 		return err
 	}
@@ -1055,6 +1065,52 @@ func (c *Config) normalizeModelsBlocked() error {
 		return fmt.Errorf("models.blocked: 最多填 %d 条", modelsBlockedMax)
 	}
 	c.Models.Blocked = out
+	return nil
+}
+
+const (
+	modelsVisibleItemMax = 128
+	modelsVisibleMax     = 500
+)
+
+func (c *Config) normalizeModelsVisible() error {
+	switch m := strings.ToLower(strings.TrimSpace(c.Models.VisibleMode)); m {
+	case "", livecfg.ModelsVisibleAll:
+		c.Models.VisibleMode = livecfg.ModelsVisibleAll
+	case livecfg.ModelsVisibleWhitelist:
+		c.Models.VisibleMode = livecfg.ModelsVisibleWhitelist
+	default:
+		return fmt.Errorf("models.visible_mode 只能是 all、whitelist，不认 %q", c.Models.VisibleMode)
+	}
+	if len(c.Models.Visible) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(c.Models.Visible))
+	for i, raw := range c.Models.Visible {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			continue
+		}
+		if strings.IndexFunc(m, unicode.IsSpace) >= 0 {
+			return fmt.Errorf("models.visible[%d]: %q 不能有空白字符", i, m)
+		}
+		if len(m) > modelsVisibleItemMax {
+			return fmt.Errorf("models.visible[%d]: %q 最长 %d 个字符", i, m, modelsVisibleItemMax)
+		}
+		if target, native, explicit := targets.ParseFold(m); explicit {
+			if strings.TrimSpace(native) == "" {
+				return fmt.Errorf("models.visible[%d]: %q 渠道前缀后缺少模型名", i, m)
+			}
+			m = targets.Public(target, native)
+		}
+		if !slices.ContainsFunc(out, func(x string) bool { return strings.EqualFold(x, m) }) {
+			out = append(out, m)
+		}
+	}
+	if len(out) > modelsVisibleMax {
+		return fmt.Errorf("models.visible: 最多填 %d 条", modelsVisibleMax)
+	}
+	c.Models.Visible = out
 	return nil
 }
 

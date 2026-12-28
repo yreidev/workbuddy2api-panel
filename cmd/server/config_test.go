@@ -1131,6 +1131,38 @@ func TestModelsBlocked(t *testing.T) {
 	}
 }
 
+// TestModelsVisible 全局对外可见模型白名单配置：模式缺省 all、规整前缀与大小写去重；非法模式或含空白/空前缀报错。
+func TestModelsVisible(t *testing.T) {
+	def, err := ParseConfig([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Models.VisibleMode != livecfg.ModelsVisibleAll || len(def.Models.Visible) != 0 {
+		t.Fatalf("默认 visible 配置异常: mode=%q list=%v", def.Models.VisibleMode, def.Models.Visible)
+	}
+	c, err := ParseConfig([]byte(`{"models":{"visible_mode":" WHITELIST ","visible":[" my-alias ","workbuddy:cn:GLM-*","cn:glm-*","global:gpt-5.5"," "]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Models.VisibleMode != livecfg.ModelsVisibleWhitelist {
+		t.Fatalf("VisibleMode=%q want whitelist", c.Models.VisibleMode)
+	}
+	want := []string{"my-alias", "cn:GLM-*", "global:gpt-5.5"}
+	if !reflect.DeepEqual(c.Models.Visible, want) {
+		t.Fatalf("Models.Visible=%v want %v", c.Models.Visible, want)
+	}
+	for raw, wantErr := range map[string]string{
+		`{"models":{"visible_mode":"deny"}}`:      "只能是 all、whitelist",
+		`{"models":{"visible":["cn:"]}}`:          "渠道前缀后缺少模型名",
+		`{"models":{"visible":["traework:cn:"]}}`: "渠道前缀后缺少模型名",
+		`{"models":{"visible":["cn:glm 5.2"]}}`:   "不能有空白字符",
+	} {
+		if _, err := ParseConfig([]byte(raw)); err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("%s: err=%v want %q", raw, err, wantErr)
+		}
+	}
+}
+
 // TestDNSServers dns_servers：去空白与空项，IP、IP:端口、IPv6 都认；写域名或端口不对在加载时报错；
 // WB2A_DNS 逗号分隔覆盖。
 func TestDNSServers(t *testing.T) {
