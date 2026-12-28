@@ -831,10 +831,12 @@ func TestEnvUpstreamGzip(t *testing.T) {
 		val  string
 		want bool
 	}{
-		{"", false},
+		{"", true},
 		{"0", false},
 		{"false", false},
 		{"off", false},
+		{"no", false},
+		{" OFF ", false},
 		{"1", true},
 		{"true", true},
 		{"on", true},

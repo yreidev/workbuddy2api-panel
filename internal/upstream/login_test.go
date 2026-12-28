@@ -109,9 +109,10 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 		if !loginDeviceUUIDRe.MatchString(devID) {
 			t.Errorf("X-Device-Id = %q，应为小写 UUID v4", devID)
 		}
+		prof := deviceProfileForSeed(devID)
 		loginWantHeader(t, h, "X-Channel-Device-Id", devID)
-		loginWantHeader(t, h, "X-Device-Name", "MacBook%20Pro")
-		loginWantHeader(t, h, "X-Client-Platform-Version", "macos/15.6")
+		loginWantHeader(t, h, "X-Device-Name", encodeDeviceNameHeader(prof.DeviceName))
+		loginWantHeader(t, h, "X-Client-Platform-Version", prof.platformVersion())
 	case loginKindToken:
 		loginWantHeaderAbsent(t, h, "Content-Type", "X-Domain", "Authorization", "X-Custom-Channel-Id", "X-Device-Token",
 			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name", "X-Client-Platform-Version")

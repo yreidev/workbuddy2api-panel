@@ -21,6 +21,7 @@ import (
 // TestEventFingerprintMacOS 公共字段的取值；官方 macOS 版没有值的字段一概不带。
 func TestEventFingerprintMacOS(t *testing.T) {
 	a := &auth.Auth{UID: "u-1", Nickname: "测试号"}
+	prof := accountDeviceProfile(a)
 	before := time.Now().UnixMilli()
 	fp := (&Client{}).desktopFingerprint(a)
 	want := map[string]any{
@@ -30,8 +31,8 @@ func TestEventFingerprintMacOS(t *testing.T) {
 		"ideName": "WorkBuddy", "ideType": "WorkBuddy", "ideVersion": "5.13.2",
 		"machineId": desktopMachineID(a), "sessionId": "",
 		"extName": "workbuddy-desktop", "extVersion": "5.13.2",
-		"os": "darwin", "arch": "arm64", "osVersion": "24.6.0",
-		"cpuModel": "Apple M2", "cpuCores": 8, "memorySize": 16,
+		"os": "darwin", "arch": "arm64", "osVersion": prof.DarwinRelease,
+		"cpuModel": prof.CPUModel, "cpuCores": prof.CPUCores, "memorySize": prof.MemoryGB,
 	}
 	for k, v := range want {
 		if fp[k] != v {
@@ -73,10 +74,11 @@ func TestReportChatActivityFingerprint(t *testing.T) {
 		t.Fatalf("body = %s err=%v", body, err)
 	}
 	ev := events[0]
+	prof := accountDeviceProfile(a)
 	for k, v := range map[string]any{
 		"eventCode": "chat_request_send", "userId": "u-active", "conversationId": "conv-1",
 		"sessionId": cliSessionID(a), "machineId": desktopMachineID(a), "os": "darwin",
-		"cpuModel": "Apple M2", "extName": "workbuddy-desktop", "username": "活跃号",
+		"osVersion": prof.DarwinRelease, "cpuModel": prof.CPUModel, "extName": "workbuddy-desktop", "username": "活跃号",
 		"reportDelay": float64(eventReportDelay), "agentType": "conversation",
 	} {
 		if ev[k] != v {

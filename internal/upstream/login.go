@@ -204,7 +204,7 @@ func (c *Client) loginRequest(method, rawURL, realm string, kind loginKind, tok 
 	if kind == loginKindState {
 		body = bytes.NewReader([]byte("{}"))
 	}
-	req, err := http.NewRequestWithContext(withLoginRoute(context.Background(), tr.Proxy), method, rawURL, body)
+	req, err := http.NewRequestWithContext(withWorkBuddyWire(withLoginRoute(context.Background(), tr.Proxy), c.desktopWireKind(wbWireFramework)), method, rawURL, body)
 	if err != nil {
 		return nil, err
 	}
@@ -250,12 +250,13 @@ func (c *Client) loginHeaders(req *http.Request, realm string, kind loginKind, t
 		req.Header.Set("X-Custom-Channel-Id", "unknown")
 		if c.attributionClientName() != "SaaS" {
 			devID := loginDeviceID(tr)
+			prof := deviceProfileForSeed(devID)
 			req.Header.Set("X-Device-Id", devID)
 			req.Header.Set("X-Channel-Device-Id", devID)
-			if name := encodeDeviceNameHeader(loginDeviceName); name != "" {
+			if name := encodeDeviceNameHeader(prof.DeviceName); name != "" {
 				req.Header.Set("X-Device-Name", name)
 			}
-			if pv := clientPlatformVersion(); pv != "" {
+			if pv := prof.platformVersion(); pv != "" {
 				req.Header.Set("X-Client-Platform-Version", pv)
 			}
 		}

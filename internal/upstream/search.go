@@ -151,7 +151,7 @@ func (c *Client) Search(ctx context.Context, a *auth.Auth, q SearchQuery, meta C
 			},
 			GotFirstResponseByte: func() { gotFirstByte.Store(true) },
 		}
-		req, reqErr := newAccountRequest(httptrace.WithClientTrace(ctx, trace), a, http.MethodPost, targetURL, bytes.NewReader(body))
+		req, reqErr := newAccountRequest(withWorkBuddyWire(httptrace.WithClientTrace(ctx, trace), c.desktopWireKind(wbWireUndiciFetch)), a, http.MethodPost, targetURL, bytes.NewReader(body))
 		if reqErr != nil {
 			return nil, reqErr
 		}
@@ -165,7 +165,7 @@ func (c *Client) Search(ctx context.Context, a *auth.Auth, q SearchQuery, meta C
 		if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
 			return nil, fmt.Errorf("search: %w", err)
 		}
-		roundTripCloseIdle(c.HTTP.Transport)
+		closeIdleForAccount(c.HTTP.Transport, a.UID)
 		if attempt == 0 && ctx.Err() == nil && shouldRetryStaleReusedConn(err, reused.Load(), wroteOK.Load(), gotFirstByte.Load(), elapsed) {
 			log.Printf("WARN: [upstream] search acct=%s: reused idle conn failed (%s), retrying once on fresh connection",
 				logfmt.Label(a.UID, a.Nickname), logfmt.MaskIPs(err.Error()))

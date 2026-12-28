@@ -271,6 +271,116 @@ func TestChatStreamRetriesStaleReusedConn(t *testing.T) {
 			t.Fatalf("应重新建立第二条连接：accepted=%d", got)
 		}
 	})
+
+	t.Run("生产 routedTransport（ProfileWorkBuddy + req 线序栈）复用已关空闲连接发 64 KiB POST 自动重拨成功且保持线序", func(t *testing.T) {
+		t.Cleanup(func() { SetTLSMimic(true) })
+		SetTLSMimic(true)
+
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		defer ln.Close()
+
+		var accepted atomic.Int32
+		firstConnClosed := make(chan struct{})
+		secondConnHeader := make(chan []string, 1)
+		done := make(chan struct{})
+		defer close(done)
+
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				n := accepted.Add(1)
+				go func(c net.Conn, idx int32) {
+					defer c.Close()
+					br := bufio.NewReader(c)
+					if idx == 2 {
+						_, _ = br.ReadString('\n')
+						var lines []string
+						var cl int
+						for {
+							line, err := br.ReadString('\n')
+							if err != nil {
+								return
+							}
+							line = strings.TrimRight(line, "\r\n")
+							if line == "" {
+								break
+							}
+							lines = append(lines, line)
+							if strings.HasPrefix(line, "Content-Length:") {
+								_, _ = fmt.Sscanf(strings.TrimPrefix(line, "Content-Length:"), "%d", &cl)
+							}
+						}
+						if cl > 0 {
+							_, _ = io.CopyN(io.Discard, br, int64(cl))
+						}
+						secondConnHeader <- lines
+					} else {
+						req, err := http.ReadRequest(br)
+						if err != nil {
+							return
+						}
+						_, _ = io.Copy(io.Discard, req.Body)
+						_ = req.Body.Close()
+					}
+					body := "data: [DONE]\n\n"
+					_, _ = fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\nConnection: keep-alive\r\n\r\n%s", len(body), body)
+					if idx == 1 {
+						select {
+						case <-time.After(30 * time.Millisecond):
+						case <-done:
+							return
+						}
+						_ = c.Close()
+						close(firstConnClosed)
+						return
+					}
+					<-done
+				}(conn, n)
+			}
+		}()
+
+		routes := newRouteTable(newTransport(nil))
+		rt := routedTransport{routes}
+		defer rt.CloseIdleConnections()
+
+		c := &Client{
+			ChatHTTP:       &http.Client{Transport: rt},
+			GlobalEnabled:  true,
+			ChatBaseGlobal: "http://" + ln.Addr().String(),
+			routes:         routes,
+		}
+
+		rc1, st1, _, err := c.ChatStreamContext(context.Background(), globalAcct, reqBody, "", ChatMeta{})
+		if err != nil || st1 != http.StatusOK {
+			t.Fatalf("第一次请求失败：status=%d err=%v", st1, err)
+		}
+		_, _ = io.Copy(io.Discard, rc1)
+		_ = rc1.Close()
+
+		<-firstConnClosed
+
+		bigBody := []byte(`{"model":"deepseek-v4.1-flash-sg","stream":true,"messages":[{"role":"user","content":"` + strings.Repeat("x", 64*1024) + `"}]}`)
+		rc2, st2, _, err := c.ChatStreamContext(context.Background(), globalAcct, bigBody, "", ChatMeta{})
+		if err != nil || st2 != http.StatusOK {
+			t.Fatalf("WorkBuddy 线序栈大正文重拨应成功：status=%d err=%v", st2, err)
+		}
+		_, _ = io.Copy(io.Discard, rc2)
+		_ = rc2.Close()
+
+		if got := accepted.Load(); got < 2 {
+			t.Fatalf("应重新建立第二条连接：accepted=%d", got)
+		}
+		wire := <-secondConnHeader
+		if len(wire) < 2 || wire[len(wire)-1] != "Connection: keep-alive" || !strings.HasPrefix(wire[len(wire)-2], "Host:") {
+			t.Fatalf("重拨后的 WorkBuddy 线序尾部异常：%v", wire[max(0, len(wire)-4):])
+		}
+	})
 }
 
 func TestSearchRetriesStaleReusedConn(t *testing.T) {

@@ -437,17 +437,24 @@ type rtReq struct {
 func (r rtReq) RoundTrip(*http.Request) (*http.Response, error) { return r.rt.RoundTrip(r.req) }
 
 // TestRouteTable 线路的 Transport 按「代理地址 + 钉的 IP」复用；一小时没用的在建新线路时清掉；代理地址
-// 坏了按不能出站处理。
+// 坏了按不能出站处理。关闭 tls_fingerprint 时默认线路回落标准库 base。
 func TestRouteTable(t *testing.T) {
+	t.Cleanup(func() { SetTLSMimic(true) })
+	SetTLSMimic(true)
 	routes := newRouteTable(newTransport(nil))
-	if tr, _ := routes.transport("", ""); tr != routes.base {
-		t.Fatal("默认线路就是 base")
+	def1, _ := routes.transport("", "")
+	def2, _ := routes.transport("", "")
+	if def1 != def2 {
+		t.Fatal("默认线路应复用同一个 Transport")
+	}
+	if _, ok := def1.(*profileHTTP2); !ok {
+		t.Fatalf("开启 tls_fingerprint 时默认线路应启用 WorkBuddy 线序 Transport，实际 %T", def1)
 	}
 	p1, _ := routes.transport("http://h:1", "")
 	p1b, _ := routes.transport("http://h:1", "")
 	pin, _ := routes.transport("", "192.0.2.1")
 	pin2, _ := routes.transport("http://h:1", "192.0.2.1")
-	if p1 != p1b || p1 == pin || pin == pin2 || len(routes.cache) != 3 {
+	if p1 != p1b || p1 == def1 || p1 == pin || pin == pin2 || len(routes.cache) != 4 {
 		t.Fatal("同一条线路应复用，不同的分开")
 	}
 	if _, err := routes.transport("ftp://h:1", ""); err == nil {
@@ -461,6 +468,12 @@ func TestRouteTable(t *testing.T) {
 	if _, err := routes.transport("http://h:2", ""); err != nil || len(routes.cache) != 1 {
 		t.Fatalf("一小时没用的应清掉: %d", len(routes.cache))
 	}
+	// 关闭 tls_fingerprint 时默认线路直接回落标准库 base，无需重启。
+	SetTLSMimic(false)
+	if tr, _ := routes.transport("", ""); tr != routes.base {
+		t.Fatal("关闭 tls_fingerprint 时默认线路应回落标准库 base")
+	}
+	SetTLSMimic(true)
 	router := &fakeRouter{accounts: map[string]string{"u1": "px1"}, proxies: map[string]string{"px1": "ftp://bad"}}
 	routes.router = router
 	req, _ := newAccountRequest(context.Background(), &auth.Auth{UID: "u1"}, http.MethodGet, "http://upstream.test/", nil)
@@ -552,8 +565,14 @@ func TestRouteClientSettings(t *testing.T) {
 		t.Fatal("SetHeaderTimeout 应同时改线路的 Transport")
 	}
 	(&Client{}).SetHeaderTimeout(time.Second) // 零值 Client 不炸
-	if tr, _ := c.routes.transport("http://h:1", ""); tr.ResponseHeaderTimeout != 7*time.Second {
-		t.Fatal("新线路从 base 克隆，超时一样")
+	tr, _ := c.routes.transport("http://h:1", "")
+	if pt, ok := tr.(*profileHTTP2); !ok || pt.ResponseHeaderTimeout != 7*time.Second {
+		t.Fatalf("新线路从 base 克隆，超时一样: %T", tr)
+	}
+	// 已缓存的线路在 SetHeaderTimeout 后也应同步更新。
+	c.SetHeaderTimeout(11 * time.Second)
+	if pt := tr.(*profileHTTP2); pt.ResponseHeaderTimeout != 11*time.Second {
+		t.Fatalf("已缓存线路应同步更新 ResponseHeaderTimeout，实际 %v", pt.ResponseHeaderTimeout)
 	}
 	if c.EnvProxyURL() != "" || c.viaEnvProxy(&auth.Auth{UID: "u1"}, "wb.tencentbuddy.com") {
 		t.Fatal("没设环境变量的代理")
@@ -586,5 +605,126 @@ func TestRouteClientSettings(t *testing.T) {
 	}
 	if (&proxyDialError{errors.New("z")}).Error() != "z" || !errors.Is(&proxyDialError{context.Canceled}, context.Canceled) {
 		t.Fatal("proxyDialError 文案、拆包不对（调用方取消时原样返回，要认得出 context.Canceled）")
+	}
+}
+
+// TestRouteAccountConnectionPoolIsolation 验证 WorkBuddy 按账号 UID 隔离 TCP/TLS keep-alive 连接池：
+//   - 同一账号在直连或同一代理上连续发请求可正常复用长连接；
+//   - 不同账号即使共用直连出口或同一代理，绝不共享同一底层 TCP socket；
+//   - 关闭 tls_fingerprint 回落标准库时仍保持按号隔离；
+//   - 单号传输故障触发 closeIdleForAccount 只清该号空闲连接，不打断其他健康账号的复用；
+//   - 超过 routeCacheMax 时按 LRU 淘汰最久未用条目，且按号池上限被收紧。
+func TestRouteAccountConnectionPoolIsolation(t *testing.T) {
+	t.Cleanup(func() { SetTLSMimic(true) })
+	SetTLSMimic(true)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, r.RemoteAddr)
+	}))
+	defer srv.Close()
+
+	send := func(rt http.RoundTripper, a *auth.Auth) string {
+		t.Helper()
+		req, err := newAccountRequest(context.Background(), a, http.MethodGet, srv.URL+"/ping", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("RoundTrip(%s): %v", a.UID, err)
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	routes := newRouteTable(newTransport(nil))
+	rt := routedTransport{routes}
+	defer rt.CloseIdleConnections()
+
+	acctA := &auth.Auth{UID: "acct-iso-a"}
+	acctB := &auth.Auth{UID: "acct-iso-b"}
+
+	a1 := send(rt, acctA)
+	a2 := send(rt, acctA)
+	b1 := send(rt, acctB)
+	b2 := send(rt, acctB)
+
+	if a1 != a2 {
+		t.Fatalf("同一账号 A 应复用自己的 keep-alive 连接：%q vs %q", a1, a2)
+	}
+	if b1 != b2 {
+		t.Fatalf("同一账号 B 应复用自己的 keep-alive 连接：%q vs %q", b1, b2)
+	}
+	if a1 == b1 {
+		t.Fatalf("不同账号 A/B 绝不能共享同一条 TCP 连接：%q", a1)
+	}
+
+	// 单号清池只断开 A 的空闲连接，不影响 B 的长连接复用。
+	closeIdleForAccount(rt, acctA.UID)
+	a3 := send(rt, acctA)
+	b3 := send(rt, acctB)
+	if a3 == a1 {
+		t.Fatalf("按号清池后账号 A 应重拨新连接：old=%q new=%q", a1, a3)
+	}
+	if b3 != b1 {
+		t.Fatalf("清理账号 A 空闲连接不应打断账号 B 的长连接复用：old=%q new=%q", b1, b3)
+	}
+
+	// 验证按号连接池容量被收紧，且 SetHeaderTimeout 同步到所有按号缓存条目。
+	trA, err := routes.transportForAccount("", "", acctA.UID, ProfileWorkBuddy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ptA, ok := trA.(*profileHTTP2)
+	if !ok {
+		t.Fatalf("期望 *profileHTTP2，实际 %T", trA)
+	}
+	if ptA.MaxIdleConns != perAccountMaxIdleConns || ptA.MaxIdleConnsPerHost != perAccountMaxIdleConnsPerHost {
+		t.Fatalf("按号连接池上限未收紧: MaxIdleConns=%d PerHost=%d", ptA.MaxIdleConns, ptA.MaxIdleConnsPerHost)
+	}
+	c := &Client{routes: routes}
+	c.SetHeaderTimeout(13 * time.Second)
+	if ptA.ResponseHeaderTimeout != 13*time.Second {
+		t.Fatalf("SetHeaderTimeout 未同步到按号缓存条目: %v", ptA.ResponseHeaderTimeout)
+	}
+
+	// 关闭 tls_fingerprint 回落标准库时仍保持按号隔离。
+	SetTLSMimic(false)
+	pa1 := send(rt, acctA)
+	pb1 := send(rt, acctB)
+	if pa1 == pb1 {
+		t.Fatalf("关闭 tls_fingerprint 时不同账号仍应隔离 TCP 连接：%q", pa1)
+	}
+	SetTLSMimic(true)
+
+	// 验证超过 routeCacheMax 时按 LRU 淘汰最久未用的条目。
+	oldCap := routeCacheMax
+	routeCacheMax = 2
+	t.Cleanup(func() { routeCacheMax = oldCap })
+	lruRoutes := newRouteTable(newTransport(nil))
+	defer (routedTransport{lruRoutes}).CloseIdleConnections()
+
+	_, _ = lruRoutes.transportForAccount("", "", "u-old", ProfileWorkBuddy)
+	time.Sleep(5 * time.Millisecond)
+	_, _ = lruRoutes.transportForAccount("", "", "u-mid", ProfileWorkBuddy)
+	time.Sleep(5 * time.Millisecond)
+	// 再次触碰 u-old，使 u-mid 成为最久未用条目。
+	_, _ = lruRoutes.transportForAccount("", "", "u-old", ProfileWorkBuddy)
+	time.Sleep(5 * time.Millisecond)
+	_, _ = lruRoutes.transportForAccount("", "", "u-new", ProfileWorkBuddy)
+
+	lruRoutes.mu.Lock()
+	gotLen := len(lruRoutes.cache)
+	_, hasOld := lruRoutes.cache[routeKey{account: "u-old", profile: ProfileWorkBuddy}]
+	_, hasMid := lruRoutes.cache[routeKey{account: "u-mid", profile: ProfileWorkBuddy}]
+	_, hasNew := lruRoutes.cache[routeKey{account: "u-new", profile: ProfileWorkBuddy}]
+	lruRoutes.mu.Unlock()
+	if gotLen != 2 || !hasOld || hasMid || !hasNew {
+		t.Fatalf("LRU 淘汰异常: len=%d hasOld=%v hasMid=%v hasNew=%v", gotLen, hasOld, hasMid, hasNew)
 	}
 }

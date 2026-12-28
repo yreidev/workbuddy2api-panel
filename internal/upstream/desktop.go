@@ -85,10 +85,11 @@ func desktopBuild(a *auth.Auth) (commit string, releaseDate int64) {
 // desktopBase 桌面端 /v2/report 与 user-asset 走 chatBase（国内版 www.workbuddy.cn）。
 func (c *Client) desktopBase(a *auth.Auth) string { return c.chatBase(a) }
 
-// 上报事件里的设备信息按 macOS 版官方客户端（对照的两个安装包都是 darwin-arm64；用户 10-20
+// 上报事件里的设备信息按 macOS 版官方客户端（对照的安装包都是 darwin-arm64；用户 10-20
 // 定按 macOS 对齐）。官方由事件处理器从本机取（os.platform()、arch()、release()、cpus()、
-// totalmem()），网关挑一台常见配置：Apple M2、8 核、16 GB、macOS 15.6（Darwin 24.6.0）。
-// macOS 版官方拿不到 qimei36（见 docs/official-client.md#登录），事件里不带。
+// totalmem()），网关按每个账号的稳定设备标识确定性派生一台真实的 Apple Silicon Mac 配置
+// （见 device_profile.go）；下方常量作为空种子兜底基准（Apple M2、8 核、16 GB、macOS 15.6 /
+// Darwin 24.6.0）。macOS 版官方拿不到 qimei36（见 docs/official-client.md#登录），事件里不带。
 const (
 	deviceOS               = "darwin"
 	deviceArch             = "arm64"
@@ -99,23 +100,17 @@ const (
 	deviceMemoryGB         = 16
 )
 
-// clientPlatformVersion 复刻官方 5.14.x device-report 提供者的 X-Client-Platform-Version
-// （格式 `<os>/<ver>`，macOS 为 `macos/15.6`，与上方 macOS 15.6 设备画像同源）。
-func clientPlatformVersion() string {
-	p := clientPlatform(deviceOS)
-	if p == "" || deviceOSProductVersion == "" {
-		return ""
-	}
-	return p + "/" + deviceOSProductVersion
-}
-
 // eventReportDelay 官方上报服务攒 2 秒发一批（FIRE_DELAY），发送时按 now - timestamp 算
 // reportDelay；网关立即发，把 timestamp 往前推同样的时长。
 const eventReportDelay = 2000
 
 // deviceDigest 由 uid 与用途稳定派生的摘要：同一账号每次相同，模拟固定设备。
 func deviceDigest(a *auth.Auth, salt string) []byte {
-	sum := sha256.Sum256([]byte(salt + ":" + a.UID))
+	uid := ""
+	if a != nil {
+		uid = a.UID
+	}
+	sum := sha256.Sum256([]byte(salt + ":" + uid))
 	return sum[:16]
 }
 
@@ -124,9 +119,18 @@ func formatUUID(b []byte) string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
+// uuid36Re 标准 36 位小写 UUID（8-4-4-4-12），用于判断持久化 device_id 能否直接作为 macOS IOPlatformUUID 大写形式。
+var uuid36Re = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 // desktopMachineID 桌面端的 machineId：官方 macOS 版取 ioreg 的 IOPlatformUUID（machineIdSync），
-// 是大写的 UUID。
+// 是大写的 UUID。若凭证已落盘 36 位 UUID 形态的 device_id（登录 /auth/state 时生成并持久化），
+// 直接取其大写形式以与 X-Device-Id（IOPlatformUUID.toLowerCase()）严格同源；缺失时按 UID 稳定派生。
 func desktopMachineID(a *auth.Auth) string {
+	if a != nil {
+		if id := strings.ToLower(strings.TrimSpace(a.DeviceIDValue())); uuid36Re.MatchString(id) {
+			return strings.ToUpper(id)
+		}
+	}
 	return strings.ToUpper(formatUUID(deviceDigest(a, "machine")))
 }
 
@@ -207,6 +211,7 @@ func rendererEvent(ev DesktopEvent) DesktopEvent {
 func (c *Client) eventFingerprint(a *auth.Auth, sessionID string) map[string]any {
 	ver := c.clientVersion(a)
 	commit, released := desktopBuild(a)
+	prof := accountDeviceProfile(a)
 	fp := map[string]any{
 		"timestamp":    time.Now().UnixMilli() - eventReportDelay,
 		"reportDelay":  eventReportDelay,
@@ -226,10 +231,10 @@ func (c *Client) eventFingerprint(a *auth.Auth, sessionID string) map[string]any
 		"extVersion":   ver,
 		"os":           deviceOS,
 		"arch":         deviceArch,
-		"osVersion":    deviceOSRelease,
-		"cpuModel":     deviceCPUModel,
-		"cpuCores":     deviceCPUCores,
-		"memorySize":   deviceMemoryGB,
+		"osVersion":    prof.DarwinRelease,
+		"cpuModel":     prof.CPUModel,
+		"cpuCores":     prof.CPUCores,
+		"memorySize":   prof.MemoryGB,
 	}
 	if a.IsEnterprise() {
 		fp["enterpriseId"] = a.EnterpriseID
@@ -268,7 +273,7 @@ func (c *Client) ReportDesktopEvent(a *auth.Auth, events ...DesktopEvent) error 
 		return err
 	}
 	doOnce := func() (string, error) {
-		req, err := newAccountRequest(context.Background(), a, http.MethodPost, c.desktopBase(a)+desktopReportPath, bytes.NewReader(raw))
+		req, err := newAccountRequest(withWorkBuddyWire(context.Background(), c.desktopWireKind(wbWireFramework)), a, http.MethodPost, c.desktopBase(a)+desktopReportPath, bytes.NewReader(raw))
 		if err != nil {
 			return "", err
 		}
@@ -401,7 +406,7 @@ func (c *Client) SetAppearanceTheme(a *auth.Auth, resourceKey string) error {
 	if err != nil {
 		return err
 	}
-	req, err := newAccountRequest(context.Background(), a, http.MethodPost, c.desktopBase(a)+desktopAppearanceSet, bytes.NewReader(raw))
+	req, err := newAccountRequest(withWorkBuddyWire(context.Background(), c.desktopWireKind(wbWireFramework)), a, http.MethodPost, c.desktopBase(a)+desktopAppearanceSet, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
@@ -437,7 +442,7 @@ func (c *Client) AppearanceThemes(a *auth.Auth) ([]AppearanceTheme, error) {
 	if err != nil {
 		return nil, err
 	}
-	req, err := newAccountRequest(context.Background(), a, http.MethodPost, c.desktopBase(a)+desktopAppearanceResources, bytes.NewReader(raw))
+	req, err := newAccountRequest(withWorkBuddyWire(context.Background(), c.desktopWireKind(wbWireFramework)), a, http.MethodPost, c.desktopBase(a)+desktopAppearanceResources, bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -541,7 +546,7 @@ func (c *Client) ReportWebEvent(a *auth.Auth, eventCode, pageURL, elementID, ele
 		return err
 	}
 	build := func() (*http.Request, error) {
-		req, err := newAccountRequest(context.Background(), a, http.MethodPost, c.webBase(a)+"/v2/report", bytes.NewReader(raw))
+		req, err := newAccountRequest(withWorkBuddyWire(context.Background(), wbWireBrowser), a, http.MethodPost, c.webBase(a)+"/v2/report", bytes.NewReader(raw))
 		if err != nil {
 			return nil, err
 		}
@@ -755,7 +760,7 @@ func (c *Client) marketExpertList(a *auth.Auth, expertType, keyword string, page
 	if err != nil {
 		return nil, err
 	}
-	req, err := newAccountRequest(context.Background(), a, http.MethodPost, c.chatBase(a)+"/portal/operation-platform/market/expert/list", bytes.NewReader(raw))
+	req, err := newAccountRequest(withWorkBuddyWire(context.Background(), c.desktopWireKind(wbWireFramework)), a, http.MethodPost, c.chatBase(a)+"/portal/operation-platform/market/expert/list", bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}

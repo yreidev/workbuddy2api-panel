@@ -237,7 +237,7 @@
 | `WB2A_STATE_FILE` | `state_file` |
 | `WB2A_DNS` | `dns_servers`（逗号分隔，如 `223.5.5.5,119.29.29.29`） |
 | `WB2A_DEBUG` | `debug`（布尔，`1` 开 / `0` 关） |
-| `WB2A_UPSTREAM_GZIP` | 只能用环境变量设置（`1`/`true`/`on`/`yes` 开，默认关）：出站对话请求体 gzip（`Content-Encoding: gzip`，仅官方入口且 body ≥ 64KB、压缩后确实变小时启用；自定义中转与无压缩收益时自动回退明文）。对应官方国内版内置 CLI 的 `RequestBodyGzip`；网关侧真实账号在线接受度待灰度验证（未确认），默认关闭 |
+| `WB2A_UPSTREAM_GZIP` | 只能用环境变量设置（默认开；设为 `0`/`false`/`off`/`no` 关闭）：出站对话请求体 gzip（`Content-Encoding: gzip`，对齐官方 5.13.2 / 5.13.4 内置 CLI 的 `RequestBodyGzip`，两域官方入口非空 POST 均启用、无最小字节阈值；跳过自定义中转与 `client_name="SaaS"` 旧行为，压缩出错或上游以 `415` / `400(11101)` 拒收时自动回退明文重试一次；两域真实线上接受度待 `beta` 验证，未确认） |
 | `WB2A_SOFT_RATE` / `WB2A_SOFT_RATE_MAX` | `cooldown.soft_rate` / `cooldown.soft_rate_max` |
 | `WB2A_TIMEOUT_SECONDS` | `upstream.timeout_seconds` |
 | `WB2A_HEADER_TIMEOUT_SECONDS` | `upstream.header_timeout_seconds` |

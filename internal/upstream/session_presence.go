@@ -88,14 +88,16 @@ func (c *Client) sessionPresenceHeaders(req *http.Request, a *auth.Auth, withDev
 	c.injectClientIdentity(req, a)
 	c.injectDeviceToken(req, a)
 	if withDeviceReport && c.attributionClientName() != "SaaS" {
-		if devID := AccountDeviceID(a); devID != "" {
+		devID := AccountDeviceID(a)
+		prof := deviceProfileForSeed(devID)
+		if devID != "" {
 			req.Header.Set("X-Device-Id", devID)
 			req.Header.Set("X-Channel-Device-Id", devID)
 		}
-		if name := encodeDeviceNameHeader(loginDeviceName); name != "" {
+		if name := encodeDeviceNameHeader(prof.DeviceName); name != "" {
 			req.Header.Set("X-Device-Name", name)
 		}
-		if pv := clientPlatformVersion(); pv != "" {
+		if pv := prof.platformVersion(); pv != "" {
 			req.Header.Set("X-Client-Platform-Version", pv)
 		}
 	}
@@ -132,7 +134,7 @@ func (c *Client) doSessionRequest(ctx context.Context, a *auth.Auth, method, pat
 	reqCtx, cancel := withBoundedTimeout(ctx, timeout)
 	defer cancel()
 
-	req, err := newAccountRequest(reqCtx, a, method, c.chatBase(a)+path, nil)
+	req, err := newAccountRequest(withWorkBuddyWire(reqCtx, c.desktopWireKind(wbWireAxiosDirect)), a, method, c.chatBase(a)+path, nil)
 	if err != nil {
 		return 0, nil, err
 	}

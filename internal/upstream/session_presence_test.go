@@ -49,10 +49,11 @@ func TestReportSessionHeadersAndEmptyBody(t *testing.T) {
 	loginWantHeader(t, r.header, "X-Client-Platform", "macos")
 	loginWantHeader(t, r.header, "X-Client-Product", "WorkBuddy")
 	loginWantHeader(t, r.header, "X-Device-Token", "v3:test-token")
+	wantProf := accountDeviceProfile(a)
 	loginWantHeader(t, r.header, "X-Device-Id", "11111111-2222-4333-8444-555555555555")
 	loginWantHeader(t, r.header, "X-Channel-Device-Id", "11111111-2222-4333-8444-555555555555")
-	loginWantHeader(t, r.header, "X-Device-Name", "MacBook%20Pro")
-	loginWantHeader(t, r.header, "X-Client-Platform-Version", "macos/15.6")
+	loginWantHeader(t, r.header, "X-Device-Name", encodeDeviceNameHeader(wantProf.DeviceName))
+	loginWantHeader(t, r.header, "X-Client-Platform-Version", wantProf.platformVersion())
 	if id := r.header.Get("X-Request-ID"); len(id) != 32 {
 		t.Errorf("X-Request-ID = %q, want 32 hex", id)
 	}
@@ -204,7 +205,9 @@ func TestLoginAuthStateWithDeviceReusesID(t *testing.T) {
 		t.Fatalf("LoginDeviceID = %q, want %q", got, wantID)
 	}
 	h := f.seen()[0].header
+	wantProf := deviceProfileForSeed(wantID)
 	loginWantHeader(t, h, "X-Device-Id", wantID)
 	loginWantHeader(t, h, "X-Channel-Device-Id", wantID)
-	loginWantHeader(t, h, "X-Client-Platform-Version", "macos/15.6")
+	loginWantHeader(t, h, "X-Device-Name", encodeDeviceNameHeader(wantProf.DeviceName))
+	loginWantHeader(t, h, "X-Client-Platform-Version", wantProf.platformVersion())
 }

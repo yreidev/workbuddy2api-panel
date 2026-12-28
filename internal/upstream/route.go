@@ -27,6 +27,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -93,6 +94,18 @@ func withLoginRoute(ctx context.Context, proxy string) context.Context {
 // routeIdle 多久没用的线路在建新线路时清掉（代理删了、改了地址以后留下的）。
 const routeIdle = time.Hour
 
+// routeCacheMax 线路缓存最大条目数：按号隔离连接池后，防止大账号池或反复更换代理导致 Transport
+// 无限增长；超限时按最近使用时间（LRU）淘汰并关闭淘汰条目的空闲连接（不影响在途请求）。
+// 包级变量便于单测调小验证。
+var routeCacheMax = 512
+
+// perAccountMaxIdleConns / perAccountMaxIdleConnsPerHost 按账号隔离的独立 Transport 连接池上限：
+// 单账号仅需维持少量并发长连接（对话 + 后台心跳/额度），避免大账号池下空闲 socket 线性膨胀。
+const (
+	perAccountMaxIdleConns        = 16
+	perAccountMaxIdleConnsPerHost = 6
+)
+
 // routeTable 各条线路的 Transport。由 newRouteTable 建。
 type routeTable struct {
 	// base 默认线路（环境变量里的代理或直连）；别的线路从它克隆，超时、连接池参数一样。
@@ -104,10 +117,13 @@ type routeTable struct {
 	sessionPressure sessionMemoryPressure
 }
 
-// routeKey 一条线路：代理地址（空为直连）和钉的 IP（空为不钉）。
+// routeKey 一条线路：代理地址（空为直连）、钉的 IP（空为不钉）、WorkBuddy 账号 UID（按号隔离
+// TCP/TLS 连接池，空表示未标号/登录/非 WorkBuddy 平台）、平台身份与是否回落标准库（仅 WorkBuddy）。
 type routeKey struct {
 	proxy, ip string
+	account   string
 	profile   ClientProfile
+	plain     bool
 }
 
 type routeEntry struct {
@@ -131,11 +147,21 @@ func (c *Client) SetRouter(r Router) {
 }
 
 // SetHeaderTimeout 设聊天 SSE 首字节前的超时：HeaderTimeout 和各条线路 Transport 的
-// ResponseHeaderTimeout。在发出第一个请求之前调用。
+// ResponseHeaderTimeout。在发出第一个请求之前调用，并同步更新已缓存线路。
 func (c *Client) SetHeaderTimeout(d time.Duration) {
 	c.HeaderTimeout = d
 	if c.routes != nil {
+		c.routes.mu.Lock()
 		c.routes.base.ResponseHeaderTimeout = d
+		for _, e := range c.routes.cache {
+			switch tr := e.tr.(type) {
+			case *http.Transport:
+				tr.ResponseHeaderTimeout = d
+			case *profileHTTP2:
+				tr.ResponseHeaderTimeout = d
+			}
+		}
+		c.routes.mu.Unlock()
 	}
 }
 
@@ -235,6 +261,43 @@ func (pt pinnedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return pt.t.roundTrip(req, pt.ip)
 }
 
+// CloseIdleConnections 清掉钉到同一 IP 的空闲连接。
+func (pt pinnedTransport) CloseIdleConnections() {
+	pt.t.closeIdleMatching(func(k routeKey) bool { return k.ip == pt.ip })
+}
+
+func (t *routeTable) closeIdleMatching(match func(routeKey) bool) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k, e := range t.cache {
+		if match(k) {
+			roundTripCloseIdle(e.tr)
+		}
+	}
+}
+
+// closeIdleForAccount 在单个 WorkBuddy 账号遇到传输层故障时仅清理该账号自己的空闲连接，
+// 避免连累同一网关内其他健康账号的 keep-alive 连接池；非按号路由的 Transport 回落全量清池。
+func closeIdleForAccount(rt http.RoundTripper, uid string) {
+	uid = strings.TrimSpace(uid)
+	if uid == "" {
+		roundTripCloseIdle(rt)
+		return
+	}
+	switch tr := rt.(type) {
+	case routedTransport:
+		tr.t.closeIdleMatching(func(k routeKey) bool { return k.account == uid })
+		return
+	case pinnedTransport:
+		tr.t.closeIdleMatching(func(k routeKey) bool { return k.account == uid && k.ip == tr.ip })
+		return
+	}
+	roundTripCloseIdle(rt)
+}
+
 // roundTrip 按请求标的线路发出去，ip 非空时钉到这个 IP。号的代理连不上的错误包成 RouteError，见文件头。
 func (t *routeTable) roundTrip(req *http.Request, ip string) (*http.Response, error) {
 	id, name, proxyURL, err := t.resolve(req.Context())
@@ -242,7 +305,13 @@ func (t *routeTable) roundTrip(req *http.Request, ip string) (*http.Response, er
 		return nil, &RouteError{Proxy: name, Blocked: true, Err: err}
 	}
 	profile := ClientProfileFromContext(req.Context())
-	tr, err := t.transportForProfile(proxyURL, ip, profile)
+	account := ""
+	if profile == ProfileWorkBuddy {
+		if ref, ok := req.Context().Value(routeCtxKey{}).(routeRef); ok {
+			account = strings.TrimSpace(ref.uid)
+		}
+	}
+	tr, err := t.transportForAccount(proxyURL, ip, account, profile)
 	if err != nil {
 		return nil, &RouteError{Proxy: name, Blocked: true, Err: err}
 	}
@@ -280,22 +349,26 @@ func (t *routeTable) resolve(ctx context.Context) (id, name, url string, err err
 }
 
 // transport 一条线路的 Transport，建过的复用；建新的时顺手清掉一小时没用过的。
-func (t *routeTable) transport(proxyURL, ip string) (*http.Transport, error) {
-	rt, err := t.transportForProfile(proxyURL, ip, ProfileWorkBuddy)
-	if err != nil {
-		return nil, err
-	}
-	return rt.(*http.Transport), nil
+func (t *routeTable) transport(proxyURL, ip string) (http.RoundTripper, error) {
+	return t.transportForAccount(proxyURL, ip, "", ProfileWorkBuddy)
 }
 
 func (t *routeTable) transportForProfile(proxyURL, ip string, profile ClientProfile) (http.RoundTripper, error) {
-	if proxyURL == "" && ip == "" && profile == ProfileWorkBuddy {
+	return t.transportForAccount(proxyURL, ip, "", profile)
+}
+
+func (t *routeTable) transportForAccount(proxyURL, ip, account string, profile ClientProfile) (http.RoundTripper, error) {
+	if profile != ProfileWorkBuddy {
+		account = ""
+	}
+	plain := profile == ProfileWorkBuddy && !TLSMimicEnabled()
+	if proxyURL == "" && ip == "" && account == "" && plain {
 		return t.base, nil
 	}
 	now := time.Now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	key := routeKey{proxy: proxyURL, ip: ip, profile: profile}
+	key := routeKey{proxy: proxyURL, ip: ip, account: account, profile: profile, plain: plain}
 	if e := t.cache[key]; e != nil {
 		e.used = now
 		return e.tr, nil
@@ -312,10 +385,34 @@ func (t *routeTable) transportForProfile(proxyURL, ip string, profile ClientProf
 		}
 		tr = proxyTransport(t.base, &outboundProxy{url: u}, ip)
 	}
+	if account != "" {
+		if tr.MaxIdleConns == 0 || tr.MaxIdleConns > perAccountMaxIdleConns {
+			tr.MaxIdleConns = perAccountMaxIdleConns
+		}
+		if tr.MaxIdleConnsPerHost == 0 || tr.MaxIdleConnsPerHost > perAccountMaxIdleConnsPerHost {
+			tr.MaxIdleConnsPerHost = perAccountMaxIdleConnsPerHost
+		}
+	}
 	for k, e := range t.cache {
 		if now.Sub(e.used) > routeIdle {
 			roundTripCloseIdle(e.tr)
 			delete(t.cache, k)
+		}
+	}
+	if routeCacheMax > 0 {
+		for len(t.cache) >= routeCacheMax {
+			var oldestKey routeKey
+			var oldestEntry *routeEntry
+			for k, e := range t.cache {
+				if oldestEntry == nil || e.used.Before(oldestEntry.used) {
+					oldestKey, oldestEntry = k, e
+				}
+			}
+			if oldestEntry == nil {
+				break
+			}
+			roundTripCloseIdle(oldestEntry.tr)
+			delete(t.cache, oldestKey)
 		}
 	}
 	var rt http.RoundTripper = tr
@@ -328,6 +425,8 @@ func (t *routeTable) transportForProfile(proxyURL, ip string, profile ClientProf
 			}
 			rt = profileTransport
 		}
+	} else if !plain {
+		rt = newProfileHTTP2(tr, ProfileWorkBuddy)
 	}
 	t.cache[key] = &routeEntry{tr: rt, used: now}
 	return rt, nil

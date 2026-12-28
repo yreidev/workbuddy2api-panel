@@ -713,9 +713,11 @@ type Client struct {
 	// 面板保存配置热改，与 SanitizeFingerprints 同样用 atomic.Bool。
 	ModelOptimization atomic.Bool
 
-	// UpstreamGzip 出站 chat 请求体 gzip（Content-Encoding: gzip，仅官方入口且 body >= upGzipMinBytes、
-	// 压缩后确实变小时启用；自定义中转与无压缩收益的请求自动回退明文）。对应官方国内版内置 CLI 的
-	// RequestBodyGzip；网关默认关闭，由 env WB2A_UPSTREAM_GZIP=1 开启（cmd/server 启动时置位）供灰度验证。
+	// UpstreamGzip 出站 chat 请求体 gzip 压缩（Content-Encoding: gzip），对齐官方 5.13.2 / 5.13.4
+	// 内置 CLI 的 GzipRequestProcessor（两域 productFeatures.RequestBodyGzip 均为 true，无最小字节阈值）：
+	// 仅面向官方 WorkBuddy 入口且非 client_name="SaaS" 旧行为、非空 POST 正文时启用；自定义中转自动跳过，
+	// 压缩出错或上游以 415 / 400(11101 gzip 无法解析) 拒收时自动回退明文重试一次。
+	// cmd/server 启动时由 envUpstreamGzip() 置位（默认开启，可设 WB2A_UPSTREAM_GZIP=0/false/off 关闭）。
 	UpstreamGzip atomic.Bool
 
 	// OnEarning 领到积分时调用（签到、领奖、补偿、旅行、新手礼包、连登兑换，见 earning.go）；nil = 不记。
@@ -1572,7 +1574,7 @@ func (c *Client) refreshTokenOnce(a *auth.Auth) error {
 		ctx, cancel = context.WithTimeout(ctx, refreshIOTimeout)
 		defer cancel()
 	}
-	req, err := newAccountRequest(ctx, a, http.MethodPost, endpoint, bytes.NewReader([]byte("{}")))
+	req, err := newAccountRequest(withWorkBuddyWire(ctx, c.desktopWireKind(wbWireFramework)), a, http.MethodPost, endpoint, bytes.NewReader([]byte("{}")))
 	if err != nil {
 		return err
 	}
@@ -1926,7 +1928,7 @@ func (c *Client) refreshAccountCheck(ctx context.Context, base string, global bo
 	if global {
 		path = "/v2/plugin/accounts"
 	}
-	req, err := newAccountRequest(ctx, a, http.MethodGet, base+path, nil)
+	req, err := newAccountRequest(withWorkBuddyWire(ctx, c.desktopWireKind(wbWireFramework)), a, http.MethodGet, base+path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -2023,23 +2025,17 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 		prepared = ensureConsoleSystem(prepared)
 	}
 	base := c.chatBase(a)
-	// 出站长 body 的 gzip 压缩（UpstreamGzip 开关 + env WB2A_UPSTREAM_GZIP=1 才开）：
-	// 对齐官方 GzipRequestProcessor，仅面向官方 WorkBuddy 入口生效（跳过自定义中转），
-	// 且仅在 body >= upGzipMinBytes、压缩后确实变小时发送 Content-Encoding: gzip；
-	// 压缩出错或无收益时自动回退明文。默认关，灰度验证用。
+	// 出站对话正文 gzip 压缩（对齐官方 5.13.2 / 5.13.4 内置 CLI 的 GzipRequestProcessor）：
+	// 两域 productFeatures.RequestBodyGzip 均为 true 且无最小字节阈值；仅面向官方 WorkBuddy 入口
+	// 且非 client_name="SaaS" 旧行为、非空正文时执行，跳过自定义中转；压缩出错或上游明确拒收 gzip 时回退明文。
 	sendBody := prepared
 	gzEncoded := false
-	if c.UpstreamGzip.Load() && isOfficialChatOrigin(base) && len(prepared) >= upGzipMinBytes {
+	if c.UpstreamGzip.Load() && c.attributionClientName() != "SaaS" && isOfficialChatOrigin(base) && len(prepared) > 0 {
 		gzStart := time.Now()
 		if gz, gzErr := gzipBytes(prepared); gzErr == nil {
-			if len(gz) < len(prepared) {
-				sendBody, gzEncoded = gz, true
-				debuglog.Printf("[upstream] chat gzip acct=%s: %dB→%dB in %s",
-					logfmt.Label(a.UID, a.Nickname), len(prepared), len(gz), time.Since(gzStart).Round(time.Millisecond))
-			} else {
-				debuglog.Printf("[upstream] chat gzip acct=%s: skipped (no gain %dB→%dB in %s)",
-					logfmt.Label(a.UID, a.Nickname), len(prepared), len(gz), time.Since(gzStart).Round(time.Millisecond))
-			}
+			sendBody, gzEncoded = gz, true
+			debuglog.Printf("[upstream] chat gzip acct=%s: %dB→%dB in %s",
+				logfmt.Label(a.UID, a.Nickname), len(prepared), len(gz), time.Since(gzStart).Round(time.Millisecond))
 		} else {
 			log.Printf("WARN: [upstream] chat gzip acct=%s: %v（回退明文）", logfmt.Label(a.UID, a.Nickname), gzErr)
 		}
@@ -2061,16 +2057,45 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 
 	// 选入口：前门熔断器关着发 chatBase，打开时可能直接发备用入口（见 failover.go）。
 	plan := c.chatFailoverPlan(a, base)
-	if !plan.active {
-		first := c.chatStreamOnce(ctx, a, plan.firstBase, header, sendBody, nil)
-		return first.rc, first.status, first.body, first.err
+	sendOnce := func(hdr http.Header, payload []byte) (io.ReadCloser, int, []byte, error) {
+		if !plan.active {
+			first := c.chatStreamOnce(ctx, a, plan.firstBase, hdr, payload, nil)
+			return first.rc, first.status, first.body, first.err
+		}
+		// 国内版可信前门：在入口与地址之间按官方规则切换（见 failover.go）。
+		return c.chatStreamWithFailover(ctx, a, plan, hdr, payload)
 	}
-	// 国内版可信前门：在入口与地址之间按官方规则切换（见 failover.go）。
-	return c.chatStreamWithFailover(ctx, a, plan, header, sendBody)
+	rc, status, respBody, err = sendOnce(header, sendBody)
+	if gzEncoded && isGzipRejectedResponse(status, respBody) {
+		if rc != nil {
+			_ = rc.Close()
+		}
+		log.Printf("WARN: [upstream] chat gzip acct=%s origin=%s rejected (http %d), retrying once in plaintext",
+			logfmt.Label(a.UID, a.Nickname), failoverOrigin(base), status)
+		plainHeader := header.Clone()
+		plainHeader.Del("Content-Encoding")
+		return sendOnce(plainHeader, prepared)
+	}
+	return rc, status, respBody, err
 }
 
-// upGzipMinBytes 出站 chat body 走 gzip 的最小字节数：小包压缩收益抵不过 CPU/头部开销。
-const upGzipMinBytes = 64 << 10
+// isGzipRejectedResponse 判定上游是否明确拒绝了 Content-Encoding: gzip 压缩体：
+// HTTP 415 Unsupported Media Type，或 HTTP 400 + ErrBadParams 且响应提示把 gzip 魔数 0x1f 送进了 JSON 解析器。
+// 这类错误发生在模型路由与推理之前，安全重试一次明文不会造成重复扣费。
+func isGzipRejectedResponse(status int, body []byte) bool {
+	if status == http.StatusUnsupportedMediaType {
+		return true
+	}
+	if status != http.StatusBadRequest || len(body) == 0 {
+		return false
+	}
+	s := string(body)
+	if Classify(status, s) != ErrBadParams {
+		return false
+	}
+	lower := strings.ToLower(s)
+	return strings.Contains(lower, `\x1f`) || strings.Contains(lower, "\x1f") || strings.Contains(lower, "gzip")
+}
 
 // isOfficialChatOrigin 报告对话目标 origin 是否为官方 WorkBuddy 入口（国内主/备选/备用入口
 // 或国际版默认入口）。对齐官方 GzipRequestProcessor：配置自定义中转时跳过请求体 gzip，
@@ -2144,7 +2169,7 @@ func (c *Client) chatStreamOnce(ctx context.Context, a *auth.Auth, origin string
 			},
 			GotFirstResponseByte: func() { gotFirstByte.Store(true) },
 		}
-		req, err := newAccountRequest(httptrace.WithClientTrace(reqCtx, trace), a, http.MethodPost, origin+chatCompletionsPath, bytes.NewReader(prepared))
+		req, err := newAccountRequest(withWorkBuddyWire(httptrace.WithClientTrace(reqCtx, trace), c.desktopWireKind(wbWireChat)), a, http.MethodPost, origin+chatCompletionsPath, bytes.NewReader(prepared))
 		if err != nil {
 			cancel()
 			return chatOnceResult{err: err}
@@ -2163,10 +2188,10 @@ func (c *Client) chatStreamOnce(ctx context.Context, a *auth.Auth, origin string
 				log.Printf("WARN: [upstream] chat_stream acct=%s: request canceled by caller: %v", logfmt.Label(a.UID, a.Nickname), err)
 				return chatOnceResult{err: err}
 			}
-			// 传输层失败 → 清空所用 Transport 的空闲连接（连接层加固）：失败连接可能仍
+			// 传输层失败 → 清空所用 Transport 中当前账号的空闲连接（连接层加固）：失败连接可能仍
 			// 留在空闲池里，下一个请求会继续捡到它——仅靠 IdleConnTimeout 等过期
-			// 不够，主动清池才断根。
-			roundTripCloseIdle(hc.Transport)
+			// 不够，主动清池才断根，同时不连累其他健康账号的连接池。
+			closeIdleForAccount(hc.Transport, a.UID)
 			if attempt == 0 && ctx.Err() == nil && shouldRetryStaleReusedConn(err, reused.Load(), wroteOK.Load(), gotFirstByte.Load(), elapsed) {
 				log.Printf("WARN: [upstream] chat_stream acct=%s: reused idle conn failed (%s), retrying once on fresh connection",
 					logfmt.Label(a.UID, a.Nickname), logfmt.MaskIPs(err.Error()))
@@ -2472,7 +2497,7 @@ func (c *Client) fetchEnterpriseModels(a *auth.Auth) ([]ModelInfo, error) {
 		endpoint := c.chatBase(a) + fmt.Sprintf(enterpriseModelsPath, url.PathEscape(a.EnterpriseID))
 		ctx, cancel := context.WithTimeout(context.Background(), enterpriseModelsTimeout)
 		defer cancel()
-		req, err := newAccountRequest(ctx, a, http.MethodGet, endpoint, nil)
+		req, err := newAccountRequest(withWorkBuddyWire(ctx, c.desktopWireKind(wbWireFramework)), a, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return 0, nil, "", err
 		}
@@ -2897,7 +2922,7 @@ func (c *Client) configFetchOnce(a *auth.Auth, base string, rt http.RoundTripper
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	req, err := newAccountRequest(ctx, a, http.MethodGet, base+"/v3/config", nil)
+	req, err := newAccountRequest(withWorkBuddyWire(ctx, c.desktopWireKind(wbWireFramework)), a, http.MethodGet, base+"/v3/config", nil)
 	if err != nil {
 		return configAttempt{err: err}
 	}

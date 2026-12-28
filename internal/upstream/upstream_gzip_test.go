@@ -9,7 +9,6 @@ import (
 	"compress/gzip"
 	"context"
 	"io"
-	"math/rand/v2"
 	"net/http"
 	"strings"
 	"testing"
@@ -44,18 +43,11 @@ func TestGzipBytesRoundTrip(t *testing.T) {
 	}
 }
 
-// TestChatStreamContextUpstreamGzip 验证出站 gzip 触发边界：官方入口大包压缩、自定义中转跳过、
-// 小包跳过、压缩后未变小时回退明文、开关关闭不压。
+// TestChatStreamContextUpstreamGzip 验证出站 gzip 触发边界（对齐官方 5.13.2 / 5.13.4 GzipRequestProcessor）：
+// 两域官方入口大小正文均压缩（无 64KB 阈值），自定义中转、client_name=SaaS 与开关关闭不压。
 func TestChatStreamContextUpstreamGzip(t *testing.T) {
 	largeBody := []byte(`{"model":"glm-5.2","messages":[{"role":"user","content":"` + strings.Repeat("长上下文文本<tag>&ok ", 5000) + `"}]}`)
 	smallBody := []byte(`{"model":"glm-5.2","messages":[{"role":"user","content":"hi"}]}`)
-	// 非 JSON 伪随机字节（>= 64KB）：prepareChatBody 原样透传，gzip BestSpeed 必然膨胀。
-	rng := rand.New(rand.NewPCG(1, 2))
-	incompressible := make([]byte, upGzipMinBytes+4096)
-	for i := range incompressible {
-		incompressible[i] = byte(rng.UintN(256))
-	}
-	incompressible[0] = 'X' // 明确非 JSON 对象，避免偶发首字节为 '{'
 
 	cnAcct := &auth.Auth{UID: "u-cn", AccessToken: "at-cn"}
 	globalAcct := &auth.Auth{UID: "u-gl", AccessToken: "at-gl", Domain: "www.workbuddy.ai"}
@@ -63,6 +55,7 @@ func TestChatStreamContextUpstreamGzip(t *testing.T) {
 	cases := []struct {
 		name       string
 		enable     bool
+		clientName string
 		baseCN     string
 		baseGlobal string
 		globalOn   bool
@@ -70,13 +63,14 @@ func TestChatStreamContextUpstreamGzip(t *testing.T) {
 		body       []byte
 		wantGzip   bool
 	}{
-		{"官方国内入口大包启用gzip", true, cnProductEndpoint, "", false, cnAcct, largeBody, true},
-		{"官方国际入口大包启用gzip", true, cnProductEndpoint, "", true, globalAcct, largeBody, true},
-		{"自定义国内中转跳过gzip", true, "https://relay.example.com", "", false, cnAcct, largeBody, false},
-		{"自定义国际中转跳过gzip", true, cnProductEndpoint, "https://relay-gl.example.com", true, globalAcct, largeBody, false},
-		{"小于64KB跳过gzip", true, cnProductEndpoint, "", false, cnAcct, smallBody, false},
-		{"不可压缩数据回退明文", true, cnProductEndpoint, "", false, cnAcct, incompressible, false},
-		{"默认关闭不压", false, cnProductEndpoint, "", false, cnAcct, largeBody, false},
+		{"官方国内入口大包启用gzip", true, "", cnProductEndpoint, "", false, cnAcct, largeBody, true},
+		{"官方国内入口小包同样启用gzip", true, "", cnProductEndpoint, "", false, cnAcct, smallBody, true},
+		{"官方国际入口大包启用gzip", true, "", cnProductEndpoint, "", true, globalAcct, largeBody, true},
+		{"官方国际入口小包同样启用gzip", true, "", cnProductEndpoint, "", true, globalAcct, smallBody, true},
+		{"自定义国内中转跳过gzip", true, "", "https://relay.example.com", "", false, cnAcct, largeBody, false},
+		{"自定义国际中转跳过gzip", true, "", cnProductEndpoint, "https://relay-gl.example.com", true, globalAcct, largeBody, false},
+		{"SaaS旧行为跳过gzip", true, "SaaS", cnProductEndpoint, "", false, cnAcct, largeBody, false},
+		{"关闭开关不压", false, "", cnProductEndpoint, "", false, cnAcct, largeBody, false},
 	}
 
 	for _, tc := range cases {
@@ -88,6 +82,7 @@ func TestChatStreamContextUpstreamGzip(t *testing.T) {
 				BillingBaseCN:  tc.baseCN,
 				ChatBaseGlobal: tc.baseGlobal,
 				GlobalEnabled:  tc.globalOn,
+				ClientName:     tc.clientName,
 				HTTP: &http.Client{Transport: gzipRTFunc(func(r *http.Request) (*http.Response, error) {
 					gotEncoding = r.Header.Get("Content-Encoding")
 					b, err := io.ReadAll(r.Body)
@@ -122,11 +117,8 @@ func TestChatStreamContextUpstreamGzip(t *testing.T) {
 				if err != nil {
 					t.Fatalf("读取解压 body 失败: %v", err)
 				}
-				if len(gotBody) >= len(plain) {
-					t.Fatalf("启用 gzip 时出站大小应小于明文: gz=%d plain=%d", len(gotBody), len(plain))
-				}
-				if !bytes.Contains(plain, []byte("长上下文文本<tag>&ok")) {
-					t.Fatalf("解压后缺少原消息内容")
+				if !bytes.Contains(plain, []byte(`"model":"glm-5.2"`)) {
+					t.Fatalf("解压后缺少原消息内容: %s", string(plain))
 				}
 			} else {
 				if gotEncoding != "" {
@@ -134,6 +126,95 @@ func TestChatStreamContextUpstreamGzip(t *testing.T) {
 				}
 				if len(gotBody) == 0 {
 					t.Fatalf("出站明文 body 不应为空")
+				}
+			}
+		})
+	}
+}
+
+// TestChatStreamContextGzipPlaintextFallback 验证上游明确拒收 gzip（415 或 400+11101 '\x1f'）时
+// 自动回退明文重试一次；普通业务 400（非 gzip 拒收）绝不重复发送。
+func TestChatStreamContextGzipPlaintextFallback(t *testing.T) {
+	cnAcct := &auth.Auth{UID: "u-cn-fb", AccessToken: "at-cn"}
+	reqBody := []byte(`{"model":"glm-5.2","messages":[{"role":"user","content":"hi"}]}`)
+
+	cases := []struct {
+		name       string
+		firstCode  int
+		firstBody  string
+		wantRetry  bool
+		wantStatus int
+	}{
+		{
+			name:       "HTTP 415 拒收 gzip 自动回退明文成功",
+			firstCode:  http.StatusUnsupportedMediaType,
+			firstBody:  `{"code":415,"msg":"unsupported content-encoding"}`,
+			wantRetry:  true,
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "HTTP 400 11101 invalid character x1f 自动回退明文成功",
+			firstCode:  http.StatusBadRequest,
+			firstBody:  `{"code":11101,"msg":"Unmarshal chat params failed: invalid character '\\x1f' looking for beginning of value"}`,
+			wantRetry:  true,
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "普通参数错误 11101 不误触发明文重试",
+			firstCode:  http.StatusBadRequest,
+			firstBody:  `{"code":11101,"msg":"Unmarshal chat params failed: invalid character 'x'"}`,
+			wantRetry:  false,
+			wantStatus: http.StatusBadRequest,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			var encodings []string
+			c := &Client{
+				ChatBaseCN:    cnProductEndpoint,
+				BillingBaseCN: cnProductEndpoint,
+				HTTP: &http.Client{Transport: gzipRTFunc(func(r *http.Request) (*http.Response, error) {
+					calls++
+					encodings = append(encodings, r.Header.Get("Content-Encoding"))
+					raw, _ := io.ReadAll(r.Body)
+					if calls == 1 {
+						if r.Header.Get("Content-Encoding") != "gzip" || len(raw) < 2 || raw[0] != 0x1f || raw[1] != 0x8b {
+							t.Fatalf("首轮应发标准 gzip 魔数正文，got enc=%q len=%d", r.Header.Get("Content-Encoding"), len(raw))
+						}
+						return &http.Response{
+							StatusCode: tc.firstCode,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(tc.firstBody)),
+						}, nil
+					}
+					if r.Header.Get("Content-Encoding") != "" || !bytes.Contains(raw, []byte(`"model":"glm-5.2"`)) {
+						t.Fatalf("回退重发应为明文 JSON，got enc=%q body=%q", r.Header.Get("Content-Encoding"), string(raw))
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body:       io.NopCloser(strings.NewReader("data: [DONE]\n\n")),
+					}, nil
+				})},
+			}
+			c.UpstreamGzip.Store(true)
+
+			rc, status, _, err := c.ChatStreamContext(context.Background(), cnAcct, reqBody, "", ChatMeta{})
+			if rc != nil {
+				_ = rc.Close()
+			}
+			if status != tc.wantStatus {
+				t.Fatalf("status=%d want %d (err=%v)", status, tc.wantStatus, err)
+			}
+			if tc.wantRetry {
+				if err != nil || calls != 2 || encodings[0] != "gzip" || encodings[1] != "" {
+					t.Fatalf("回退重发异常: err=%v calls=%d encodings=%v", err, calls, encodings)
+				}
+			} else {
+				if err == nil || calls != 1 {
+					t.Fatalf("不应触发明文重发: err=%v calls=%d", err, calls)
 				}
 			}
 		})

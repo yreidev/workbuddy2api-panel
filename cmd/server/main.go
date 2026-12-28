@@ -1129,13 +1129,13 @@ func mergedJSON(m map[string]any) []byte {
 	return b
 }
 
-// envUpstreamGzip 出站 chat 请求体 gzip 压缩开关：WB2A_UPSTREAM_GZIP=1/true/on 开启（默认关）。
-// 官方内置 CLI 的 RequestBodyGzip 自 5.9.3 起默认开启、上游接受 gzip 请求体；这是灰度验证用的
-// 环境变量开关，不走 config.json（面板无需暴露）。
+// envUpstreamGzip 出站 chat 请求体 gzip 压缩开关：对齐官方 5.13.2 / 5.13.4 内置 CLI 的
+// RequestBodyGzip（两域均为 true、无最小字节阈值），默认开启；显式设 WB2A_UPSTREAM_GZIP=0/false/off/no
+// 可随时关闭回退明文。不走 config.json（面板无需暴露）。
 func envUpstreamGzip() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("WB2A_UPSTREAM_GZIP"))) {
-	case "1", "true", "on", "yes":
-		return true
+	case "0", "false", "off", "no":
+		return false
 	}
-	return false
+	return true
 }

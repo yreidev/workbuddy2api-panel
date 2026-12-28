@@ -98,6 +98,10 @@ func (b *ttnetUploadBody) Read(p []byte) (int, error) {
 
 func newProfileHTTP2(base *http.Transport, profile ClientProfile) *profileHTTP2 {
 	tr := req.NewTransport().DisableAutoDecode()
+	if profile == ProfileWorkBuddy {
+		// WorkBuddy 官方桌面端走 HTTP/1.1（Electron 37 / Node 22），强制 HTTP/1.1 绝不探测或升级 h2/h3。
+		tr.EnableForceHTTP1()
+	}
 	// 代理在 DialContext 里建隧道，不能再读取环境代理或让库另走一条线路。
 	tr.Proxy = nil
 	tr.DialContext = base.DialContext
@@ -227,6 +231,9 @@ func (p *profileHTTP2) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err := prepareProfileUpload(r, p.profile); err != nil {
 		return nil, err
 	}
+	if p.profile == ProfileWorkBuddy {
+		workbuddyHeaderOrder(r, p.DisableKeepAlives)
+	}
 	if p.profile == ProfileQoder {
 		qoderHeaderOrder(r)
 	}
@@ -293,9 +300,11 @@ func (p *profileHTTP2) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	resp, err := p.Transport.RoundTrip(r)
-	var timeout net.Error
-	if errors.As(err, &timeout) && timeout.Timeout() && !errors.Is(err, context.DeadlineExceeded) {
-		return nil, fmt.Errorf("客户端 %d 的出站请求超时: %w", p.profile, errors.Join(err, context.DeadlineExceeded))
+	if p.profile != ProfileWorkBuddy {
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() && !errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("客户端 %d 的出站请求超时: %w", p.profile, errors.Join(err, context.DeadlineExceeded))
+		}
 	}
 	if err == nil && p.profile == ProfileTraeCode && resp.ProtoMajor == 2 && resp.ContentLength == 0 {
 		// 官方原生桥在 Content-Length 为零时直接完成，不启动 Cronet 正文读取。
