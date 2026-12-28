@@ -25,6 +25,7 @@ h1:JTfaJFkTFAfrG0r1mB6NkkAG+rx+DU8a0UctB0RR8yU=
 - `read_headers.go` 在 Chromium 解码路径按已到达片段交付 HEADERS／CONTINUATION，确定的 HPACK 错误无需等待余下物理帧；合法片段仍等完整 payload、padding 与逻辑头块结束。未完整 Huffman 字符串复用原实现检查非法前缀，保留截断 EOF。连接空闲回收先禁止复用，等待已投递任务与控制帧排空后关闭；活动请求保持。依据与边界见[半帧记录](../../../docs/official-client.md#hpack-半帧的提前解码与错误2026-11-18)。
 - Chromium 响应字段按已采官方聚合器校验，非法字段或头列表越限只重置单流并继续 HPACK 状态；合法额外伪字段与 trailers、信息响应及状态整数范围按各自处理阶段校准。读取错误先排入 RST 再通知请求，清理用同一标记去重。普通 req decoder 和响应路径保留原策略。[47 类官方矩阵及限制](../../../docs/official-client.md#响应头语义聚合限制与流错误2026-11-18)。
 - Chromium 响应正文按实际 DATA／END_STREAM 交付，保留 Content-Length 元数据，移除这条路径继承的 Go 截断／提前结束长度检查；普通路径继续检查。`101` 按官方非 WebSocket 事务层转换为默认 200，后续头块仍作为 trailers；平台原生桥的零长度消费差异在网关 profile 中处理。[37 类生命周期矩阵与采样边界](../../../docs/official-client.md#信息响应结束与-content-length2026-11-18)。
+- HTTP/1.1 线序与原始大小写增强：修复 `internal/header/sort.go` 中未列出头与有序表下标碰撞导致的非严格弱序问题（有序头排前且重复声明以首次位置为准，未列出头按小写键确定性排后）；对 `Accept-Encoding`、`User-Agent`、`Connection`、`Range`、`Expect` 改为大小写不敏感查找与去重，避免小写头触发重复 `Accept-Encoding: gzip` 或泄漏默认 `req/v3` `User-Agent`；补齐排序写头分支的错误返回检查；新增可选 `HeaderCaseKey`（`"__header_case__"`，不写出到线上）用于按需覆写系统生成头（`Host`、`Content-Length`、`Transfer-Encoding`、`Connection`）的线上大小写，不影响未设置该键的既有调用方。
 
 路径和超大字段设置按官方样本为三条 Trae profile 开启。表大小设置只为已取得对应样本的 Work／Auth 开启；TTNet 本次收到大小变更后仍使用原表，未判作小表兼容通过。伪头顺序固定为 `:method,:authority,:scheme,:path`，因此编码器会在路径前写出待处理的表大小更新。连续请求、表大小变更及来源边界见 [HPACK 专项记录](../../../docs/upstream-req-hpack-alignment.md)。
 

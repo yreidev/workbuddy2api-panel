@@ -101,6 +101,7 @@ var reqWriteExcludeHeader = map[string]bool{
 	"Trailer":                  true,
 	header.HeaderOderKey:       true,
 	header.PseudoHeaderOderKey: true,
+	header.HeaderCaseKey:       true,
 }
 
 // requestMethodUsuallyLacksBody reports whether the given request
@@ -121,8 +122,8 @@ func requestMethodUsuallyLacksBody(method string) bool {
 // requiresHTTP1 reports whether this request requires being sent on
 // an HTTP/1 connection.
 func requestRequiresHTTP1(r *http.Request) bool {
-	return hasToken(r.Header.Get("Connection"), "upgrade") &&
-		ascii.EqualFold(r.Header.Get("Upgrade"), "websocket")
+	return hasToken(headerGetCI(r.Header, "Connection"), "upgrade") &&
+		ascii.EqualFold(headerGetCI(r.Header, "Upgrade"), "websocket")
 }
 
 func isReplayable(r *http.Request) bool {
@@ -142,12 +143,12 @@ func isReplayable(r *http.Request) bool {
 }
 
 func reqExpectsContinue(r *http.Request) bool {
-	return hasToken(headerGet(r.Header, "Expect"), "100-continue")
+	return hasToken(headerGetCI(r.Header, "Expect"), "100-continue")
 }
 
 func reqWantsClose(r *http.Request) bool {
 	if r.Close {
 		return true
 	}
-	return hasToken(headerGet(r.Header, "Connection"), "close")
+	return hasToken(headerGetCI(r.Header, "Connection"), "close")
 }

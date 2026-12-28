@@ -58,6 +58,38 @@ func headerHas(h http.Header, key string) bool {
 	return ok
 }
 
+// headerLookupCI looks up key case-insensitively (canonical fast path first),
+// returning the actual map key stored in h and its values.
+func headerLookupCI(h http.Header, key string) (string, []string, bool) {
+	if h == nil {
+		return "", nil, false
+	}
+	if v, ok := h[key]; ok {
+		return key, v, true
+	}
+	for k, v := range h {
+		if strings.EqualFold(k, key) {
+			return k, v, true
+		}
+	}
+	return "", nil, false
+}
+
+func headerGetCI(h http.Header, key string) string {
+	_, v, ok := headerLookupCI(h, key)
+	if ok && len(v) > 0 {
+		return v[0]
+	}
+	return ""
+}
+
+func isHeaderExcluded(exclude map[string]bool, key string) bool {
+	if exclude == nil {
+		return false
+	}
+	return exclude[key] || exclude[http.CanonicalHeaderKey(key)]
+}
+
 // sortedKeyValues returns h's keys sorted in the returned kvs
 // slice. The headerSorter used to sort is also returned, for possible
 // return to headerSorterCache.
@@ -68,7 +100,7 @@ func headerSortedKeyValues(h http.Header, exclude map[string]bool) (kvs []header
 	}
 	kvs = hs.kvs[:0]
 	for k, vv := range h {
-		if !exclude[k] {
+		if !isHeaderExcluded(exclude, k) {
 			kvs = append(kvs, header.KeyValues{Key: k, Values: vv})
 		}
 	}
@@ -87,7 +119,7 @@ func headerWriteSubset(h http.Header, exclude map[string]bool, writeHeader func(
 	if sort {
 		kvs = make([]header.KeyValues, 0, len(h))
 		for k, v := range h {
-			if !exclude[k] {
+			if !isHeaderExcluded(exclude, k) {
 				kvs = append(kvs, header.KeyValues{Key: k, Values: v})
 			}
 		}

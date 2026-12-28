@@ -251,7 +251,7 @@ func (t *transferWriter) shouldSendContentLength() bool {
 }
 
 func (t *transferWriter) writeHeader(writeHeader func(key string, values ...string) error) error {
-	if t.Close && !hasToken(headerGet(t.Header, "Connection"), "close") {
+	if t.Close && !hasToken(headerGetCI(t.Header, "Connection"), "close") {
 		err := writeHeader("Connection", "close")
 		if err != nil {
 			return err

@@ -529,6 +529,9 @@ const (
 	// PseudoHeaderOderKey is the key of pseudo header order, which specifies
 	// the order of the http2 and http3 pseudo header.
 	PseudoHeaderOderKey = "__pseudo_header_order__"
+	// HeaderCaseKey optionally specifies exact wire casing for transport-generated
+	// HTTP/1.1 headers (e.g. "host", "content-length", "connection", "transfer-encoding").
+	HeaderCaseKey = "__header_case__"
 )
 
 // SetHeaderOrder set the order of the http header (case-insensitive).

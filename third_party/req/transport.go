@@ -3267,20 +3267,44 @@ func (pc *persistConn) writeRequest(r *http.Request, w io.Writer, usingProxy boo
 	} else {
 		writeHeader = _writeHeader
 	}
+	var caseOverride map[string]string
+	if r.Header != nil && len(r.Header[header.HeaderCaseKey]) > 0 {
+		caseOverride = make(map[string]string, len(r.Header[header.HeaderCaseKey]))
+		for _, raw := range r.Header[header.HeaderCaseKey] {
+			if raw != "" {
+				caseOverride[http.CanonicalHeaderKey(raw)] = raw
+			}
+		}
+	}
+	wireName := func(key string) string {
+		if caseOverride != nil {
+			if raw, ok := caseOverride[http.CanonicalHeaderKey(key)]; ok {
+				return raw
+			}
+		}
+		return key
+	}
+
 	// Header lines
-	err = writeHeader("Host", host)
+	err = writeHeader(wireName("Host"), host)
 	if err != nil {
 		return err
 	}
 
 	// Use the defaultUserAgent unless the Header contains one, which
 	// may be blank to not send the header.
+	userAgentKey := "User-Agent"
 	userAgent := header.DefaultUserAgent
-	if headerHas(r.Header, "User-Agent") {
-		userAgent = r.Header.Get("User-Agent")
+	if k, vv, ok := headerLookupCI(r.Header, "User-Agent"); ok {
+		userAgentKey = k
+		if len(vv) > 0 {
+			userAgent = vv[0]
+		} else {
+			userAgent = ""
+		}
 	}
 	if userAgent != "" {
-		err = writeHeader("User-Agent", userAgent)
+		err = writeHeader(wireName(userAgentKey), userAgent)
 		if err != nil {
 			return err
 		}
@@ -3291,7 +3315,9 @@ func (pc *persistConn) writeRequest(r *http.Request, w io.Writer, usingProxy boo
 	if err != nil {
 		return err
 	}
-	err = tw.writeHeader(writeHeader)
+	err = tw.writeHeader(func(key string, values ...string) error {
+		return writeHeader(wireName(key), values...)
+	})
 	if err != nil {
 		return err
 	}
@@ -3311,7 +3337,9 @@ func (pc *persistConn) writeRequest(r *http.Request, w io.Writer, usingProxy boo
 	if sort { // sort and write headers
 		header.SortKeyValues(kvs, r.Header[header.HeaderOderKey])
 		for _, kv := range kvs {
-			_writeHeader(kv.Key, kv.Values...)
+			if err = _writeHeader(kv.Key, kv.Values...); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -3496,8 +3524,8 @@ func (pc *persistConn) roundTrip(req *transportRequest) (resp *http.Response, er
 	// requested it.
 	requestedGzip := false
 	if !pc.t.DisableCompression &&
-		req.Header.Get("Accept-Encoding") == "" &&
-		req.Header.Get("Range") == "" &&
+		headerGetCI(req.Header, "Accept-Encoding") == "" &&
+		headerGetCI(req.Header, "Range") == "" &&
 		req.Method != "HEAD" {
 		// Request gzip only, not deflate. Deflate is ambiguous and
 		// not as universally supported anyway.

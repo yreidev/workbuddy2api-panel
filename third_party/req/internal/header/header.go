@@ -19,6 +19,7 @@ const (
 	Authorization        = "Authorization"
 	HeaderOderKey        = "__header_order__"
 	PseudoHeaderOderKey  = "__pseudo_header_order__"
+	HeaderCaseKey        = "__header_case__"
 )
 
 var reqWriteExcludeHeader = map[string]bool{
@@ -38,6 +39,7 @@ var reqWriteExcludeHeader = map[string]bool{
 	// Ignore header order keys which is only used internally.
 	HeaderOderKey:       true,
 	PseudoHeaderOderKey: true,
+	HeaderCaseKey:       true,
 }
 
 func IsExcluded(key string) bool {

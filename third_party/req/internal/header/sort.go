@@ -7,6 +7,7 @@ package header
 import (
 	"net/textproto"
 	"sort"
+	"strings"
 )
 
 type KeyValues struct {
@@ -22,19 +23,28 @@ type sorter struct {
 func (s *sorter) Len() int      { return len(s.kvs) }
 func (s *sorter) Swap(i, j int) { s.kvs[i], s.kvs[j] = s.kvs[j], s.kvs[i] }
 func (s *sorter) Less(i, j int) bool {
-	if index, ok := s.order[textproto.CanonicalMIMEHeaderKey(s.kvs[i].Key)]; ok {
-		i = index
+	ordI, okI := s.order[textproto.CanonicalMIMEHeaderKey(s.kvs[i].Key)]
+	ordJ, okJ := s.order[textproto.CanonicalMIMEHeaderKey(s.kvs[j].Key)]
+	if okI && okJ {
+		return ordI < ordJ
 	}
-	if index, ok := s.order[textproto.CanonicalMIMEHeaderKey(s.kvs[j].Key)]; ok {
-		j = index
+	if okI != okJ {
+		return okI
 	}
-	return i < j
+	li, lj := strings.ToLower(s.kvs[i].Key), strings.ToLower(s.kvs[j].Key)
+	if li != lj {
+		return li < lj
+	}
+	return s.kvs[i].Key < s.kvs[j].Key
 }
 
 func SortKeyValues(kvs []KeyValues, orderedKeys []string) {
-	order := make(map[string]int)
+	order := make(map[string]int, len(orderedKeys))
 	for i, key := range orderedKeys {
-		order[textproto.CanonicalMIMEHeaderKey(key)] = i
+		ck := textproto.CanonicalMIMEHeaderKey(key)
+		if _, exists := order[ck]; !exists {
+			order[ck] = i
+		}
 	}
 	s := &sorter{
 		order: order,
