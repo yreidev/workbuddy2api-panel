@@ -8,6 +8,24 @@
 
 条目按「新增 / 变更 / 弃用 / 移除 / 修复 / 安全」分组。面板的更新提醒读的就是这份文件，发版规则见[发版与版本号](releasing.md)。
 
+## [1.16.2-beta.14] - 2026-12-28
+
+预发布测试版，在 `1.16.2-beta.13` 的基础上进一步对齐 WorkBuddy 官方桌面端 `5.13.2`（国内版）／`5.13.4`（国际版）的出站协议层与防风控隔离：补齐五类官方运行时的 HTTP/1.1 头线序、原始大小写与显式 `Connection: keep-alive`，实现按账号隔离 TCP/TLS 长连接池、按账号确定性派生连贯 Apple Silicon macOS 硬件画像，并默认对齐两域官方对话正文 `Content-Encoding: gzip` 压缩（含拒收自动回退明文与环境变量开关）。本版包含未经真实账号在线回归的协议线序、连接隔池、设备画像与正文压缩改动，供 `prerelease` 通道在线验证；向下兼容 `1.16.1` 与此前 `1.16.2-beta.*`，升级后不用改配置，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.2-beta.14`（`linux/amd64` 与 `linux/arm64`），固定下载链接与 `latest` 仍指向 `1.16.1`；面板更新通道为 `prerelease` 时可检测并一键更新本版本。
+
+### 新增
+
+- **对齐 WorkBuddy 官方 HTTP/1.1 头线序、原始大小写与显式 `Connection: keep-alive`**：在 `upstream.tls_fingerprint` 开启时（默认开，支持热关回落标准库），WorkBuddy 出站链路强制 HTTP/1.1 并按对话（OpenAI SDK `7.39.0` + axios `1.16.1` + Node 22）、请求框架、后台直接 axios、Node 内置 `fetch`（undici，联网搜索与网页登录码）及官网网页／小程序五类运行时精确输出头序与大小写（还原全小写 `x-stainless-*`、`traceparent` / `b3` / `baggage`、`X-B3-TraceId` / 空值 `X-B3-ParentSpanId`、`X-Request-ID` / `X-IDE-*` 与 undici 置顶小写 `host`/`connection`，保留 `/v3/config` 的 `Connection: close` 与空体 POST 的 `Host → Connection → Content-Length: 0` 尾序）；`client_name="SaaS"` 旧行为与第三方请求保持透传，不改动 Qoder／Trae／商汤小浣熊平台传输配置（尚未经真机 MITM 与线上真实账号回归，未确认），详见[官方客户端对照](official-client.md#没对齐或没实测的)。
+- **WorkBuddy 链路按账号隔离 TCP/TLS 长连接池**：直连、共用同一代理及钉 IP 线路均按账号 UID 拆分独立 `Transport` 与 keep-alive 连接池（收紧单号空闲连接上限并增加缓存 LRU 淘汰），避免同一服务器／代理出口下多个 `X-User-Id` 在同一条 TCP 连接上交错复用；单号遇到传输层故障时仅清理该号自身空闲连接，不影响其他健康账号的长连接复用，详见[官方客户端对照](official-client.md#出站代理)。
+- **按账号确定性派生连贯 Apple Silicon macOS 硬件与系统版本画像**：以账号稳定设备标识（优先复用登录 `/auth/state` 落盘的 `device_id`，同时将其大写形式同步给 `/v2/report` 的 `machineId`）为统一种子，从 27 组真实 M1–M4 Mac 机型／核心／内存配置与 7 组真实 macOS `15.2`–`15.6.1` ↔ Darwin `24.2.0`–`24.6.0` 版本中确定性派生一致的 `X-Device-Name`、`X-Client-Platform-Version` 与上报硬件字段，消除多账号全部上报同一台 `Apple M2 / 8 核 / 16 GB / macOS 15.6` 的聚合特征，且全生命周期跨登录、会话上报与行为上报同源一致，详见[官方客户端对照](official-client.md#设备与平台)。
+
+### 变更
+
+- **默认对齐两域官方对话请求体 `Content-Encoding: gzip` 压缩**：按官方 `5.13.2` / `5.13.4` 内置 CLI 的 `GzipRequestProcessor`（两域 `productFeatures.RequestBodyGzip` 均为 `true` 且无最小字节阈值），默认对两域官方入口的非空对话 POST 启用正文 gzip 压缩并将 `Content-Encoding: gzip` 置于 `X-Agent-Purpose` 与 `traceparent` 之间（自动跳过自定义中转与 `client_name="SaaS"` 旧行为）；若上游返回 HTTP `415` 或 `400`（`11101` gzip 无法解析）则自动回退明文重试一次，并可通过环境变量 `WB2A_UPSTREAM_GZIP=0` 关闭（两域真实线上接受度待本预发布版验证，未确认），详见[配置](configuration.md#环境变量)。
+
+### 修复
+
+- **修复内置 `third_party/req` 头序排序与小写系统头写出缺陷**：修正 `SortKeyValues` 严格弱序比较器并改为大小写不敏感检查 `Accept-Encoding` / `User-Agent` / `Connection` 等协议头，避免小写头触发重复头写出或默认 UA 泄漏。
+
 ## [1.16.2-beta.13] - 2026-12-28
 
 预发布测试版，在 `1.16.2-beta.12` 的基础上修复 WorkBuddy 国际版（`www.workbuddy.ai`）因复用已关闭的 HTTP/1.1 空闲连接导致的间歇性 `503`（`write tcp ...: use of closed network connection`，[#44](https://github.com/yreidev/workbuddy2api-panel/issues/44)）。向下兼容 `1.16.1` 与此前 `1.16.2-beta.*`，升级后不用改配置，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.2-beta.13`（`linux/amd64` 与 `linux/arm64`），固定下载链接与 `latest` 仍指向 `1.16.1`；面板更新通道为 `prerelease` 时可检测并一键更新本版本。
