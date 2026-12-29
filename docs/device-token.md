@@ -23,6 +23,7 @@
 ## 二、令牌的来源边界与格式特征
 
 - **来源说明（点到为止）**：`X-Device-Token` 是官方 WorkBuddy 桌面端在向第一方服务发请求时携带的设备请求头。在个人自用排障或协议对齐场景下，用户可通过常见的本机 HTTPS 调试工具（如 Charles、Proxyman、Fiddler、mitmproxy 等）观测**本人设备上正常运行的官方桌面端**发往 `www.workbuddy.cn` 的请求头，确认该字段的形态与刷新周期，再按需通过下文标准接口交给网关使用。
+- **社区对接讨论入口**：不同系统环境下关于外部供票对接与排障的社区讨论可参考 [#38](https://github.com/yreidev/workbuddy2api-panel/issues/38)。第三方社区脚本与本仓库无隶属关系，运行环境、账号安全与合规风险请自行评估；本主仓文档仅维护本网关自身的中立接口契约与配置说明。
 - **格式与长度要求**：
   - 必须为**单行 ASCII 可见文本**，首尾空白会被自动裁剪；
   - **拒绝包含换行或任意 ASCII 控制字符**（防止请求头注入）；
@@ -238,6 +239,15 @@ CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE=/path/to/device_token.txt ./login.sh
 
 - **会按需发送的通道**（仅在解析结果非空时发送）：WorkBuddy 第一方桌面端接口——OAuth 登录全三步（`auth/state`、`auth/token`、取账号）、会话上报与心跳（`sessions/report`、`sessions/heartbeat`、`sessions/status`）、令牌刷新、对话（`/v2/chat/completions`）、联网搜索（`/agenttool/v1/search`）、模型目录、积分查询、每日签到、容量排队、桌面端事件上报。
 - **绝不发送的通道**：官网网页接口（成长中心、补偿、礼包等）、小程序接口、公开静态资源（如 `models.dev`）以及多平台其他上游。
+
+### 3. 外部脚本对接通用避坑
+
+无论外部供票脚本是自写还是社区方案，对接本网关时请留意以下契约细节：
+
+- **不要直接改写运行期 `auths/` 凭证 JSON**：网关运行期会在定时保活与 401 按需刷新时原子写回 `auths/workbuddy-<uid>.json`。外部脚本直接修改该文件容易与一次性 `refresh_token` 轮换写盘冲突，也无法享受即时推送或 5 秒热读；请统一经由**面板推送 API** 或**外部文件 / 按号目录**（`upstream.device_token_file`）注入。
+- **注意发送端的长度上限**：部分外部脚本默认将令牌长度限制在 4 KiB（4096 字节），而完整桌面端 `v3:` 令牌（含 `#0#` 分段附加块）可能达到数十 KiB。如在发送端遇到超长截断或报错，请调大发送端上限（本网关全链路已支持最高 64 KiB 令牌正文、128 KiB 推送请求体），并去除首尾换行。
+- **核对接口路径与只读挂载方式**：不同开源项目的推送接口路径并不一致，本网关固定为 `PUT /panel/api/device_token`（全局）与 `PUT /panel/api/accounts/{uid}/device_token`（按号），鉴权头为 `Authorization: Bearer <api_key>`；若外部工具只支持自定义路径或仅支持写文件，建议采用「同目录临时文件 + `mv` 原子替换」并向容器只读挂载父目录，配合 `upstream.device_token_file` 接入。
+- **保持平台画像一致并核对真实签发时刻**：通过全局 `upstream.device_platform` 或每票 `platform` / `X-Device-Platform` 让网关出站画像与供票端操作系统保持一致；对接完成后，在面板「配置 → 上游与高级」与「账号详情」点「立即检查」，确认 `issued_at` 随刷新周期更新（避免重复写入旧票）且未出现 `downgraded`（离线降级态）或 `expired`（超期停发）。
 
 ---
 
