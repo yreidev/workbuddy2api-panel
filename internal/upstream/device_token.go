@@ -163,7 +163,8 @@ func maskDeviceTokenPrefix(tok string) string {
 	return "***"
 }
 
-// parseDeviceTokenHeader 仅解析 v3:<base64> 外层未加密前 9 字节（不涉及任何密钥或解密）：
+// parseDeviceTokenHeader 仅解析 v3:<base64>[#0#<sig_base64>] 首段外层未加密前 9 字节（不涉及任何密钥或解密）：
+//   - 真实图灵 v3 令牌常以 # 分隔首段 DeviceTokenV3 与后续签名块（如 v3:<b64>#0#<b64>），解析前先截断首个 # 之前；
 //   - 首字节 0x00（正常在线态）：第 1..8 字节为大端 64 位 Unix 毫秒签发时间戳；
 //   - 首字节 0x01（离线降级态）：解码长度 >= 273 字节时标记 downgraded=true。
 //
@@ -172,7 +173,7 @@ func parseDeviceTokenHeader(tok string) (issuedAt time.Time, downgraded bool) {
 	if !strings.HasPrefix(tok, "v3:") {
 		return time.Time{}, false
 	}
-	payload := tok[3:]
+	payload, _, _ := strings.Cut(tok[3:], "#")
 	if len(payload) < 12 {
 		return time.Time{}, false
 	}
@@ -999,28 +1000,29 @@ func (c *Client) RefreshDeviceToken() DeviceTokenStatus {
 
 // loginEnvDeviceTokenWithMeta 读取登录专用环境变量 CODEBUDDY_LOGIN_DEVICE_TOKEN（直传）或
 // CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE（文件路径，支持纯文本与 JSON {"token","platform"}）。
+// 当环境变量显式提供但已超过 maxAge 时返回 agedOut=true，由调用方宁缺毋滥直接停发、绝不回落旧缓存；
 // 两者均未设置或格式非法时返回空串，绝不伪造。
-func loginEnvDeviceTokenWithMeta(maxAge time.Duration) (string, string) {
+func loginEnvDeviceTokenWithMeta(maxAge time.Duration) (tok, plat string, agedOut bool) {
 	now := time.Now()
 	if raw := os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN"); strings.TrimSpace(raw) != "" {
-		if tok, plat, err := parseDeviceTokenContent(raw); err == nil {
-			if _, _, agedOut := inspectDeviceTokenAge(tok, time.Time{}, now, maxAge); agedOut {
-				return "", ""
+		if t, p, err := parseDeviceTokenContent(raw); err == nil {
+			if _, _, expired := inspectDeviceTokenAge(t, time.Time{}, now, maxAge); expired {
+				return "", "", true
 			}
-			return tok, plat
+			return t, p, false
 		}
-		return "", ""
+		return "", "", false
 	}
 	if fp := strings.TrimSpace(os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE")); fp != "" {
-		tok, plat, mod, err := readDeviceTokenFileParsed(fp, deviceTokenFileMaxLen)
+		t, p, mod, err := readDeviceTokenFileParsed(fp, deviceTokenFileMaxLen)
 		if err == nil {
-			if _, _, agedOut := inspectDeviceTokenAge(tok, mod, now, maxAge); agedOut {
-				return "", ""
+			if _, _, expired := inspectDeviceTokenAge(t, mod, now, maxAge); expired {
+				return "", "", true
 			}
-			return tok, plat
+			return t, p, false
 		}
 	}
-	return "", ""
+	return "", "", false
 }
 
 // LoginDeviceToken 解析国内版 OAuth 登录链路与落盘用的 X-Device-Token（全链路统一 64 KiB 校验上限）。
@@ -1030,9 +1032,10 @@ func (c *Client) LoginDeviceToken(uid string) string {
 }
 
 // LoginDeviceTokenForRealm 按账号域解析 OAuth 登录链路与落盘用的 X-Device-Token：
-//  1. 显式登录专用环境变量 CODEBUDDY_LOGIN_DEVICE_TOKEN / CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE（两域均尊重显式传参）；
+//  1. 显式登录专用环境变量 CODEBUDDY_LOGIN_DEVICE_TOKEN / CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE（两域均尊重显式传参，超期直接停发）；
 //  2. 国际版（realm="global"）：仅在 uid 非空时按该账号解析显式按号推送 / 按号目录 <uid>.txt，绝不回落全局单文件、全局推送或全局静态配置；
-//  3. 国内版（cn / 空）：uid 非空先按账号解析实时源，再回落无账号解析（单文件 / 按号目录 default.txt / 全局推送 / 全局静态配置）。
+//  3. 国内版（cn / 空）：uid 非空时严格按该账号走五层隔离解析（命中按号推送 / 按号目录 <uid>.txt / 单文件 / 全局推送 / 静态兜底，
+//     目录模式缺号、按号推送缺号或超期硬作废时绝不回落到 default.txt 或静态全局配置）；uid 为空（首次新号授权）时走无账号解析（支持目录 default.txt）。
 //
 // 全部为空或非法时返回空串（调用方不发 X-Device-Token，也不写入空键）。
 func (c *Client) LoginDeviceTokenForRealm(realm, uid string) string {
@@ -1041,14 +1044,17 @@ func (c *Client) LoginDeviceTokenForRealm(realm, uid string) string {
 }
 
 func (c *Client) loginDeviceTokenWithMeta(realm, uid string) (string, string) {
-	if tok, plat := loginEnvDeviceTokenWithMeta(c.deviceTokenMaxAgeValue()); tok != "" {
+	if tok, plat, agedOut := loginEnvDeviceTokenWithMeta(c.deviceTokenMaxAgeValue()); agedOut {
+		return "", ""
+	} else if tok != "" {
 		return tok, plat
 	}
 	if c == nil {
 		return "", ""
 	}
+	uid = strings.TrimSpace(uid)
 	if strings.EqualFold(strings.TrimSpace(realm), "global") {
-		if strings.TrimSpace(uid) == "" {
+		if uid == "" {
 			return "", ""
 		}
 		a := loginRealmAuth("global")
@@ -1056,9 +1062,7 @@ func (c *Client) loginDeviceTokenWithMeta(realm, uid string) (string, string) {
 		return c.resolveDeviceTokenWithMeta(a)
 	}
 	if uid != "" {
-		if tok, plat := c.resolveDeviceTokenWithMeta(&auth.Auth{UID: uid}); tok != "" {
-			return tok, plat
-		}
+		return c.resolveDeviceTokenWithMeta(&auth.Auth{UID: uid})
 	}
 	return c.resolveDeviceTokenWithMeta(nil)
 }

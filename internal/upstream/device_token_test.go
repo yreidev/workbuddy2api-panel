@@ -598,19 +598,27 @@ func TestParseDeviceTokenHeaderAndEnvelopeStatus(t *testing.T) {
 	staleTS := now.Add(-10 * time.Minute)
 
 	freshTok := makeSyntheticV3OnlineToken(freshTS, false)
+	freshSegmented := freshTok + "#0#" + base64.StdEncoding.EncodeToString(make([]byte, 32))
 	freshUnpadded := makeSyntheticV3OnlineToken(freshTS, true)
 	staleTok := makeSyntheticV3OnlineToken(staleTS, false)
 	downgradedTok := makeSyntheticV3DowngradedToken(v3DowngradedMinRawBytes + 8)
+	downgradedSegmented := downgradedTok + "#0#" + base64.StdEncoding.EncodeToString(make([]byte, 32))
 	tooShortDowngraded := makeSyntheticV3DowngradedToken(32)
 
 	if got, dg := parseDeviceTokenHeader(freshTok); !got.Equal(freshTS) || dg {
 		t.Fatalf("标准在线态解析失败: issued=%v want=%v downgraded=%v", got, freshTS, dg)
+	}
+	if got, dg := parseDeviceTokenHeader(freshSegmented); !got.Equal(freshTS) || dg {
+		t.Fatalf("带 #0# 分段后缀的在线态解析失败: issued=%v want=%v downgraded=%v", got, freshTS, dg)
 	}
 	if got, dg := parseDeviceTokenHeader(freshUnpadded); !got.Equal(freshTS) || dg {
 		t.Fatalf("无填充 base64 在线态解析失败: issued=%v want=%v downgraded=%v", got, freshTS, dg)
 	}
 	if got, dg := parseDeviceTokenHeader(downgradedTok); !got.IsZero() || !dg {
 		t.Fatalf("离线降级态应标记 downgraded=true: issued=%v downgraded=%v", got, dg)
+	}
+	if got, dg := parseDeviceTokenHeader(downgradedSegmented); !got.IsZero() || !dg {
+		t.Fatalf("带 #0# 分段后缀的离线降级态应标记 downgraded=true: issued=%v downgraded=%v", got, dg)
 	}
 	if got, dg := parseDeviceTokenHeader(tooShortDowngraded); !got.IsZero() || dg {
 		t.Fatalf("过短 0x01 载荷不得误报 downgraded: issued=%v downgraded=%v", got, dg)
@@ -749,6 +757,65 @@ func TestDeviceTokenMaxAgeHardExpiry(t *testing.T) {
 	c.SetDeviceTokenMaxAge(0)
 	if got := c.resolveDeviceToken(aOldV3); got != staleV3 {
 		t.Fatalf("热关闭 maxAge 后应恢复返回，got=%q", got)
+	}
+}
+
+// TestLoginDeviceTokenStrictIsolationAndEnvExpiry 验证登录阶段解析在已知 UID 时严格遵守按号目录/按号推送
+// 隔离与 device_token_max_age 超期停发（绝不回落 default.txt 或静态全局兜底）。
+func TestLoginDeviceTokenStrictIsolationAndEnvExpiry(t *testing.T) {
+	save := resetDeviceTokenFileCache()
+	defer save()
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN", "")
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE", "")
+
+	now := time.Now().UTC().Truncate(time.Second)
+	freshV3 := makeSyntheticV3OnlineToken(now.Add(-1*time.Minute), false)
+	staleV3 := makeSyntheticV3OnlineToken(now.Add(-10*time.Minute), false)
+
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "default.txt"), []byte(freshV3+"\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "u-fresh.json"), []byte(`{"token":"`+freshV3+`","platform":"windows"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "u-stale.txt"), []byte(staleV3+"\n"), 0o600)
+
+	c := &Client{
+		DeviceTokenFile:   dir,
+		DeviceToken:       freshV3,
+		DeviceTokenMaxAge: 5 * time.Minute,
+	}
+
+	// 1. 首次新号登录（uid=""）读取目录 default.txt。
+	if got := c.LoginDeviceTokenForRealm("cn", ""); got != freshV3 {
+		t.Fatalf("无 uid 登录应读取 default.txt，got %q", got)
+	}
+	// 2. 已知 UID 命中自身 JSON 文件并带出平台声明。
+	if got, plat := c.loginDeviceTokenWithMeta("cn", "u-fresh"); got != freshV3 || plat != DevicePlatformWindows {
+		t.Fatalf("u-fresh 应命中目录 JSON 与 windows 平台，got (%q, %q)", got, plat)
+	}
+	// 3. 已知 UID 在按号目录中缺文件或文件超期：严格返回空，绝不回落 default.txt 或静态全局配置。
+	if got := c.LoginDeviceTokenForRealm("cn", "u-missing"); got != "" {
+		t.Fatalf("按号目录缺号 u-missing 不得回落 default.txt/静态配置，got %q", got)
+	}
+	if got := c.LoginDeviceTokenForRealm("cn", "u-stale"); got != "" {
+		t.Fatalf("按号目录超期 u-stale 不得回落 default.txt/静态配置，got %q", got)
+	}
+
+	// 4. 启用按号推送时，超期或未推送的已知 UID 不得回落静态全局配置。
+	c.SetDeviceTokenFile("")
+	if _, err := c.SetPushedDeviceToken("u-pushed-stale", staleV3, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.LoginDeviceTokenForRealm("cn", "u-pushed-stale"); got != "" {
+		t.Fatalf("按号推送超期 u-pushed-stale 不得回落静态全局配置，got %q", got)
+	}
+	if got := c.LoginDeviceTokenForRealm("cn", "u-other"); got != "" {
+		t.Fatalf("按号推送模式下未推送号 u-other 不得回落静态全局配置，got %q", got)
+	}
+
+	// 5. 登录专用环境变量显式传入超期令牌时，直接硬作废停发、绝不回落全局配置。
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN", staleV3)
+	c2 := &Client{DeviceToken: freshV3, DeviceTokenMaxAge: 5 * time.Minute}
+	if got := c2.LoginDeviceTokenForRealm("cn", ""); got != "" {
+		t.Fatalf("显式 CODEBUDDY_LOGIN_DEVICE_TOKEN 超期应停发、不得回落静态配置，got %q", got)
 	}
 }
 
