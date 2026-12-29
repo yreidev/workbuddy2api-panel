@@ -155,6 +155,10 @@ type Handler struct {
 	// wafIP WAF IP 级拦截状态机（fail-fast，wafip.go）：短窗多号 WAF 403 →
 	// 激活期轮转遇 WAF 403 直接终止（不放大请求量）。进程内状态、重启清零。
 	wafIP wafIPGate
+	// sessionDead 短窗连续多号 12153 止损熔断门（session_dead_gate.go）：按「域 + 出口」
+	// 独立计数，60s 内同出口连掉 2 个不同号即暂停该出口派发 2 分钟，防止坏令牌或实时风控
+	// 随换号轮转与客户端重试把整池健康号逐个送死。进程内状态、重启清零。
+	sessionDead sessionDeadGate
 	// turns 客户端没给会话 id 时的对话轮 ID 分配（session/turns.go）。进程内状态、重启清零。
 	turns *session.TurnIDs
 	// harness 同轮多步模型调用的 harnessMetadata 步骤状态（session/harness.go）。进程内状态、重启清零。
@@ -1146,8 +1150,16 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 		})
 		crossRouted = true
 		if realm == "" && mode == livecfg.CrossRealmCNFirst {
-			realm, cnFirst = h.cnFirstRealm(tried, bareModel), true
+			cnFirst = true
 		}
+	}
+	var sessionDeadBlocked bool
+	var sessionDeadUntil time.Time
+	if pinned == "" {
+		sessionDeadBlocked, sessionDeadUntil = h.excludeSessionDeadExits(tried, realm)
+	}
+	if cnFirst {
+		realm = h.cnFirstRealm(tried, bareModel)
 	}
 	modelRate := ""
 	if h.cfg.Upstream != nil {
@@ -1226,6 +1238,10 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	var lastErr error
 	// wafExit 最近一次回 WAF 403 的号所在的出口：末端文案看这个出口是不是整个被拦了。
 	wafExit := ""
+	// sessionDeadKeyHit / sessionDeadHit 本请求最近一次在对话热路径撞上 12153 并触发/命中
+	// 止损熔断门的 (realm, exit)，末端文案据此透出 session_dead_circuit_open 与 Retry-After。
+	var sessionDeadKeyHit sessionDeadKey
+	sessionDeadHit := false
 	// modelBlock 记录本次是否因「模型级冷却」而选不到号（下方 acct==nil 分支填充）。
 	// 默认零值 Blocked=false = 按既有的"没有可用账号"口径报错。
 	var modelBlock pool.ModelBlockStatus
@@ -1617,13 +1633,27 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 				lastErr = err
 				var ue *upstream.Error
 				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+					wasDisabled := h.isAccountDisabled(acct.UID)
+					disabledNow := h.cfg.Pool.DisableAuth(acct, "refresh session dead")
+					if disabledNow {
 						h.notifySessionDead(acct)
 					}
-				} else if !upstream.IsRouteError(err) {
-					h.cfg.Pool.NoteError(acct.UID) // 号的代理连不上不罚号（同下方传输层分支）
+					fail(acct.UID)
+					if disabledNow {
+						if key, active, until, stop := h.noteSessionDeadBurst(acct, wasDisabled, tried, bareModel, realm, cnFirst, pinned != ""); active {
+							sessionDeadKeyHit, sessionDeadHit = key, true
+							sessionDeadBlocked, sessionDeadUntil = true, until
+							if stop {
+								break
+							}
+						}
+					}
+				} else {
+					if !upstream.IsRouteError(err) {
+						h.cfg.Pool.NoteError(acct.UID) // 号的代理连不上不罚号（同下方传输层分支）
+					}
+					fail(acct.UID)
 				}
-				fail(acct.UID)
 				if !rotateBackoff(i, r.Context()) {
 					break // ctx 取消：终止轮转（refresh 失败换号退避）
 				}
@@ -1683,11 +1713,22 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 					recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attempt.started, 0)
 					st.status = rue.Status
 					lastErr = rerr
-					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+					wasDisabled := h.isAccountDisabled(acct.UID)
+					disabledNow := h.cfg.Pool.DisableAuth(acct, "refresh session dead")
+					if disabledNow {
 						log.Printf("WARN: [server] chat refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
 						h.notifySessionDead(acct)
 					}
 					fail(acct.UID)
+					if disabledNow {
+						if key, active, until, stop := h.noteSessionDeadBurst(acct, wasDisabled, tried, bareModel, realm, cnFirst, pinned != ""); active {
+							sessionDeadKeyHit, sessionDeadHit = key, true
+							sessionDeadBlocked, sessionDeadUntil = true, until
+							if stop {
+								break
+							}
+						}
+					}
 					if !rotateBackoff(i, r.Context()) {
 						break
 					}
@@ -1911,9 +1952,20 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 			}
 			// lastErr 携带完整 body（uerr.Msg 在 upstream 侧截断 200 字符，透传语义
 			// 要求原文全量）+ Kind/RetryAfter（末端映射与冷却时长共用）。
+			wasDisabled := kind == upstream.ErrSessionDead && h.isAccountDisabled(acct.UID)
+			activeAuth := kind == upstream.ErrSessionDead && h.cfg.Pool.AuthByUID(acct.UID) == acct
 			lastErr = &upstream.Error{Kind: kind, Status: status, Msg: string(respBody), RetryAfter: uerr.RetryAfter}
 			h.applyErrorPolicyFor(acct, acct.UID, kind, string(respBody), bareModel, uerr)
 			fail(acct.UID)
+			if kind == upstream.ErrSessionDead && activeAuth {
+				if key, active, until, stop := h.noteSessionDeadBurst(acct, wasDisabled, tried, bareModel, realm, cnFirst, pinned != ""); active {
+					sessionDeadKeyHit, sessionDeadHit = key, true
+					sessionDeadBlocked, sessionDeadUntil = true, until
+					if stop {
+						break
+					}
+				}
+			}
 			// WAF IP 级 fail-fast（优先于 rotateBackoff 退避——IP 级拦截时退避无意义）：
 			// 该次 WAF 403 喂入这个号所在出口的 IP 级状态机，若激活（短窗内同出口多号命中，IP 被拦而非
 			// 账号）则同出口的号这次都不再试——继续换同出口的号只会把请求放大 MaxRotate 倍打同一出口 IP，
@@ -2053,6 +2105,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 				st.outcome = reqlog.OutcomeSuccess
 				h.harness.Commit(acctMeta.harnessKey, chatMeta.MessageID)
 				h.cfg.Pool.NoteSuccess(acct.UID)
+				h.clearSessionDeadBurst(acct)
 				// 11102/11158 负缓存清命：该账号该模型实测成功，立即解除避让（不必等 TTL 到期）。
 				// BlockModelClear 按 reason 前缀识别，只清这两类条目、不碰 6004 独立冷却。
 				h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
@@ -2191,6 +2244,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 		st.toks = completionTokens(resp)
 		// 非流式同理：聚合成功（无 error 帧、非空流）才算这一跳成功，事后才记成功/绑粘性。
 		h.cfg.Pool.NoteSuccess(acct.UID)
+		h.clearSessionDeadBurst(acct)
 		h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
 		if sessKey != "" && h.cfg.Session != nil {
 			h.cfg.Session.Bind(sessKey, acct.UID)
@@ -2229,6 +2283,13 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	if slot.timedOut && lastErr == nil {
 		// 号都在、只是都忙（在途满、每分钟请求数或每分钟 Token 数到上限）：说清楚是忙，不是号坏了（见 waitSlot）。
 		msg, hint = h.busyError(&slot)
+	} else if sessionDeadBlocked && lastErr == nil {
+		// 12153 止损熔断门在选号前已拦住全部可接出口：零上游调用快速返回 503 + Retry-After。
+		code = sessionDeadCircuitCode
+		var retrySec int
+		msg, hint, retrySec = sessionDeadCircuitError(sessionDeadUntil)
+		w.Header().Set("Retry-After", strconv.Itoa(retrySec))
+		st.errMsg = fmt.Sprintf("%s: paused until %s", sessionDeadCircuitCode, sessionDeadUntil.Format("15:04:05"))
 	} else if keyGroups != nil && lastErr == nil {
 		// 客户端密钥绑了分组：说清楚是这个密钥能用的号里没有能接的，别让人以为整个池子都挂了。
 		msg = "no account in this API key's groups can take this request right now"
@@ -2252,6 +2313,15 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 				// 有上游原文时原文优先（下方统一）。
 				code = "waf_ip_blocked"
 				msg = "waf ip-level block: upstream firewall is blocking the gateway IP, rotation stopped; retry after the block window expires"
+			}
+		case upstream.ErrSessionDead:
+			if sessionDeadHit {
+				if active, until := h.sessionDead.active(sessionDeadKeyHit); active {
+					code = sessionDeadCircuitCode
+					var retrySec int
+					msg, hint, retrySec = sessionDeadCircuitError(until)
+					w.Header().Set("Retry-After", strconv.Itoa(retrySec))
+				}
 			}
 		case upstream.ErrUpstreamBusy:
 			// 6021 容量排队满（防御路径：正常已在轮转循环内 fail-fast 拦截）。503 +

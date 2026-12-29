@@ -157,6 +157,16 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 	model = picked
 	tried, _ := h.keyScope(ctx) // 客户端密钥绑了分组时只用组里的号
 	realm, cnFirst := h.searchRealm(model, tried)
+	excludeRealm := realm
+	if cnFirst {
+		excludeRealm = ""
+	}
+	sessionDeadBlocked, sessionDeadUntil := h.excludeSessionDeadExits(tried, excludeRealm)
+	if cnFirst {
+		realm = h.cnFirstRealm(tried, "")
+	}
+	var sessionDeadKeyHit sessionDeadKey
+	sessionDeadHit := false
 	var lastErr error
 	var slot slotWait
 	for i := 0; i < h.cfg.MaxRotate; i++ {
@@ -203,8 +213,17 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 				lastErr = err
 				var ue *upstream.Error
 				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+					wasDisabled := h.isAccountDisabled(acct.UID)
+					disabledNow := h.cfg.Pool.DisableAuth(acct, "refresh session dead")
+					if disabledNow {
 						h.notifySessionDead(acct)
+						if key, active, until, stop := h.noteSessionDeadBurst(acct, wasDisabled, tried, "", realm, cnFirst, false); active {
+							sessionDeadKeyHit, sessionDeadHit = key, true
+							sessionDeadBlocked, sessionDeadUntil = true, until
+							if stop {
+								break
+							}
+						}
 					}
 				} else if !upstream.IsRouteError(err) {
 					h.cfg.Pool.NoteError(acct.UID) // 号的代理连不上不罚号
@@ -261,9 +280,18 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 				if errors.As(rerr, &rue) && rue.Kind == upstream.ErrSessionDead {
 					h.cfg.Pool.Release(acct.UID)
 					lastErr = rerr
-					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+					wasDisabled := h.isAccountDisabled(acct.UID)
+					disabledNow := h.cfg.Pool.DisableAuth(acct, "refresh session dead")
+					if disabledNow {
 						log.Printf("WARN: [server] search refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
 						h.notifySessionDead(acct)
+						if key, active, until, stop := h.noteSessionDeadBurst(acct, wasDisabled, tried, "", realm, cnFirst, false); active {
+							sessionDeadKeyHit, sessionDeadHit = key, true
+							sessionDeadBlocked, sessionDeadUntil = true, until
+							if stop {
+								break
+							}
+						}
 					}
 					if !rotateBackoff(i, ctx) {
 						break
@@ -277,6 +305,7 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 		}
 		h.cfg.Pool.Release(acct.UID)
 		if err == nil {
+			h.clearSessionDeadBurst(acct)
 			return out, nil
 		}
 		lastErr = err
@@ -306,7 +335,18 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 		} else if f := h.searchStop(ue); f != nil {
 			return nil, f
 		} else if searchPenalized(ue.Kind) {
+			wasDisabled := ue.Kind == upstream.ErrSessionDead && h.isAccountDisabled(acct.UID)
+			activeAuth := ue.Kind == upstream.ErrSessionDead && h.cfg.Pool.AuthByUID(acct.UID) == acct
 			h.applyErrorPolicyFor(acct, acct.UID, ue.Kind, ue.Msg, "", ue)
+			if ue.Kind == upstream.ErrSessionDead && activeAuth {
+				if key, active, until, stop := h.noteSessionDeadBurst(acct, wasDisabled, tried, "", realm, cnFirst, false); active {
+					sessionDeadKeyHit, sessionDeadHit = key, true
+					sessionDeadBlocked, sessionDeadUntil = true, until
+					if stop {
+						break
+					}
+				}
+			}
 			if ue.Kind == upstream.ErrWafBlock {
 				if _, stop := h.noteWafBlock(acct.UID, tried, "", realm); stop {
 					break // 出口 IP 被 WAF 拦了，别的出口也没有号能接：换号不换 IP（同对话）
@@ -318,10 +358,31 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 			break
 		}
 	}
+	failOut := h.searchGaveUp(lastErr, &slot)
+	if lastErr == nil && sessionDeadBlocked {
+		msg, hint, _ := sessionDeadCircuitError(sessionDeadUntil)
+		failOut.code, failOut.msg, failOut.hint = sessionDeadCircuitCode, msg, hint
+		if st.errMsg == "" {
+			st.errMsg = fmt.Sprintf("%s: paused until %s", sessionDeadCircuitCode, sessionDeadUntil.Format("15:04:05"))
+		}
+	} else if sessionDeadHit && ueIsSessionDead(lastErr) {
+		if active, until := h.sessionDead.active(sessionDeadKeyHit); active {
+			msg, hint, _ := sessionDeadCircuitError(until)
+			failOut.code, failOut.hint = sessionDeadCircuitCode, hint
+			if strings.TrimSpace(failOut.msg) == "" {
+				failOut.msg = msg
+			}
+		}
+	}
 	if st.errMsg == "" {
 		st.errMsg = terminalLogError(lastErr)
 	}
-	return nil, h.searchGaveUp(lastErr, &slot)
+	return nil, failOut
+}
+
+func ueIsSessionDead(err error) bool {
+	var ue *upstream.Error
+	return errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead
 }
 
 // searchStop 换号也没用的上游错误，不罚号、不再换号，带上游原文回给客户端：请求本身的问题（11101、

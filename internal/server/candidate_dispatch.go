@@ -355,10 +355,12 @@ func (h *Handler) classifyCandidateTier(ctx context.Context, live livecfg.Snapsh
 			return !isWorkBuddyHiddenOrBlocked(live, r, m) && h.cfg.Upstream.RealmHasModel(r, m)
 		})
 	}
-	if h.cfg.Pool.ServableForModel(maps.Clone(triedBase), bare, realm) {
+	tried := maps.Clone(triedBase)
+	h.excludeSessionDeadExits(tried, realm)
+	if h.cfg.Pool.ServableForModel(tried, bare, realm) {
 		return candTierIdle
 	}
-	if h.cfg.Pool.ServableIgnoringInFlight(maps.Clone(triedBase), bare, realm) {
+	if h.cfg.Pool.ServableIgnoringInFlight(tried, bare, realm) {
 		return candTierBusy
 	}
 	return candTierCold

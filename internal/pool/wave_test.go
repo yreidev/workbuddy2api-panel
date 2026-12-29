@@ -235,4 +235,16 @@ func TestExitOf(t *testing.T) {
 	if got := strings.Join(p.SameExit("c1"), ","); got != "c1,c4,g1" {
 		t.Fatalf("同出口的号不对: %s", got)
 	}
+	if got := strings.Join(p.SameExitInRealm("c1"), ","); got != "c1,c4" {
+		t.Fatalf("同域同出口的号不应包含国际版 g1: %s", got)
+	}
+	if got := strings.Join(p.SameExitInRealm("g1"), ","); got != "g1" {
+		t.Fatalf("国际版同域同出口应只有 g1: %s", got)
+	}
+	if got := strings.Join(p.UIDsInRealmExit("cn", "ip:B"), ","); got != "c2,c3" {
+		t.Fatalf("cn/ip:B 应为 c2,c3: %s", got)
+	}
+	if got := strings.Join(p.UIDsInRealmExit("", "ip:A"), ","); got != "c1,c4" {
+		t.Fatalf("空 realm 应按 cn 查询: %s", got)
+	}
 }

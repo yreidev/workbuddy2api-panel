@@ -72,6 +72,52 @@ func (p *Pool) SameExit(uid string) []string {
 	return out
 }
 
+// SameExitInRealm 和号 uid 同域且同一个出口的号（含它自己），按 UID 排序；没装出口函数时是该域所有号。
+func (p *Pool) SameExitInRealm(uid string) []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return nil
+	}
+	realm := e.a.Realm()
+	exit := ""
+	if p.exitKey != nil {
+		exit, _ = p.exitKey(uid)
+	}
+	return p.uidsInRealmExitLocked(realm, exit)
+}
+
+// UIDsInRealmExit 返回属于 realm 且出口为 exit 的全部账号 UID（按 UID 排序）。
+// realm 为空时按国内版（"cn"）匹配，与 auth.Realm() 一致；没装出口函数时所有号视为出口 ""。
+func (p *Pool) UIDsInRealmExit(realm, exit string) []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if realm == "" {
+		realm = "cn"
+	}
+	return p.uidsInRealmExitLocked(realm, exit)
+}
+
+func (p *Pool) uidsInRealmExitLocked(realm, exit string) []string {
+	var out []string
+	for u, x := range p.byUID {
+		if x.a.Realm() != realm {
+			continue
+		}
+		k := ""
+		if p.exitKey != nil {
+			k, _ = p.exitKey(u)
+		}
+		if k != exit {
+			continue
+		}
+		out = append(out, u)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // SetRestrictionWave 注入风控波熔断参数（main 从 config 解析后调用）。
 // threshold 0 = 关闭（与 config 的 0 同义，并清空已有记录）；负值非法保留原值。
 // window、pause 非正值保留原值（用默认）。
