@@ -655,3 +655,12 @@ func newTestUpstream(t *testing.T, h http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(h)
 }
+
+func TestContainsFoldASCIIFirstByteCase(t *testing.T) {
+	if !containsFoldASCII("xx HARNESS", "harness") || !containsFoldASCII("XX Harness", "harness") {
+		t.Fatal("首字母大小写形态应命中")
+	}
+	if containsFoldASCII("harness", "harnessx") {
+		t.Fatal("needle 长于 s 不应命中")
+	}
+}

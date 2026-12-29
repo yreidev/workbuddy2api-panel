@@ -12,6 +12,7 @@
 package session
 
 import (
+	"bytes"
 	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -351,12 +352,15 @@ func historyDigest(msgs []turnMessage) string {
 // contentText 取消息 content 的文本：字符串形态直接返回；数组形态（多模态 parts）
 // 拼接各 part 的 text 字段。无文本（纯图片 / null / 未知形态）返回 ""。
 func contentText(raw json.RawMessage) string {
-	s := strings.TrimSpace(string(raw))
-	if s == "" || s == "null" {
+	tb := bytes.TrimSpace(raw)
+	if len(tb) == 0 || bytes.Equal(tb, []byte("null")) {
 		return ""
 	}
-	switch s[0] {
+	switch tb[0] {
 	case '"':
+		if str, ok := jsonStringValue(raw); ok {
+			return str
+		}
 		var str string
 		if err := json.Unmarshal(raw, &str); err != nil {
 			return ""
@@ -391,19 +395,22 @@ func contentText(raw json.RawMessage) string {
 // 调用方回落原有的空键语义）。TurnKey 与 firstUserText（粘性兜底）共用本函数，
 // 两条链路的图片盲区一并修复。
 func contentSignature(raw json.RawMessage) string {
-	s := strings.TrimSpace(string(raw))
-	if s == "" || s == "null" {
+	tb := bytes.TrimSpace(raw)
+	if len(tb) == 0 || bytes.Equal(tb, []byte("null")) {
 		return ""
 	}
 	// 字符串形态：纯文本路径签名 == contentText 结果（键值零漂移）。
-	if s[0] == '"' {
+	if tb[0] == '"' {
+		if str, ok := jsonStringValue(raw); ok {
+			return str
+		}
 		var str string
 		if err := json.Unmarshal(raw, &str); err != nil {
 			return ""
 		}
 		return str
 	}
-	if s[0] != '[' {
+	if tb[0] != '[' {
 		return ""
 	}
 	var parts []json.RawMessage

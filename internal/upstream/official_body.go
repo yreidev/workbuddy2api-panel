@@ -46,6 +46,11 @@ type OfficialBodyOpts struct {
 	// PromptCacheKey 当客户端原始请求体已携带 prompt_cache_key 且换号需要隔离时，替换为此值；
 	// 客户端原本未携带 prompt_cache_key 时绝不自动新增。
 	PromptCacheKey string
+	// EnsureConsoleSystem 为 true 时在 prepareChatBody 同一趟里补 global 域兜底 system
+	// （等价于出站后再调用 ensureConsoleSystem）：首条消息非 system 时前置一条
+	// "You are a helpful assistant."。原先 prepare 之后另起一次整包 解码→编码，
+	// 长上下文白白多花一遍 JSON；合并后零额外全量 JSON。
+	EnsureConsoleSystem bool
 }
 
 type harnessPrevious struct {
@@ -241,6 +246,9 @@ func prepareChatBody(body []byte, sanitize bool, efforts map[string][]string, de
 	}
 	prepareBodyObject(obj, sanitize, efforts, defaultEfforts)
 	injectOfficialBodyObject(obj, opts)
+	if opts.EnsureConsoleSystem {
+		ensureConsoleSystemObject(obj)
+	}
 	out, err := marshalJSONNoEscape(obj)
 	if err != nil {
 		return body

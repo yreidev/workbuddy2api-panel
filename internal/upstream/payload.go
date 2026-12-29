@@ -366,22 +366,34 @@ func ensureConsoleSystem(body []byte) []byte {
 	if err := json.Unmarshal(body, &obj); err != nil || obj == nil {
 		return body
 	}
-	msgs, ok := obj["messages"].([]any)
-	if !ok || len(msgs) == 0 {
+	if !ensureConsoleSystemObject(obj) {
 		return body
 	}
-	first, ok := msgs[0].(map[string]any)
-	if ok {
-		if role, _ := first["role"].(string); strings.EqualFold(strings.TrimSpace(role), "system") {
-			return body // 首条已是 system：不注入
-		}
-	}
-	obj["messages"] = append([]any{map[string]any{"role": "system", "content": "You are a helpful assistant."}}, msgs...)
 	out, err := marshalJSONNoEscape(obj)
 	if err != nil {
 		return body
 	}
 	return out
+}
+
+// ensureConsoleSystemObject 是 ensureConsoleSystem 的对象级实现：在已解码的 obj 上
+// 原位补 system，返回是否发生了改动。供 prepareChatBody 同一趟复用（见 OfficialBodyOpts.EnsureConsoleSystem）。
+func ensureConsoleSystemObject(obj map[string]any) bool {
+	if obj == nil {
+		return false
+	}
+	msgs, ok := obj["messages"].([]any)
+	if !ok || len(msgs) == 0 {
+		return false
+	}
+	first, ok := msgs[0].(map[string]any)
+	if ok {
+		if role, _ := first["role"].(string); strings.EqualFold(strings.TrimSpace(role), "system") {
+			return false // 首条已是 system：不注入
+		}
+	}
+	obj["messages"] = append([]any{map[string]any{"role": "system", "content": "You are a helpful assistant."}}, msgs...)
+	return true
 }
 
 // normalizeToolChoice 按上游 Go struct（string 类型）改写 OpenAI tool_choice。

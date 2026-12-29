@@ -129,16 +129,42 @@ var sanitizeIdentityVerbs = []string{
 }
 
 // containsFoldASCII 不分配内存的大小写不敏感子串判断，needle 须是小写 ASCII。
+// 用 IndexByte 先找首字节（小写与大写两种形态），避免对每个字节做一次比较；
+// 长文本（几十万字节的 prompt 内容）上是 O(n) 的字节循环 → SIMD 搜索。
 func containsFoldASCII(s, needle string) bool {
 	n := len(needle)
-	for i := 0; i+n <= len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
+	if n == 0 {
+		return true
+	}
+	if n > len(s) {
+		return false
+	}
+	first := needle[0]
+	if first >= 'A' && first <= 'Z' {
+		first += 'a' - 'A'
+	}
+	upper := byte(0)
+	if first >= 'a' && first <= 'z' {
+		upper = first - ('a' - 'A')
+	}
+	for i := 0; i+n <= len(s); {
+		j := strings.IndexByte(s[i:], first)
+		if upper != 0 && upper != first {
+			if k := strings.IndexByte(s[i:], upper); k >= 0 && (j < 0 || k < j) {
+				j = k
+			}
 		}
-		if c == needle[0] && strings.EqualFold(s[i:i+n], needle) {
+		if j < 0 {
+			return false
+		}
+		i += j
+		if i+n > len(s) {
+			return false
+		}
+		if strings.EqualFold(s[i:i+n], needle) {
 			return true
 		}
+		i++
 	}
 	return false
 }
@@ -253,7 +279,13 @@ func hasFingerprint(text string) bool {
 			return true
 		}
 	}
-	return sanitizeBareHdrRe.MatchString(text) || hasChannelFingerprint(text)
+	// sanitizeBareHdrRe 是 (?i) 字面量正则，但 Go regexp 在长文本上很慢（1.25MB 文本
+	// 一次 MatchString 约 36ms）。先用不分配内存的 containsFoldASCII 做同一个字面量
+	// 预检，未命中直接跳过正则；命中（极少）才跑正则确认，语义不变。
+	if containsFoldASCII(text, "anthropic") && containsFoldASCII(text, "x-anthropic-billing-header") && sanitizeBareHdrRe.MatchString(text) {
+		return true
+	}
+	return hasChannelFingerprint(text)
 }
 
 // sanitizeContent 兼容字符串与多模态数组；只动 text part，image 等 part 不动。

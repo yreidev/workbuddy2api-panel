@@ -14,11 +14,23 @@
 package session
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"strings"
 )
+
+// jsonStringValue 尝试把 JSON 字符串 raw 直接解出文本，不经过 json.Unmarshal 的
+// 全量转义扫描：当 raw 是「无转义字符」的普通字符串（绝大多数聊天文本）时，
+// 去掉两端引号即可。含反斜杠的字符串回退到 json.Unmarshal（转义语义完全一致）。
+func jsonStringValue(raw json.RawMessage) (string, bool) {
+	b := bytes.TrimSpace(raw)
+	if len(b) >= 2 && b[0] == '"' && b[len(b)-1] == '"' && bytes.IndexByte(b[1:len(b)-1], '\\') < 0 {
+		return string(b[1 : len(b)-1]), true
+	}
+	return "", false
+}
 
 // RequestAnalysis 一次解码 body 得到的会话派生信息，各字段与对应老函数同口径。
 type RequestAnalysis struct {
@@ -143,12 +155,15 @@ func deriveKeyMessages(msgs []turnMessage) string {
 // messageTextRaw 同 messageText（content 直接从原始 JSON 解析）：
 // 字符串形态取原值；数组形态只拼对象 part 里 text 为字符串的部分；其它形态空串。
 func messageTextRaw(raw json.RawMessage) string {
-	s := strings.TrimSpace(string(raw))
-	if s == "" || s == "null" {
+	tb := bytes.TrimSpace(raw)
+	if len(tb) == 0 || bytes.Equal(tb, []byte("null")) {
 		return ""
 	}
-	switch s[0] {
+	switch tb[0] {
 	case '"':
+		if v, ok := jsonStringValue(raw); ok {
+			return v
+		}
 		var v string
 		if json.Unmarshal(raw, &v) != nil {
 			return ""
@@ -180,18 +195,21 @@ func messageTextRaw(raw json.RawMessage) string {
 // 文本 part 无缝拼接，非文本 part 只写 "[type]" 占位（不带内容摘要，粘性键不随
 // 图片 URL 重签漂移）；含非文本 part 时整串 TrimSpace。
 func userContentSignatureRaw(raw json.RawMessage) string {
-	s := strings.TrimSpace(string(raw))
-	if s == "" || s == "null" {
+	tb := bytes.TrimSpace(raw)
+	if len(tb) == 0 || bytes.Equal(tb, []byte("null")) {
 		return ""
 	}
-	if s[0] == '"' {
+	if tb[0] == '"' {
+		if str, ok := jsonStringValue(raw); ok {
+			return str
+		}
 		var str string
 		if json.Unmarshal(raw, &str) != nil {
 			return ""
 		}
 		return str
 	}
-	if s[0] != '[' {
+	if tb[0] != '[' {
 		return ""
 	}
 	var parts []json.RawMessage
@@ -251,11 +269,11 @@ func HasImagePart(body []byte) bool {
 func hasImagePartMessages(msgs []turnMessage) bool {
 	found := false
 	for _, m := range msgs {
-		s := strings.TrimSpace(string(m.Content))
-		if s == "" || s == "null" {
+		b := bytes.TrimSpace(m.Content)
+		if len(b) == 0 || bytes.Equal(b, []byte("null")) {
 			continue
 		}
-		if s[0] != '[' {
+		if b[0] != '[' {
 			return false
 		}
 		var parts []struct {
