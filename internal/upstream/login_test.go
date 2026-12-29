@@ -718,3 +718,102 @@ func TestLoginTransportAndHelpers(t *testing.T) {
 
 // 保证 io 包被使用（loginErrReader 只实现 Read/Close，不依赖 io.NopCloser）。
 var _ io.Reader = loginErrReader{}
+
+// TestLoginForAccountUsesPerAccountDeviceTokenAndPlatform 验证原账号重新登录（LoginAuthStateForAccount）
+// 在全部登录步骤（auth/state、auth/token、account 及国际版 accounts）按目标账号 UID 命中按号推送与
+// 按号目录的 X-Device-Token 及声明的设备平台画像，且缺号时严格隔离不回落静态全局配置或 default.txt。
+func TestLoginForAccountUsesPerAccountDeviceTokenAndPlatform(t *testing.T) {
+	save := resetDeviceTokenFileCache()
+	defer save()
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN", "")
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE", "")
+
+	t.Run("CN 按号推送含 windows 平台声明覆盖全部三步，未推送号不回落静态兜底", func(t *testing.T) {
+		f := newUpFake(t)
+		f.on(http.MethodPost, loginTestStatePathCN, 200, loginTestStateBody)
+		f.on(http.MethodGet, loginTestTokenPath, 200, loginTestTokenBody)
+		f.on(http.MethodGet, loginTestAccountCN, 200, loginTestAcctBody)
+		c := loginTestClient(f)
+		c.DeviceToken = "v3:static-global-must-not-leak"
+		if _, err := c.SetPushedDeviceTokenWithPlatform("u-win-relogin", "v3:per-acct-win-token", "windows", 0); err != nil {
+			t.Fatal(err)
+		}
+
+		wantDevID := "11111111-2222-4333-8444-555555555555"
+		st, err := c.LoginAuthStateForAccount("cn", "", wantDevID, "u-win-relogin")
+		if err != nil {
+			t.Fatalf("LoginAuthStateForAccount: %v", err)
+		}
+		if st.Trace.UID != "u-win-relogin" {
+			t.Fatalf("Trace.UID = %q, want u-win-relogin", st.Trace.UID)
+		}
+		tok, pending, err := c.LoginPollToken("cn", st.State, st.Trace)
+		if err != nil || pending {
+			t.Fatalf("LoginPollToken: pending=%v err=%v", pending, err)
+		}
+		if _, err := c.LoginFetchAccount("cn", st.State, tok, st.Trace); err != nil {
+			t.Fatalf("LoginFetchAccount: %v", err)
+		}
+		reqs := f.seen()
+		if len(reqs) != 3 {
+			t.Fatalf("应发出 3 次登录请求，实际 %d", len(reqs))
+		}
+		wantWin := deviceProfileForSeedPlatform(wantDevID, DevicePlatformWindows)
+		for i, r := range reqs {
+			loginWantHeader(t, r.header, "X-Device-Token", "v3:per-acct-win-token")
+			loginWantHeader(t, r.header, "X-Client-Platform", "windows")
+			if i == 0 {
+				loginWantHeader(t, r.header, "X-Device-Id", wantDevID)
+				loginWantHeader(t, r.header, "X-Device-Name", encodeDeviceNameHeader(wantWin.DeviceName))
+				loginWantHeader(t, r.header, "X-Client-Platform-Version", wantWin.platformVersion())
+			}
+		}
+
+		// 同客户端下未推送的另一账号重登：不得回落静态全局 DeviceToken，且保持默认 macos 画像。
+		f2 := newUpFake(t)
+		f2.on(http.MethodPost, loginTestStatePathCN, 200, loginTestStateBody)
+		c.HTTP = f2.client()
+		if _, err := c.LoginAuthStateForAccount("cn", "", wantDevID, "u-unpushed"); err != nil {
+			t.Fatalf("LoginAuthStateForAccount(unpushed): %v", err)
+		}
+		missReq := f2.seen()[0]
+		loginWantHeader(t, missReq.header, "X-Device-Token", "")
+		loginWantHeader(t, missReq.header, "X-Client-Platform", "macos")
+	})
+
+	t.Run("国际版按号推送重登覆盖全部四步，无显式按号令牌时保持隔离", func(t *testing.T) {
+		f := newUpFake(t)
+		f.on(http.MethodPost, loginTestStatePathCN, 200, loginTestStateBody)
+		f.on(http.MethodGet, loginTestTokenPath, 200, loginTestTokenBody)
+		f.on(http.MethodGet, loginTestAccountGlobal, 200, loginTestAcctBody)
+		f.on(http.MethodGet, "/v2/plugin/accounts", 200, `{"code":0,"data":{"accounts":[{"uid":"g-1"}]}}`)
+		c := loginTestClient(f)
+		if _, err := c.SetPushedDeviceToken("", "v3:cn-global-push", 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.SetPushedDeviceTokenWithPlatform("g-1", "v3:global-explicit-g1", "windows", 0); err != nil {
+			t.Fatal(err)
+		}
+
+		st, err := c.LoginAuthStateForAccount("global", "", "", "g-1")
+		if err != nil {
+			t.Fatalf("LoginAuthStateForAccount(global): %v", err)
+		}
+		tok, pending, err := c.LoginPollToken("global", st.State, st.Trace)
+		if err != nil || pending {
+			t.Fatalf("LoginPollToken(global): pending=%v err=%v", pending, err)
+		}
+		if _, err := c.LoginFetchAccount("global", st.State, tok, st.Trace); err != nil {
+			t.Fatalf("LoginFetchAccount(global): %v", err)
+		}
+		reqs := f.seen()
+		if len(reqs) != 4 {
+			t.Fatalf("国际版应发出 4 次登录请求，实际 %d", len(reqs))
+		}
+		for i, r := range reqs {
+			loginWantHeader(t, r.header, "X-Device-Token", "v3:global-explicit-g1")
+			loginWantHeader(t, r.header, "X-Client-Platform", "windows")
+			_ = i
+		}
+	})
+}

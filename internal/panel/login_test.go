@@ -793,4 +793,76 @@ func TestLoginPollDeviceTokenPersistence(t *testing.T) {
 			t.Fatalf("有外部实时源重登应更新落盘 device_token，got %q", got)
 		}
 	})
+
+	t.Run("原账号重新登录按目标 UID 命中按号目录与按号推送并在全三步透传令牌与平台", func(t *testing.T) {
+		p, up, dir := newLoginPanel(t)
+		perDir := t.TempDir()
+		acctTok := "v3:per-dir-relogin-token-1234567890"
+		if err := os.WriteFile(perDir+"/u-dir-relogin.json", []byte(`{"token":"`+acctTok+`","platform":"windows"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p.cfg.Upstream.SetDeviceTokenFile(perDir)
+
+		orig := &auth.Auth{
+			UID:          "u-dir-relogin",
+			Nickname:     "按号目录老号",
+			AccessToken:  "at-old",
+			RefreshToken: "rt-old",
+			FilePath:     dir + "/workbuddy-u-dir-relogin.json",
+		}
+		if err := orig.SaveAtomic(); err != nil {
+			t.Fatal(err)
+		}
+		p.cfg.Pool.Add(orig)
+		p.cfg.Pool.Disable(orig.UID, "12153 session dead")
+
+		up.on(http.MethodPost, loginCNHost, loginStatePath, "windows",
+			autoOK(autoEnvelope(`{"state":"st-dir-relogin","authUrl":"https://auth.example/dir-relogin"}`)))
+		up.on(http.MethodGet, loginCNHost, loginTokenPath, "windows",
+			autoOK(autoEnvelope(`{"accessToken":"at-new","refreshToken":"rt-new","expiresIn":3600,"domain":"www.workbuddy.cn"}`)))
+		up.on(http.MethodGet, loginCNHost, loginAccountPathCN, "windows",
+			autoOK(autoEnvelope(`{"uid":"u-dir-relogin","nickname":"按号目录老号"}`)))
+
+		autoWantCode(t, postJSON(t, p, "/panel/api/accounts/u-dir-relogin/relogin", `{}`), http.StatusOK)
+		autoWantCode(t, loginPollState(p, "st-dir-relogin"), http.StatusOK)
+
+		for _, r := range []autoReq{
+			up.requestsTo(http.MethodPost, loginCNHost, loginStatePath, "windows")[0],
+			up.requestsTo(http.MethodGet, loginCNHost, loginTokenPath, "windows")[0],
+			up.requestsTo(http.MethodGet, loginCNHost, loginAccountPathCN, "windows")[0],
+		} {
+			if got := r.Header.Get("X-Device-Token"); got != acctTok {
+				t.Fatalf("%s %s 应按原账号 UID 命中按号目录令牌，got %q want %q", r.Method, r.Path, got, acctTok)
+			}
+			if got := r.Header.Get("X-Client-Platform"); got != "windows" {
+				t.Fatalf("%s %s 应自动切换为 windows 画像，got %q", r.Method, r.Path, got)
+			}
+		}
+		if got := loadAuth(t, dir, "u-dir-relogin").DeviceToken; got != acctTok {
+			t.Fatalf("重登落盘 device_token 应更新为 %q，got %q", acctTok, got)
+		}
+
+		// 按号推送覆盖按号目录，且同样透传到重登全三步。
+		pushTok := "v3:per-push-relogin-token-9876543210"
+		if _, err := p.cfg.Upstream.SetPushedDeviceTokenWithPlatform("u-dir-relogin", pushTok, "windows", 0); err != nil {
+			t.Fatal(err)
+		}
+		up.on(http.MethodPost, loginCNHost, loginStatePath, "windows",
+			autoOK(autoEnvelope(`{"state":"st-push-relogin","authUrl":"https://auth.example/push-relogin"}`)))
+		autoWantCode(t, postJSON(t, p, "/panel/api/accounts/u-dir-relogin/relogin", `{}`), http.StatusOK)
+		autoWantCode(t, loginPollState(p, "st-push-relogin"), http.StatusOK)
+		for _, reqs := range [][]autoReq{
+			up.requestsTo(http.MethodPost, loginCNHost, loginStatePath, "windows"),
+			up.requestsTo(http.MethodGet, loginCNHost, loginTokenPath, "windows"),
+			up.requestsTo(http.MethodGet, loginCNHost, loginAccountPathCN, "windows"),
+		} {
+			last := reqs[len(reqs)-1]
+			if got := last.Header.Get("X-Device-Token"); got != pushTok {
+				t.Fatalf("按号推送重登 %s %s X-Device-Token = %q want %q", last.Method, last.Path, got, pushTok)
+			}
+		}
+		if got := loadAuth(t, dir, "u-dir-relogin").DeviceToken; got != pushTok {
+			t.Fatalf("按号推送重登落盘 device_token = %q want %q", got, pushTok)
+		}
+	})
 }

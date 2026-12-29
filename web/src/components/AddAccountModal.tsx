@@ -16,7 +16,7 @@ import { accountImportForm, annotateImportMessage } from '../lib/importAccounts'
 import { copyText } from '../lib/clipboard'
 import { deviceTokenMetaParts, deviceTokenModeLabel } from '../lib/deviceToken'
 import { defaultPoolOf, poolSummary } from '../lib/proxies'
-import { qk, useDeviceToken, useProxies } from '../lib/queries'
+import { qk, useAccountDeviceToken, useDeviceToken, useProxies } from '../lib/queries'
 import { TARGETS } from '../lib/targets'
 import type { DeviceTokenRefreshResp, ImportResp, LoginPoll, LoginStart } from '../lib/types'
 import { BusyButton } from './Feedback'
@@ -138,10 +138,12 @@ function AddAccountBody({ onClose }: { onClose: () => void }) {
   )
 }
 
-/** 国内版添加账号时展示外部 X-Device-Token 脱敏健康状态，支持手动刷新 */
-function DeviceTokenBanner() {
+/** 国内版添加/重新登录账号时展示外部 X-Device-Token 脱敏健康状态（重登时按目标账号 UID 核对），支持手动刷新 */
+function DeviceTokenBanner({ uid }: { uid?: string }) {
   const qc = useQueryClient()
-  const { data, isLoading, isError, error, refetch } = useDeviceToken(true)
+  const globalQ = useDeviceToken(!uid)
+  const acctQ = useAccountDeviceToken(uid ?? null, !!uid)
+  const { data, isLoading, isError, error, refetch } = uid ? acctQ : globalQ
   const [refreshing, setRefreshing] = useState(false)
   const mountedRef = useRef(true)
 
@@ -155,11 +157,16 @@ function DeviceTokenBanner() {
     try {
       const res = await post<DeviceTokenRefreshResp>('device_token/refresh', {})
       if (res.status) qc.setQueryData(qk.deviceToken, res.status)
+      let latest = res.status
+      if (uid) {
+        const next = await acctQ.refetch()
+        if (next.data) latest = next.data
+      }
       if (!mountedRef.current) return
-      if (res.ok && res.status?.ready) {
-        toast.success(`设备令牌状态已刷新（${deviceTokenModeLabel(res.status)}）`)
+      if (res.ok && latest?.ready) {
+        toast.success(`设备令牌状态已刷新（${deviceTokenModeLabel(latest)}）`)
       } else {
-        toast.info(res.status?.hint || '当前未检测到外部设备令牌')
+        toast.info(latest?.hint || '当前未检测到外部设备令牌')
       }
     } catch (e) {
       if (mountedRef.current) toast.danger('刷新状态失败：' + errorMessage(e))
@@ -248,13 +255,18 @@ function DeviceTokenBanner() {
     )
   }
 
+  const missingConfigured = data.source !== 'none' || (!!data.mode && data.mode !== 'none')
   return (
-    <Alert status="accent">
+    <Alert status={missingConfigured ? 'warning' : 'accent'}>
       <Alert.Indicator />
       <Alert.Content>
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
-            <Alert.Title>未配置外部设备令牌（可选）</Alert.Title>
+            <Alert.Title>
+              {missingConfigured
+                ? `${uid ? '该账号未命中外部设备令牌' : '外部设备令牌未就绪'} · ${deviceTokenModeLabel(data)}`
+                : '未配置外部设备令牌（可选）'}
+            </Alert.Title>
             <Alert.Description className="break-words text-xs">
               {data.hint || '如需附加 X-Device-Token，可配置 upstream.device_token_file（单文件或按号目录）或调用面板推送 API（PUT /panel/api/device_token）。'}
             </Alert.Description>
@@ -367,7 +379,7 @@ function LoginPanel({ realm, onClose, account }: { account?: ReloginTarget; real
 
   return (
     <div className="flex flex-col gap-4">
-      {realm === 'cn' && <DeviceTokenBanner />}
+      {realm === 'cn' && <DeviceTokenBanner uid={account?.uid} />}
       {account && <p className="text-sm">请用原账号「{accountName(account)}」（{realm === 'global' ? '国际版' : '国内版'}）授权。登录其他账号不会覆盖原记录。</p>}
       {!account && realm === 'global' && <p className="text-sm text-muted">国际版登录后，网关自动完成注册地区、激活与试用额度领取（如开启「添加后立即签到」也会同步尝试签到）。</p>}
       {!account && <PoolPicker

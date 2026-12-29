@@ -311,17 +311,6 @@ func (c *Client) effectiveDevicePlatform(a *auth.Auth) string {
 	return c.devicePlatformValue()
 }
 
-// loginDevicePlatform 解析指定域登录链路生效的设备画像平台：
-// 若登录阶段命中的外部 X-Device-Token 显式声明了 platform，自动跟随；否则回落全局默认平台。
-func (c *Client) loginDevicePlatform(realm string) string {
-	if c != nil {
-		if tok, plat := c.loginDeviceTokenWithMeta(realm, ""); tok != "" && plat != "" {
-			return plat
-		}
-	}
-	return c.devicePlatformValue()
-}
-
 // accountDeviceProfile 返回账号 a 在当前客户端配置与供票平台下生效的确定性硬件画像。
 func (c *Client) accountDeviceProfile(a *auth.Auth) macDeviceProfile {
 	return deviceProfileForSeedPlatform(AccountDeviceID(a), c.effectiveDevicePlatform(a))

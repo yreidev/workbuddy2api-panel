@@ -127,7 +127,7 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 		err error
 	)
 	if target != nil {
-		st, err = p.cfg.Upstream.LoginAuthStateWithDevice(realm, proxy, upstream.AccountDeviceID(target))
+		st, err = p.cfg.Upstream.LoginAuthStateForAccount(realm, proxy, upstream.AccountDeviceID(target), target.UID)
 	} else {
 		st, err = p.cfg.Upstream.LoginAuthState(realm, proxy)
 	}
