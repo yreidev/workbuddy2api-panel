@@ -434,7 +434,7 @@ func (c *Client) privateDataValue(a *auth.Auth) string {
 //     B3 规范只认 16/32 hex TraceId 与 16 hex SpanId；入站 conversationRequestID 非法时 TraceId
 //     回落 messageID（恒 32 hex），SpanId 每条消息随机新生成。traceparent 只认 32 位小写 hex，16 位的左补零。
 //
-// 官方主对话不发 X-Root-Request-ID（只有子代理带），这里也不发。
+// 默认桌面身份（非 client_name="SaaS"）同步发送与轮次 ID 同值的 X-Root-Request-ID。
 func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
 	convReqID := meta.ConversationRequestID
 	if convReqID == "" {
@@ -487,18 +487,6 @@ func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
 // isOversizedBaggage 与 MAX_BAGGAGE_STRING_LENGTH）。
 const maxBaggageBytes = 8192
 
-// buildChatBaggage 构造官方桌面端 5.13.x 对话请求的 W3C baggage 头。
-// 依据（实包核对国内版 5.13.2 与国际版 5.13.4，两域相同）：
-//  1. 桌面端主进程 app/main/buddy-telemetry-context.js 默认持有 {buddyId:"", buddyName:""}，
-//     app/main/handlers.js（daemon.prompt.forward）与 app/main/node.js（buildDispatchOutboundPromptMeta /
-//     mergeBuddyBaggage）先拼入 buddyId=,buddyName=；
-//  2. app/main/node.js 的 toHarnessPromptMeta 在 promptRequestId 满足 /^[0-9a-f]{32}$/ 时追加
-//     workbuddy.prompt_request_id，在 clientSendTime 为正整数毫秒时追加 workbuddy.client_send_time；
-//  3. 内置 CLI codebuddy-lite-wb.mjs 启动时经 installClientPlatformBaggage 注册默认条目
-//     workbuddy.client_platform=pc；createTurnContext 经 setMissingBaggageEntries 补入
-//     codebuddy.session_id 与 workbuddy.client_platform，bindCurrentTurnContext 补入
-//     codebuddy.conversation_request_id；最终 axiosToFetchAdapter 经 W3CBaggagePropagator 写入请求头。
-//
 // encodeChatUserinfo 构造 X-Userinfo 的 base64 值（键顺序 { uin, [owner_uin], token_source: "bearer" }）。
 func encodeChatUserinfo(a *auth.Auth) string {
 	if a == nil || a.UID == "" {
@@ -521,6 +509,17 @@ func encodeChatUserinfo(a *auth.Auth) string {
 	return base64.StdEncoding.EncodeToString(raw)
 }
 
+// buildChatBaggage 构造官方桌面端 5.13.x 对话请求的 8 段 W3C baggage 头。
+// 依据（实包核对国内版 5.13.2 与国际版 5.13.4，两域相同）：
+//  1. 桌面端主进程 app/main/buddy-telemetry-context.js 默认持有 {buddyId:"", buddyName:""}，
+//     app/main/handlers.js（daemon.prompt.forward）与 app/main/node.js（buildDispatchOutboundPromptMeta /
+//     mergeBuddyBaggage）先拼入 buddyId=,buddyName=；
+//  2. app/main/node.js 的 toHarnessPromptMeta 在 promptRequestId 满足 /^[0-9a-f]{32}$/ 时追加
+//     workbuddy.prompt_request_id，在 clientSendTime 为正整数毫秒时追加 workbuddy.client_send_time；
+//  3. 内置 CLI codebuddy-lite-wb.mjs 启动时经 installClientPlatformBaggage 注册默认条目
+//     workbuddy.client_platform=pc；createTurnContext 经 setMissingBaggageEntries 补入
+//     codebuddy.session_id 与 workbuddy.client_platform，bindCurrentTurnContext 补入
+//     codebuddy.conversation_request_id，末尾附加 x-agent-intent=craft；最终经 W3CBaggagePropagator 写入请求头。
 func buildChatBaggage(convID, convReqID string, clientSendTimeMs int64) string {
 	if clientSendTimeMs <= 0 {
 		clientSendTimeMs = time.Now().UnixMilli()
