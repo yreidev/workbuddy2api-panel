@@ -6,7 +6,7 @@
 // 写入是深合并 + 原子替换，表单只提交它管理的键，未知键原样保留。
 // 「日志留存」分组每类一张卡片，页脚显示这类日志现在的占用并能清空（见 StoreFooter）。
 import { useMemo, useState } from 'react'
-import { Eye, EyeSlash } from '@gravity-ui/icons'
+import { Eye, EyeSlash, ShieldCheck } from '@gravity-ui/icons'
 import {
   Button, Card, Chip, Description, FieldError, Input, InputGroup, Label, ListBox, NumberField, Select, Switch, Tabs,
   TextField, toast,
@@ -23,6 +23,7 @@ import type { SaveConfigResp } from '../../lib/types'
 import { BusyButton, Confirm, Loaded } from '../../components/Feedback'
 import { FloatingActionBar } from '../../components/FloatingActionBar'
 import { InfoTip } from '../../components/Panel'
+import { AntiRiskPresetModal } from './AntiRiskPresetModal'
 import { DeviceTokenCard } from './DeviceTokenCard'
 import { StoreFooter } from './StoreFooter'
 
@@ -46,6 +47,7 @@ function ConfigForm({ path, config }: { path?: string; config: Record<string, un
   const tab: ConfigTabId = searchTab ?? 'service'
   const [edits, setEdits] = useState<FormValues>({})
   const [saving, setSaving] = useState(false)
+  const [presetOpen, setPresetOpen] = useState(false)
   const storage = useLogStorage(tab === 'logs')
   const values = { ...base, ...edits }
   const changed = changedFields(base, values)
@@ -106,10 +108,15 @@ function ConfigForm({ path, config }: { path?: string; config: Record<string, un
 
   return (
     <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void save() }}>
-      {(path || multiPlatform) && <div className="flex flex-wrap items-center gap-1">
-        {path && <p className="break-all text-sm text-muted">配置文件：<span className="font-mono">{path}</span></p>}
-        {multiPlatform && <InfoTip label="配置适用范围">服务、鉴权、日志和客户端密钥适用于全部平台；签到排程同时覆盖 WorkBuddy 与 Trae 国内版，保活排程同时覆盖 WorkBuddy 与商汤小浣熊。积分保底、成长任务与跨域成本策略为 WorkBuddy 专属。Trae／Qoder／商汤小浣熊的暂停、分组、优先级、代理、模型限制及测活模型在账号设置中修改。</InfoTip>}
-      </div>}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1">
+          {path && <p className="break-all text-sm text-muted">配置文件：<span className="font-mono">{path}</span></p>}
+          {multiPlatform && <InfoTip label="配置适用范围">服务、鉴权、日志和客户端密钥适用于全部平台；签到排程同时覆盖 WorkBuddy 与 Trae 国内版，保活排程同时覆盖 WorkBuddy 与商汤小浣熊。积分保底、成长任务与跨域成本策略为 WorkBuddy 专属。Trae／Qoder／商汤小浣熊的暂停、分组、优先级、代理、模型限制及测活模型在账号设置中修改。</InfoTip>}
+        </div>
+        <Button size="sm" variant="secondary" onPress={() => setPresetOpen(true)}>
+          <ShieldCheck />防风控保守预设
+        </Button>
+      </div>
       <Tabs selectedKey={tab} onSelectionChange={(k) => void navigate({ to: '/config', search: { tab: k as ConfigTabId }, replace: true })}>
         <Tabs.ListContainer>
           <Tabs.List aria-label="配置分组">
@@ -163,6 +170,16 @@ function ConfigForm({ path, config }: { path?: string; config: Record<string, un
         <Button size="sm" variant="secondary" isDisabled={changed.length === 0 || saving} onPress={() => setEdits({})}>放弃修改</Button>
         <BusyButton type="submit" size="sm" variant="primary" busy={saving} isDisabled={changed.length === 0}>保存配置</BusyButton>
       </FloatingActionBar>
+
+      <AntiRiskPresetModal
+        open={presetOpen}
+        values={values}
+        onClose={() => setPresetOpen(false)}
+        onApply={(patch, count) => {
+          setEdits((e) => ({ ...e, ...patch }))
+          toast.info(`已将 ${count} 项防风控保守预设填入草稿，可在各标签页核对微调后点击底部「保存配置」`)
+        }}
+      />
 
       <Confirm
         open={blocker.status === 'blocked'}

@@ -3,7 +3,10 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 import { describe, expect, it } from 'vitest'
-import { ALL_FIELDS, CONFIG_TABS, changedFields, fromForm, tabOfField, toForm, validateField } from './config'
+import {
+  ALL_FIELDS, CONFIG_TABS, buildAntiRiskPreset, changedFields, formatPresetValue, fromForm,
+  isDynamicDeviceTokenMode, presetDraftPatch, tabOfField, toForm, validateField,
+} from './config'
 
 const field = (name: string) => ALL_FIELDS.find((f) => f.name === name)!
 
@@ -225,5 +228,77 @@ describe('配置表单', () => {
     expect(validateField(field('device_token_max_age'), 'bad')).not.toBeNull()
     const maxAge = fromForm(toForm({ upstream: { device_token_max_age: '5m' } })) as { upstream: Record<string, unknown> }
     expect(maxAge.upstream.device_token_max_age).toBe('5m')
+  })
+
+  it('国内版防风控保守预设：全部热生效、只设国内版 max_rpm=6、不改 max_in_flight 且按供票模式条件填入 device_token_max_age', () => {
+    expect(isDynamicDeviceTokenMode('file')).toBe(true)
+    expect(isDynamicDeviceTokenMode('dir')).toBe(true)
+    expect(isDynamicDeviceTokenMode('push_global')).toBe(true)
+    expect(isDynamicDeviceTokenMode('push_per_account')).toBe(true)
+    expect(isDynamicDeviceTokenMode('config')).toBe(false)
+    expect(isDynamicDeviceTokenMode('account_file')).toBe(false)
+    expect(isDynamicDeviceTokenMode('none')).toBe(false)
+
+    // 默认配置且未接入动态外部设备令牌：跳过 device_token_max_age，不触碰 max_rpm_global 与 max_in_flight
+    const base = toForm({
+      pool: { max_in_flight: 3, max_rpm: 0, max_rpm_global: 0 },
+      schedule: {
+        balance_refresh_minutes: 5,
+        keepalive_account_delay: '0',
+        task_account_delay: '2s',
+        task_account_jitter: '3s',
+        checkin_on_add: false,
+      },
+      upstream: { device_token_max_age: '0' },
+    })
+    const itemsNoDyn = buildAntiRiskPreset(base, { dynamicDeviceToken: false })
+    for (const item of itemsNoDyn) {
+      const f = field(item.name)
+      expect(f.restart).toBeFalsy()
+      expect(validateField(f, item.target)).toBeNull()
+    }
+    const patchNoDyn = presetDraftPatch(itemsNoDyn)
+    expect(patchNoDyn).toEqual({
+      max_rpm: '6',
+      balance_refresh_minutes: '30',
+      keepalive_account_delay: '3m',
+      task_account_delay: '15s',
+      task_account_jitter: '15s',
+    })
+    expect('max_in_flight' in patchNoDyn).toBe(false)
+    expect('max_rpm_global' in patchNoDyn).toBe(false)
+    expect('device_token_max_age' in patchNoDyn).toBe(false)
+    expect(itemsNoDyn.find((x) => x.name === 'device_token_max_age')?.skippedReason).toContain('未检测到动态外部设备令牌')
+    expect(itemsNoDyn.find((x) => x.name === 'checkin_on_add')?.changed).toBe(false)
+
+    // 已接入动态外部设备令牌 + 曾手动开启 checkin_on_add：同时填入 device_token_max_age=5m 与 checkin_on_add=false
+    const withDyn = buildAntiRiskPreset({ ...base, checkin_on_add: true }, { dynamicDeviceToken: true })
+    expect(presetDraftPatch(withDyn)).toMatchObject({
+      max_rpm: '6',
+      balance_refresh_minutes: '30',
+      keepalive_account_delay: '3m',
+      task_account_delay: '15s',
+      task_account_jitter: '15s',
+      checkin_on_add: false,
+      device_token_max_age: '5m',
+    })
+
+    // 等价时长写法（180s == 3m、300s == 5m）判为已对齐，不再重复产生改动
+    const aligned = buildAntiRiskPreset({
+      ...base,
+      max_rpm: '6',
+      balance_refresh_minutes: '30',
+      keepalive_account_delay: '180s',
+      task_account_delay: '15s',
+      task_account_jitter: '15s',
+      checkin_on_add: false,
+      device_token_max_age: '300s',
+    }, { dynamicDeviceToken: true })
+    expect(presetDraftPatch(aligned)).toEqual({})
+
+    expect(formatPresetValue('max_rpm', '0')).toBe('0（不限制）')
+    expect(formatPresetValue('balance_refresh_minutes', '30')).toBe('30 分钟')
+    expect(formatPresetValue('checkin_on_add', false)).toBe('关闭')
+    expect(formatPresetValue('keepalive_account_delay', '0')).toBe('0（关闭）')
   })
 })
