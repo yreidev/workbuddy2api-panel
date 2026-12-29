@@ -34,6 +34,8 @@ func TestApplyEnvAllFields(t *testing.T) {
 		"WB2A_CLIENT_NAME":            "WorkBuddy",
 		"WB2A_DEVICE_TOKEN":           "dev-token",
 		"WB2A_DEVICE_TOKEN_FILE":      "dev-token-file",
+		"WB2A_DEVICE_PLATFORM":        "windows",
+		"WB2A_DEVICE_TOKEN_MAX_AGE":   "5m",
 		"WB2A_PASSTHROUGH_IP":         "true",
 		"WB2A_MODEL_OPTIMIZATION":     "true",
 		"WB2A_SANITIZE_FINGERPRINTS":  "false",
@@ -60,6 +62,7 @@ func TestApplyEnvAllFields(t *testing.T) {
 	if u.TimeoutSeconds != 33 || u.HeaderTimeoutSeconds != 44 || u.IdleTimeoutSeconds != 55 ||
 		u.UserAgent != "env-ua" || u.ClientVersion != "9.9.9" || u.CliVersion != "8.8.8" ||
 		u.ClientName != "WorkBuddy" || u.DeviceToken != "dev-token" || u.DeviceTokenFile != "dev-token-file" ||
+		u.DevicePlatform != "windows" || u.DeviceTokenMaxAge != "5m" ||
 		!u.PassthroughIP || !u.ModelOptimization {
 		t.Fatalf("upstream 字段未覆盖: %+v", u)
 	}

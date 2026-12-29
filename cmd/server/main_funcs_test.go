@@ -443,7 +443,7 @@ func TestSaveConfig(t *testing.T) {
   "pool": {"cross_realm": true, "credit_floor": 9, "expiring_soon": "30m"},
   "schedule": {"keepalive_renew_before": "72h", "keepalive_account_delay": "3m", "task_slot_jitter": "8m", "task_kind_stagger": "15s", "task_account_delay": "4s", "task_account_jitter": "6s"},
   "panel": {"update_check": true, "update_channel": "prerelease", "announcements": true},
-  "upstream": {"timeout_seconds": 45, "model_optimization": true, "device_token_max_age": "5m"},
+  "upstream": {"timeout_seconds": 45, "model_optimization": true, "device_platform": "windows", "device_token_max_age": "5m"},
   "model_routes": [
     {"match": " claude-*haiku* ", "target": "cn:glm-5.2 "},
     {"match": " trae:* ", "targets": [" traecode:cn:* ", " cn:* "]}
@@ -523,6 +523,9 @@ func TestSaveConfig(t *testing.T) {
 		}
 		if gotPacing := sch.TaskPacing(); gotPacing != wantPacing {
 			t.Fatalf("后台任务节流未热更新: got=%+v want=%+v", gotPacing, wantPacing)
+		}
+		if up.DevicePlatform != upstream.DevicePlatformWindows {
+			t.Fatalf("出站设备画像平台未热更新: %q", up.DevicePlatform)
 		}
 		if up.DeviceTokenMaxAge != 5*time.Minute {
 			t.Fatalf("外部设备令牌超期硬作废未热更新: %v", up.DeviceTokenMaxAge)

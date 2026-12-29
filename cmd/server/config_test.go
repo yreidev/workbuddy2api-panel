@@ -1304,6 +1304,17 @@ func TestDevicePlatformConfigAndEnv(t *testing.T) {
 	if _, err := ParseConfig([]byte(`{"upstream":{"device_platform":"linux"}}`)); err == nil {
 		t.Fatal("非法 upstream.device_platform 应报错")
 	}
+	// timeout_seconds=0（未设置/显式归零）不得把显式指定的 device_platform 覆盖回 macos，也不得掩盖非法值。
+	cZero, err := ParseConfig([]byte(`{"upstream":{"timeout_seconds":0,"device_platform":"windows"}}`))
+	if err != nil {
+		t.Fatalf("ParseConfig timeout_seconds=0 + windows: %v", err)
+	}
+	if cZero.Upstream.TimeoutSeconds != 120 || cZero.Upstream.DevicePlatform != "windows" {
+		t.Fatalf("timeout_seconds=0 不得覆盖 device_platform: timeout=%d platform=%q", cZero.Upstream.TimeoutSeconds, cZero.Upstream.DevicePlatform)
+	}
+	if _, err := ParseConfig([]byte(`{"upstream":{"timeout_seconds":0,"device_platform":"linux"}}`)); err == nil {
+		t.Fatal("timeout_seconds=0 配合非法 device_platform 仍应报错")
+	}
 }
 
 // TestKeepaliveAccountDelayConfig 验证保活独立账号间大间隔配置的默认值、解析与非法拒绝。
