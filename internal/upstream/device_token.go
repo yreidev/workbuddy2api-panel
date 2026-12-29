@@ -14,6 +14,9 @@
 package upstream
 
 import (
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -33,6 +36,8 @@ var (
 	ErrDeviceTokenUIDInvalid = errors.New("device token uid invalid")
 	// ErrDeviceTokenTTLInvalid 表示推送 TTL 超出允许范围。
 	ErrDeviceTokenTTLInvalid = errors.New("device token ttl invalid")
+	// ErrDeviceTokenPlatformInvalid 表示外部设备令牌声明的平台画像非法（仅允许 macos / windows 或留空）。
+	ErrDeviceTokenPlatformInvalid = errors.New("device token platform invalid")
 )
 
 // deviceTokenFileTTL 外部文件读取缓存 TTL：5 秒内复用内存值，到期自动重读。
@@ -47,24 +52,37 @@ const (
 	deviceTokenMaxPushTTL = 24 * time.Hour
 	// deviceTokenMaxPushedUIDs 内存中最多保留的按号推送条目数上限，防止无限增长。
 	deviceTokenMaxPushedUIDs = 2048
+	// v3MinValidTimestampMs / v3MaxValidTimestampMs 限制 v3: 明文外层时间戳的合理区间（2020-01-01 ~ 2100-01-01），
+	// 避免把占位或测试字符串误判为真实签发时刻。
+	v3MinValidTimestampMs = 1577836800000
+	v3MaxValidTimestampMs = 4102444800000
+	// v3DowngradedMinRawBytes 离线降级态（首字节 0x01）后紧跟 256 字节 RSA 密文块及载荷，
+	// 要求解码长度至少 273 字节，避免短字符串误报。
+	v3DowngradedMinRawBytes = 1 + 256 + 16
 )
 
 // DeviceTokenStatus 设备令牌（X-Device-Token）的脱敏状态快照，供面板展示，绝不暴露完整正文。
 type DeviceTokenStatus struct {
-	Mode           string    `json:"mode,omitempty"`            // push_per_account / push_global / dir / file / config / none
-	Source         string    `json:"source"`                    // push / file / config / none
-	Ready          bool      `json:"ready"`                     // 当前是否已有可用令牌
-	Stale          bool      `json:"stale,omitempty"`           // 动态来源是否已超过 5 分钟未更新
-	TokenPrefix    string    `json:"token_prefix,omitempty"`    // 脱敏前缀，绝不返回完整原文
-	TokenLen       int       `json:"token_len,omitempty"`       // 令牌字节长度
-	UpdatedAt      time.Time `json:"updated_at,omitempty"`      // 最近更新时间（文件 mtime 或推送时刻）
-	ExpiresAt      time.Time `json:"expires_at,omitempty"`      // 推送模式设置了 TTL 时的到期时间
-	ActiveAccounts int       `json:"active_accounts,omitempty"` // 按号目录或按号推送下的有效账号数
-	Hint           string    `json:"hint,omitempty"`            // 简短接入或状态提示
+	Mode              string    `json:"mode,omitempty"`               // push_per_account / push_global / dir / file / config / none
+	Source            string    `json:"source"`                       // push / file / config / none
+	Ready             bool      `json:"ready"`                        // 当前是否已有可用令牌
+	Stale             bool      `json:"stale,omitempty"`              // 动态来源已超 5 分钟未更新，或 v3: 明文签发时刻已超 5 分钟
+	Expired           bool      `json:"expired,omitempty"`            // 命中 upstream.device_token_max_age 超期硬作废（已自动停发，宁缺毋滥）
+	Downgraded        bool      `json:"downgraded,omitempty"`         // v3: 外层明文首字节为 0x01，表示外部 SDK 处于离线降级态（零解密）
+	TokenPrefix       string    `json:"token_prefix,omitempty"`       // 脱敏前缀，绝不返回完整原文
+	TokenLen          int       `json:"token_len,omitempty"`          // 令牌字节长度
+	Platform          string    `json:"platform,omitempty"`           // 外部供票显式声明的平台（macos / windows），未声明时为空
+	EffectivePlatform string    `json:"effective_platform,omitempty"` // 实际生效的出站设备画像平台（macos / windows）
+	IssuedAt          time.Time `json:"issued_at,omitempty"`          // 从 v3: 外层明文前 9 字节解析的真实签发时刻（零解密；仅在线态 0x00 可用）
+	UpdatedAt         time.Time `json:"updated_at,omitempty"`         // 最近更新时间（文件 mtime 或推送时刻）
+	ExpiresAt         time.Time `json:"expires_at,omitempty"`         // 推送模式设置了 TTL 时的到期时间
+	ActiveAccounts    int       `json:"active_accounts,omitempty"`    // 按号目录或按号推送下的有效账号数
+	Hint              string    `json:"hint,omitempty"`               // 简短接入或状态提示
 }
 
 type pushedDeviceToken struct {
 	Token     string
+	Platform  string // 可选："macos" 或 "windows"；空表示沿用全局 upstream.device_platform
 	UpdatedAt time.Time
 	ExpiresAt time.Time // 零值表示不设硬过期，仅在面板按 5 分钟阈值提示陈旧
 }
@@ -74,10 +92,11 @@ func (e pushedDeviceToken) expired(now time.Time) bool {
 }
 
 type dtFileEntry struct {
-	token   string
-	modTime time.Time
-	readAt  time.Time
-	lastErr error
+	token    string
+	platform string
+	modTime  time.Time
+	readAt   time.Time
+	lastErr  error
 }
 
 // deviceTokenFileCache 按文件路径缓存读取结果（兼容单文件与按号目录多文件）。
@@ -144,6 +163,87 @@ func maskDeviceTokenPrefix(tok string) string {
 	return "***"
 }
 
+// parseDeviceTokenHeader 仅解析 v3:<base64> 外层未加密前 9 字节（不涉及任何密钥或解密）：
+//   - 首字节 0x00（正常在线态）：第 1..8 字节为大端 64 位 Unix 毫秒签发时间戳；
+//   - 首字节 0x01（离线降级态）：解码长度 >= 273 字节时标记 downgraded=true。
+//
+// 非 v3: 或不符合结构时返回零值，绝不阻断令牌使用。
+func parseDeviceTokenHeader(tok string) (issuedAt time.Time, downgraded bool) {
+	if !strings.HasPrefix(tok, "v3:") {
+		return time.Time{}, false
+	}
+	payload := tok[3:]
+	if len(payload) < 12 {
+		return time.Time{}, false
+	}
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		raw, err = base64.RawStdEncoding.DecodeString(payload)
+		if err != nil {
+			return time.Time{}, false
+		}
+	}
+	if len(raw) < 10 {
+		return time.Time{}, false
+	}
+	switch raw[0] {
+	case 0x00:
+		ms := int64(binary.BigEndian.Uint64(raw[1:9]))
+		if ms >= v3MinValidTimestampMs && ms <= v3MaxValidTimestampMs {
+			return time.UnixMilli(ms).UTC(), false
+		}
+	case 0x01:
+		if len(raw) >= v3DowngradedMinRawBytes {
+			return time.Time{}, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// inspectDeviceTokenAge 结合 v3: 明文签发时刻与动态来源更新时间（文件 mtime / 推送时刻）判定陈旧与硬过期：
+// maxAge <= 0 时永不硬过期；maxAge > 0 时任一有效时间超过 maxAge 即返回 agedOut=true（宁缺毋滥停发）。
+func inspectDeviceTokenAge(tok string, updatedAt, now time.Time, maxAge time.Duration) (issuedAt time.Time, downgraded, agedOut bool) {
+	if tok == "" {
+		return time.Time{}, false, false
+	}
+	issuedAt, downgraded = parseDeviceTokenHeader(tok)
+	if maxAge <= 0 {
+		return issuedAt, downgraded, false
+	}
+	if !issuedAt.IsZero() && now.Sub(issuedAt) > maxAge {
+		return issuedAt, downgraded, true
+	}
+	if !updatedAt.IsZero() && now.Sub(updatedAt) > maxAge {
+		return issuedAt, downgraded, true
+	}
+	return issuedAt, downgraded, false
+}
+
+// applyDeviceTokenEnvelopeMeta 将 v3: 外层明文头解析出的真实签发时刻、离线降级态与超期硬作废状态补入脱敏状态。
+// 当真实签发时刻已超过 5 分钟时同步置 Stale=true；若命中 upstream.device_token_max_age 超期，则置
+// Ready=false、Expired=true 并给出可操作提示。
+func applyDeviceTokenEnvelopeMeta(st *DeviceTokenStatus, tok string, updatedAt, now time.Time, maxAge time.Duration) {
+	if st == nil || tok == "" {
+		return
+	}
+	issuedAt, downgraded, agedOut := inspectDeviceTokenAge(tok, updatedAt, now, maxAge)
+	if !issuedAt.IsZero() {
+		st.IssuedAt = issuedAt
+		if now.Sub(issuedAt) > deviceTokenStaleAfter {
+			st.Stale = true
+		}
+	}
+	if downgraded {
+		st.Downgraded = true
+	}
+	if agedOut {
+		st.Ready = false
+		st.Stale = true
+		st.Expired = true
+		st.Hint = fmt.Sprintf("令牌已超过最大有效期 %s（upstream.device_token_max_age），已自动停发（宁缺毋滥）；请检查供票端是否正常刷新", maxAge)
+	}
+}
+
 // isDeviceTokenDir 报告 path 是否是一个已存在的目录（启用按号外部供票目录模式）。
 func isDeviceTokenDir(path string) bool {
 	if path == "" {
@@ -159,61 +259,69 @@ func readDeviceTokenFile(path string) string {
 	return tok
 }
 
-// readDeviceTokenSource 按 path 是文件还是目录解析设备令牌：
-//   - 目录：非空 uid 优先读 <dir>/<uid>.txt，其次 <dir>/<uid>，对应文件缺失即返回空串、绝不跨号兜底；
-//     仅当 uid 为空（如未绑定账号的只读探测或登录发起）时读取显式 default.txt；
+// readDeviceTokenSourceWithMeta 按 path 是文件还是目录解析设备令牌及文件内可选 JSON 声明的 platform：
+//   - 目录：非空 uid 优先读 <dir>/<uid>.txt，其次 <dir>/<uid>.json 与 <dir>/<uid>，对应文件缺失即返回空串、绝不跨号兜底；
+//     仅当 uid 为空（如未绑定账号的只读探测或登录发起）时读取显式 default.txt / default.json；
 //   - 普通文件：直接热读该文件。
-func readDeviceTokenSource(path, uid string) (string, time.Time) {
+func readDeviceTokenSourceWithMeta(path, uid string) (string, string, time.Time) {
 	if path == "" {
-		return "", time.Time{}
+		return "", "", time.Time{}
 	}
 	if !isDeviceTokenDir(path) {
-		return readDeviceTokenFileWithInfo(path)
+		return readDeviceTokenFileWithMeta(path)
 	}
 	if strings.TrimSpace(uid) != "" {
 		safe := SanitizeDeviceTokenUID(uid)
 		if safe == "" {
-			return "", time.Time{}
+			return "", "", time.Time{}
 		}
-		for _, name := range []string{safe + ".txt", safe} {
-			if tok, mt := readDeviceTokenFileWithInfo(filepath.Join(path, name)); tok != "" {
-				return tok, mt
+		for _, name := range []string{safe + ".txt", safe + ".json", safe} {
+			if tok, plat, mt := readDeviceTokenFileWithMeta(filepath.Join(path, name)); tok != "" {
+				return tok, plat, mt
 			}
 		}
-		return "", time.Time{}
+		return "", "", time.Time{}
 	}
-	return readDeviceTokenFileWithInfo(filepath.Join(path, "default.txt"))
+	for _, name := range []string{"default.txt", "default.json"} {
+		if tok, plat, mt := readDeviceTokenFileWithMeta(filepath.Join(path, name)); tok != "" {
+			return tok, plat, mt
+		}
+	}
+	return "", "", time.Time{}
 }
 
-// isAccountTokenFilename 判断目录模式下文件名是否为合法账号令牌文件（过滤临时文件、README 与 default.txt）。
+// isAccountTokenFilename 判断目录模式下文件名是否为合法账号令牌文件（过滤临时文件、README 与 default.*）。
 func isAccountTokenFilename(name string) bool {
 	if name == "" || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".tmp") {
 		return false
 	}
 	lower := strings.ToLower(name)
-	if lower == "default.txt" || strings.HasPrefix(lower, "readme") {
+	if lower == "default.txt" || lower == "default.json" || strings.HasPrefix(lower, "readme") {
 		return false
 	}
 	base := name
-	if strings.HasSuffix(lower, ".txt") {
+	switch {
+	case strings.HasSuffix(lower, ".txt"):
 		base = name[:len(name)-4]
-	} else if strings.Contains(name, ".") {
+	case strings.HasSuffix(lower, ".json"):
+		base = name[:len(name)-5]
+	case strings.Contains(name, "."):
 		return false
 	}
 	return SanitizeDeviceTokenUID(base) != ""
 }
 
 // inspectDeviceTokenDir 统计按号外部供票目录中有效账号令牌文件的数量与最新修改时间（脱敏展示用）。
-func inspectDeviceTokenDir(dir string) (count int, latestTok string, latestMod time.Time) {
+func inspectDeviceTokenDir(dir string) (count int, latestTok, latestPlat string, latestMod time.Time) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return 0, "", time.Time{}
+		return 0, "", "", time.Time{}
 	}
 	for _, e := range entries {
 		if e.IsDir() || !isAccountTokenFilename(e.Name()) {
 			continue
 		}
-		tok, mt := readDeviceTokenFileWithInfo(filepath.Join(dir, e.Name()))
+		tok, plat, mt := readDeviceTokenFileWithMeta(filepath.Join(dir, e.Name()))
 		if tok == "" {
 			continue
 		}
@@ -221,20 +329,26 @@ func inspectDeviceTokenDir(dir string) (count int, latestTok string, latestMod t
 		if mt.After(latestMod) || latestTok == "" {
 			latestMod = mt
 			latestTok = tok
+			latestPlat = plat
 		}
 	}
-	return count, latestTok, latestMod
+	return count, latestTok, latestPlat, latestMod
 }
 
 func readDeviceTokenFileWithInfo(path string) (string, time.Time) {
+	tok, _, mt := readDeviceTokenFileWithMeta(path)
+	return tok, mt
+}
+
+func readDeviceTokenFileWithMeta(path string) (string, string, time.Time) {
 	if path == "" {
-		return "", time.Time{}
+		return "", "", time.Time{}
 	}
 	dtFileCache.mu.Lock()
 	defer dtFileCache.mu.Unlock()
 	now := time.Now()
 	if ent, ok := dtFileCache.entries[path]; ok && !ent.readAt.IsZero() && now.Sub(ent.readAt) < deviceTokenFileTTL {
-		return ent.token, ent.modTime
+		return ent.token, ent.platform, ent.modTime
 	}
 	// 优先仅淘汰已过期条目，避免大号池按号目录模式突破 512 条时误清全表引发磁盘风暴。
 	if len(dtFileCache.entries) > 512 {
@@ -247,17 +361,50 @@ func readDeviceTokenFileWithInfo(path string) (string, time.Time) {
 			clear(dtFileCache.entries)
 		}
 	}
-	tok, modTime, err := readTrimmedFileWithModTime(path, deviceTokenFileMaxLen)
+	tok, plat, modTime, err := readDeviceTokenFileParsed(path, deviceTokenFileMaxLen)
 	ent := &dtFileEntry{readAt: now}
 	if err != nil {
 		ent.lastErr = err
 		dtFileCache.entries[path] = ent
-		return "", time.Time{}
+		return "", "", time.Time{}
 	}
 	ent.token = tok
+	ent.platform = plat
 	ent.modTime = modTime
 	dtFileCache.entries[path] = ent
-	return tok, modTime
+	return tok, plat, modTime
+}
+
+// parseDeviceTokenContent 解析外部令牌正文：兼容纯单行文本与 JSON 对象
+// {"token":"v3:...","platform":"windows|macos"}（platform 可选）。
+func parseDeviceTokenContent(raw string) (token, platform string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var obj struct {
+			Token    string `json:"token"`
+			Platform string `json:"platform"`
+		}
+		if jerr := json.Unmarshal([]byte(trimmed), &obj); jerr != nil {
+			return "", "", fmt.Errorf("%w: JSON 格式无效", ErrDeviceTokenInvalid)
+		}
+		tok, verr := ValidateDeviceToken(obj.Token)
+		if verr != nil {
+			return "", "", verr
+		}
+		plat, ok := NormalizeDevicePlatform(obj.Platform)
+		if !ok {
+			return "", "", fmt.Errorf("%w: platform 仅允许 macos 或 windows", ErrDeviceTokenPlatformInvalid)
+		}
+		return tok, plat, nil
+	}
+	tok, verr := ValidateDeviceToken(trimmed)
+	if verr != nil {
+		return "", "", verr
+	}
+	return tok, "", nil
 }
 
 // readTrimmedFile 读文件并 trim 首尾空白，超过 maxLen 或含控制字符返回错误。
@@ -267,29 +414,33 @@ func readTrimmedFile(path string, maxLen int) (string, error) {
 }
 
 func readTrimmedFileWithModTime(path string, maxLen int) (string, time.Time, error) {
+	tok, _, mt, err := readDeviceTokenFileParsed(path, maxLen)
+	return tok, mt, err
+}
+
+func readDeviceTokenFileParsed(path string, maxLen int) (string, string, time.Time, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", time.Time{}, err
+		return "", "", time.Time{}, err
 	}
 	if info.IsDir() {
-		return "", time.Time{}, os.ErrInvalid
+		return "", "", time.Time{}, os.ErrInvalid
 	}
 	if info.Size() > int64(maxLen) {
-		return "", time.Time{}, errDeviceTokenTooLarge
+		return "", "", time.Time{}, errDeviceTokenTooLarge
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return "", time.Time{}, err
+		return "", "", time.Time{}, err
 	}
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return "", info.ModTime(), nil
-	}
-	tok, err := ValidateDeviceToken(trimmed)
+	tok, plat, err := parseDeviceTokenContent(string(raw))
 	if err != nil {
-		return "", time.Time{}, err
+		return "", "", time.Time{}, err
 	}
-	return tok, info.ModTime(), nil
+	if tok == "" {
+		return "", "", info.ModTime(), nil
+	}
+	return tok, plat, info.ModTime(), nil
 }
 
 // purgeExpiredPushedLocked 清理已过期的内存推送条目（调用方须持 dtPushMu 锁）。
@@ -307,12 +458,22 @@ func (c *Client) purgeExpiredPushedLocked(now time.Time) {
 // SetPushedDeviceToken 写入一条通过面板 API 推送的外部设备令牌（仅存内存，不落盘）。
 // uid 为空时写入全局推送令牌；非空时按账号 UID 单独存储。ttl<=0 表示不设硬过期（超过 5 分钟状态标 stale）。
 func (c *Client) SetPushedDeviceToken(uid, token string, ttl time.Duration) (DeviceTokenStatus, error) {
+	return c.SetPushedDeviceTokenWithPlatform(uid, token, "", ttl)
+}
+
+// SetPushedDeviceTokenWithPlatform 同 SetPushedDeviceToken，额外支持可选 platform（"macos" / "windows"），
+// 用于让网关按该令牌来源平台自动切换出站设备画像；空串表示沿用全局 upstream.device_platform。
+func (c *Client) SetPushedDeviceTokenWithPlatform(uid, token, platform string, ttl time.Duration) (DeviceTokenStatus, error) {
 	if c == nil {
 		return DeviceTokenStatus{Source: "none"}, errors.New("upstream client unavailable")
 	}
 	cleanTok, err := ValidateDeviceToken(token)
 	if err != nil {
 		return c.DeviceTokenStatus(), err
+	}
+	normPlat, ok := NormalizeDevicePlatform(platform)
+	if !ok {
+		return c.DeviceTokenStatus(), fmt.Errorf("%w: platform 仅允许 macos 或 windows", ErrDeviceTokenPlatformInvalid)
 	}
 	if ttl < 0 || ttl > deviceTokenMaxPushTTL {
 		return c.DeviceTokenStatus(), fmt.Errorf("%w: ttl_seconds 必须在 0 到 %d 之间", ErrDeviceTokenTTLInvalid, int(deviceTokenMaxPushTTL.Seconds()))
@@ -328,6 +489,7 @@ func (c *Client) SetPushedDeviceToken(uid, token string, ttl time.Duration) (Dev
 	now := time.Now()
 	entry := pushedDeviceToken{
 		Token:     cleanTok,
+		Platform:  normPlat,
 		UpdatedAt: now,
 	}
 	if ttl > 0 {
@@ -389,10 +551,10 @@ func (c *Client) ClearAllPushedDeviceTokens() DeviceTokenStatus {
 	return c.DeviceTokenStatus()
 }
 
-// resolvePushedDeviceToken 解析内存推送令牌，同时返回当前是否处于按号推送模式（便于阻止回落到全局静态配置）。
-func (c *Client) resolvePushedDeviceToken(uid string) (perAccountTok, globalTok string, hasPerAccount bool) {
+// resolvePushedDeviceTokenWithMeta 解析内存推送令牌、可选平台声明及最近推送时刻，同时返回是否处于按号推送模式。
+func (c *Client) resolvePushedDeviceTokenWithMeta(uid string) (perTok, perPlat string, perUpdated time.Time, globalTok, globalPlat string, globalUpdated time.Time, hasPerAccount bool) {
 	if c == nil {
-		return "", "", false
+		return "", "", time.Time{}, "", "", time.Time{}, false
 	}
 	now := time.Now()
 	c.dtPushMu.Lock()
@@ -401,13 +563,17 @@ func (c *Client) resolvePushedDeviceToken(uid string) (perAccountTok, globalTok 
 	hasPerAccount = len(c.dtPushByUID) > 0
 	if safe := SanitizeDeviceTokenUID(uid); safe != "" {
 		if ent, ok := c.dtPushByUID[safe]; ok {
-			perAccountTok = ent.Token
+			perTok = ent.Token
+			perPlat = ent.Platform
+			perUpdated = ent.UpdatedAt
 		}
 	}
 	if c.dtPushGlobal != nil {
 		globalTok = c.dtPushGlobal.Token
+		globalPlat = c.dtPushGlobal.Platform
+		globalUpdated = c.dtPushGlobal.UpdatedAt
 	}
-	return perAccountTok, globalTok, hasPerAccount
+	return perTok, perPlat, perUpdated, globalTok, globalPlat, globalUpdated, hasPerAccount
 }
 
 // SetDeviceTokenFile 热更新外部设备令牌路径（单文件或按号目录），同步清空文件读取缓存。
@@ -419,6 +585,33 @@ func (c *Client) SetDeviceTokenFile(path string) {
 	c.DeviceTokenFile = strings.TrimSpace(path)
 	c.dtPushMu.Unlock()
 	invalidateDeviceTokenFileCache()
+}
+
+// SetDeviceTokenMaxAge 热更新外部设备令牌最大有效期（<=0 表示关闭硬作废，仅状态标 stale）。
+func (c *Client) SetDeviceTokenMaxAge(d time.Duration) {
+	if c == nil {
+		return
+	}
+	if d < 0 {
+		d = 0
+	}
+	c.dtPushMu.Lock()
+	c.DeviceTokenMaxAge = d
+	c.dtPushMu.Unlock()
+}
+
+// deviceTokenMaxAgeValue 并发安全地读取当前配置的外部设备令牌最大有效期（<=0 表示关闭）。
+func (c *Client) deviceTokenMaxAgeValue() time.Duration {
+	if c == nil {
+		return 0
+	}
+	c.dtPushMu.Lock()
+	d := c.DeviceTokenMaxAge
+	c.dtPushMu.Unlock()
+	if d < 0 {
+		return 0
+	}
+	return d
 }
 
 // deviceTokenFileValue 并发安全地读取当前配置的外部设备令牌路径。
@@ -457,91 +650,124 @@ func (c *Client) DeviceTokenStatus() DeviceTokenStatus {
 	dtFile := strings.TrimSpace(c.DeviceTokenFile)
 	c.dtPushMu.Unlock()
 
-	if pushCount > 0 {
-		return DeviceTokenStatus{
-			Mode:           "push_per_account",
-			Source:         "push",
-			Ready:          true,
-			Stale:          !latestPush.UpdatedAt.IsZero() && now.Sub(latestPush.UpdatedAt) > deviceTokenStaleAfter,
-			TokenPrefix:    maskDeviceTokenPrefix(latestPush.Token),
-			TokenLen:       len(latestPush.Token),
-			UpdatedAt:      latestPush.UpdatedAt,
-			ExpiresAt:      latestPush.ExpiresAt,
-			ActiveAccounts: pushCount,
+	defaultPlat := c.devicePlatformValue()
+	maxAge := c.deviceTokenMaxAgeValue()
+	effPlat := func(declared string) string {
+		if declared != "" {
+			return declared
 		}
+		return defaultPlat
+	}
+
+	if pushCount > 0 {
+		st := DeviceTokenStatus{
+			Mode:              "push_per_account",
+			Source:            "push",
+			Ready:             true,
+			Stale:             !latestPush.UpdatedAt.IsZero() && now.Sub(latestPush.UpdatedAt) > deviceTokenStaleAfter,
+			TokenPrefix:       maskDeviceTokenPrefix(latestPush.Token),
+			TokenLen:          len(latestPush.Token),
+			Platform:          latestPush.Platform,
+			EffectivePlatform: effPlat(latestPush.Platform),
+			UpdatedAt:         latestPush.UpdatedAt,
+			ExpiresAt:         latestPush.ExpiresAt,
+			ActiveAccounts:    pushCount,
+		}
+		applyDeviceTokenEnvelopeMeta(&st, latestPush.Token, latestPush.UpdatedAt, now, maxAge)
+		return st
 	}
 
 	// 2. 外部目录或单文件。
 	if dtFile != "" {
 		if isDeviceTokenDir(dtFile) {
-			count, latestTok, latestMod := inspectDeviceTokenDir(dtFile)
+			count, latestTok, latestPlat, latestMod := inspectDeviceTokenDir(dtFile)
 			if count > 0 {
-				return DeviceTokenStatus{
-					Mode:           "dir",
-					Source:         "file",
-					Ready:          true,
-					Stale:          !latestMod.IsZero() && now.Sub(latestMod) > deviceTokenStaleAfter,
-					TokenPrefix:    maskDeviceTokenPrefix(latestTok),
-					TokenLen:       len(latestTok),
-					UpdatedAt:      latestMod,
-					ActiveAccounts: count,
+				st := DeviceTokenStatus{
+					Mode:              "dir",
+					Source:            "file",
+					Ready:             true,
+					Stale:             !latestMod.IsZero() && now.Sub(latestMod) > deviceTokenStaleAfter,
+					TokenPrefix:       maskDeviceTokenPrefix(latestTok),
+					TokenLen:          len(latestTok),
+					Platform:          latestPlat,
+					EffectivePlatform: effPlat(latestPlat),
+					UpdatedAt:         latestMod,
+					ActiveAccounts:    count,
 				}
+				applyDeviceTokenEnvelopeMeta(&st, latestTok, latestMod, now, maxAge)
+				return st
 			}
-			if defTok, defMod := readDeviceTokenFileWithInfo(filepath.Join(dtFile, "default.txt")); defTok != "" {
-				return DeviceTokenStatus{
-					Mode:        "dir",
-					Source:      "file",
-					Ready:       true,
-					Stale:       !defMod.IsZero() && now.Sub(defMod) > deviceTokenStaleAfter,
-					TokenPrefix: maskDeviceTokenPrefix(defTok),
-					TokenLen:    len(defTok),
-					UpdatedAt:   defMod,
-					Hint:        "当前仅检测到 default.txt，建议按 <uid>.txt 为每个账号独立提供令牌",
+			if defTok, defPlat, defMod := readDeviceTokenSourceWithMeta(dtFile, ""); defTok != "" {
+				st := DeviceTokenStatus{
+					Mode:              "dir",
+					Source:            "file",
+					Ready:             true,
+					Stale:             !defMod.IsZero() && now.Sub(defMod) > deviceTokenStaleAfter,
+					TokenPrefix:       maskDeviceTokenPrefix(defTok),
+					TokenLen:          len(defTok),
+					Platform:          defPlat,
+					EffectivePlatform: effPlat(defPlat),
+					UpdatedAt:         defMod,
+					Hint:              "当前仅检测到 default.txt，建议按 <uid>.txt 为每个账号独立提供令牌",
 				}
+				applyDeviceTokenEnvelopeMeta(&st, defTok, defMod, now, maxAge)
+				return st
 			}
 			return DeviceTokenStatus{
-				Mode:   "dir",
-				Source: "file",
-				Ready:  false,
-				Hint:   "按号目录已配置，但尚未检测到有效的 <uid>.txt 令牌文件",
+				Mode:              "dir",
+				Source:            "file",
+				Ready:             false,
+				EffectivePlatform: defaultPlat,
+				Hint:              "按号目录已配置，但尚未检测到有效的 <uid>.txt 令牌文件",
 			}
 		}
-		if tok, mod := readDeviceTokenFileWithInfo(dtFile); tok != "" {
-			return DeviceTokenStatus{
-				Mode:        "file",
-				Source:      "file",
-				Ready:       true,
-				Stale:       !mod.IsZero() && now.Sub(mod) > deviceTokenStaleAfter,
-				TokenPrefix: maskDeviceTokenPrefix(tok),
-				TokenLen:    len(tok),
-				UpdatedAt:   mod,
+		if tok, plat, mod := readDeviceTokenFileWithMeta(dtFile); tok != "" {
+			st := DeviceTokenStatus{
+				Mode:              "file",
+				Source:            "file",
+				Ready:             true,
+				Stale:             !mod.IsZero() && now.Sub(mod) > deviceTokenStaleAfter,
+				TokenPrefix:       maskDeviceTokenPrefix(tok),
+				TokenLen:          len(tok),
+				Platform:          plat,
+				EffectivePlatform: effPlat(plat),
+				UpdatedAt:         mod,
 			}
+			applyDeviceTokenEnvelopeMeta(&st, tok, mod, now, maxAge)
+			return st
 		}
 	}
 
 	// 3. 全局 HTTP 推送。
 	if hasGlobalPush {
-		return DeviceTokenStatus{
-			Mode:        "push_global",
-			Source:      "push",
-			Ready:       true,
-			Stale:       !globalPush.UpdatedAt.IsZero() && now.Sub(globalPush.UpdatedAt) > deviceTokenStaleAfter,
-			TokenPrefix: maskDeviceTokenPrefix(globalPush.Token),
-			TokenLen:    len(globalPush.Token),
-			UpdatedAt:   globalPush.UpdatedAt,
-			ExpiresAt:   globalPush.ExpiresAt,
+		st := DeviceTokenStatus{
+			Mode:              "push_global",
+			Source:            "push",
+			Ready:             true,
+			Stale:             !globalPush.UpdatedAt.IsZero() && now.Sub(globalPush.UpdatedAt) > deviceTokenStaleAfter,
+			TokenPrefix:       maskDeviceTokenPrefix(globalPush.Token),
+			TokenLen:          len(globalPush.Token),
+			Platform:          globalPush.Platform,
+			EffectivePlatform: effPlat(globalPush.Platform),
+			UpdatedAt:         globalPush.UpdatedAt,
+			ExpiresAt:         globalPush.ExpiresAt,
 		}
+		applyDeviceTokenEnvelopeMeta(&st, globalPush.Token, globalPush.UpdatedAt, now, maxAge)
+		return st
 	}
 
 	// 4. 静态配置兜底。
 	if tok := strings.TrimSpace(c.DeviceToken); tok != "" {
-		return DeviceTokenStatus{
-			Mode:        "config",
-			Source:      "config",
-			Ready:       true,
-			TokenPrefix: maskDeviceTokenPrefix(tok),
-			TokenLen:    len(tok),
+		st := DeviceTokenStatus{
+			Mode:              "config",
+			Source:            "config",
+			Ready:             true,
+			TokenPrefix:       maskDeviceTokenPrefix(tok),
+			TokenLen:          len(tok),
+			EffectivePlatform: defaultPlat,
 		}
+		applyDeviceTokenEnvelopeMeta(&st, tok, time.Time{}, now, maxAge)
+		return st
 	}
 
 	hint := "可选：通过 upstream.device_token_file（单文件或按号目录）或面板推送 API 注入外部设备令牌"
@@ -549,10 +775,11 @@ func (c *Client) DeviceTokenStatus() DeviceTokenStatus {
 		hint = "已配置 upstream.device_token_file，但当前文件不存在、为空或格式异常"
 	}
 	return DeviceTokenStatus{
-		Mode:   "none",
-		Source: "none",
-		Ready:  false,
-		Hint:   hint,
+		Mode:              "none",
+		Source:            "none",
+		Ready:             false,
+		EffectivePlatform: defaultPlat,
+		Hint:              hint,
 	}
 }
 
@@ -564,9 +791,11 @@ func (c *Client) AccountDeviceTokenStatus(a *auth.Auth) DeviceTokenStatus {
 	}
 	uid := ""
 	acctTok := ""
+	isGlobal := false
 	if a != nil {
 		uid = a.UID
 		acctTok = strings.TrimSpace(a.DeviceToken)
+		isGlobal = a.IsGlobal()
 	}
 	now := time.Now()
 	c.dtPushMu.Lock()
@@ -588,112 +817,172 @@ func (c *Client) AccountDeviceTokenStatus(a *auth.Auth) DeviceTokenStatus {
 	dtFile := strings.TrimSpace(c.DeviceTokenFile)
 	c.dtPushMu.Unlock()
 
-	// 1. 按号 HTTP 推送。
-	if hasPerForUID && perPush.Token != "" {
-		return DeviceTokenStatus{
-			Mode:        "push_per_account",
-			Source:      "push",
-			Ready:       true,
-			Stale:       !perPush.UpdatedAt.IsZero() && now.Sub(perPush.UpdatedAt) > deviceTokenStaleAfter,
-			TokenPrefix: maskDeviceTokenPrefix(perPush.Token),
-			TokenLen:    len(perPush.Token),
-			UpdatedAt:   perPush.UpdatedAt,
-			ExpiresAt:   perPush.ExpiresAt,
+	defaultPlat := c.devicePlatformValue()
+	maxAge := c.deviceTokenMaxAgeValue()
+	effPlat := func(declared string) string {
+		if declared != "" {
+			return declared
 		}
+		return defaultPlat
 	}
 
-	// 2. 外部按号目录或单文件。
+	// 1. 按号 HTTP 推送。
+	if hasPerForUID && perPush.Token != "" {
+		st := DeviceTokenStatus{
+			Mode:              "push_per_account",
+			Source:            "push",
+			Ready:             true,
+			Stale:             !perPush.UpdatedAt.IsZero() && now.Sub(perPush.UpdatedAt) > deviceTokenStaleAfter,
+			TokenPrefix:       maskDeviceTokenPrefix(perPush.Token),
+			TokenLen:          len(perPush.Token),
+			Platform:          perPush.Platform,
+			EffectivePlatform: effPlat(perPush.Platform),
+			UpdatedAt:         perPush.UpdatedAt,
+			ExpiresAt:         perPush.ExpiresAt,
+		}
+		applyDeviceTokenEnvelopeMeta(&st, perPush.Token, perPush.UpdatedAt, now, maxAge)
+		return st
+	}
+
+	// 2. 外部按号目录或单文件（国际版跳过全局单文件与 default.txt，仅放行显式按号 <uid>.txt）。
 	if dtFile != "" {
 		if isDeviceTokenDir(dtFile) {
-			if tok, mod := readDeviceTokenSource(dtFile, uid); tok != "" {
+			if !isGlobal || strings.TrimSpace(uid) != "" {
+				if tok, plat, mod := readDeviceTokenSourceWithMeta(dtFile, uid); tok != "" {
+					st := DeviceTokenStatus{
+						Mode:              "dir",
+						Source:            "file",
+						Ready:             true,
+						Stale:             !mod.IsZero() && now.Sub(mod) > deviceTokenStaleAfter,
+						TokenPrefix:       maskDeviceTokenPrefix(tok),
+						TokenLen:          len(tok),
+						Platform:          plat,
+						EffectivePlatform: effPlat(plat),
+						UpdatedAt:         mod,
+					}
+					applyDeviceTokenEnvelopeMeta(&st, tok, mod, now, maxAge)
+					return st
+				}
+			}
+			if isGlobal {
 				return DeviceTokenStatus{
-					Mode:        "dir",
-					Source:      "file",
-					Ready:       true,
-					Stale:       !mod.IsZero() && now.Sub(mod) > deviceTokenStaleAfter,
-					TokenPrefix: maskDeviceTokenPrefix(tok),
-					TokenLen:    len(tok),
-					UpdatedAt:   mod,
+					Mode:              "none",
+					Source:            "none",
+					Ready:             false,
+					EffectivePlatform: defaultPlat,
+					Hint:              "国际版账号默认不附带全局外部设备令牌（按号目录中未为该账号单独配置 <uid>.txt，国际版通常无需配置）",
 				}
 			}
 			return DeviceTokenStatus{
-				Mode:   "dir",
-				Source: "file",
-				Ready:  false,
-				Hint:   "按号目录模式未检测到该账号的 <uid>.txt（严格隔离，不会回退到其他来源）",
+				Mode:              "dir",
+				Source:            "file",
+				Ready:             false,
+				EffectivePlatform: defaultPlat,
+				Hint:              "按号目录模式未检测到该账号的 <uid>.txt（严格隔离，不会回退到其他来源）",
 			}
 		}
-		if tok, mod := readDeviceTokenSource(dtFile, uid); tok != "" {
-			return DeviceTokenStatus{
-				Mode:        "file",
-				Source:      "file",
-				Ready:       true,
-				Stale:       !mod.IsZero() && now.Sub(mod) > deviceTokenStaleAfter,
-				TokenPrefix: maskDeviceTokenPrefix(tok),
-				TokenLen:    len(tok),
-				UpdatedAt:   mod,
+		if !isGlobal {
+			if tok, plat, mod := readDeviceTokenSourceWithMeta(dtFile, uid); tok != "" {
+				st := DeviceTokenStatus{
+					Mode:              "file",
+					Source:            "file",
+					Ready:             true,
+					Stale:             !mod.IsZero() && now.Sub(mod) > deviceTokenStaleAfter,
+					TokenPrefix:       maskDeviceTokenPrefix(tok),
+					TokenLen:          len(tok),
+					Platform:          plat,
+					EffectivePlatform: effPlat(plat),
+					UpdatedAt:         mod,
+				}
+				applyDeviceTokenEnvelopeMeta(&st, tok, mod, now, maxAge)
+				return st
 			}
 		}
 	}
 
-	// 3. 全局 HTTP 推送。
-	if hasGlobalPush && globalPush.Token != "" {
-		return DeviceTokenStatus{
-			Mode:        "push_global",
-			Source:      "push",
-			Ready:       true,
-			Stale:       !globalPush.UpdatedAt.IsZero() && now.Sub(globalPush.UpdatedAt) > deviceTokenStaleAfter,
-			TokenPrefix: maskDeviceTokenPrefix(globalPush.Token),
-			TokenLen:    len(globalPush.Token),
-			UpdatedAt:   globalPush.UpdatedAt,
-			ExpiresAt:   globalPush.ExpiresAt,
+	// 3. 全局 HTTP 推送（国际版不继承全局推送，避免混用国内版令牌）。
+	if !isGlobal && hasGlobalPush && globalPush.Token != "" {
+		st := DeviceTokenStatus{
+			Mode:              "push_global",
+			Source:            "push",
+			Ready:             true,
+			Stale:             !globalPush.UpdatedAt.IsZero() && now.Sub(globalPush.UpdatedAt) > deviceTokenStaleAfter,
+			TokenPrefix:       maskDeviceTokenPrefix(globalPush.Token),
+			TokenLen:          len(globalPush.Token),
+			Platform:          globalPush.Platform,
+			EffectivePlatform: effPlat(globalPush.Platform),
+			UpdatedAt:         globalPush.UpdatedAt,
+			ExpiresAt:         globalPush.ExpiresAt,
 		}
+		applyDeviceTokenEnvelopeMeta(&st, globalPush.Token, globalPush.UpdatedAt, now, maxAge)
+		return st
 	}
 
 	// 4. 账号凭证文件缓存的 device_token。
 	if acctTok != "" {
-		return DeviceTokenStatus{
-			Mode:        "account_file",
-			Source:      "account",
-			Ready:       true,
-			TokenPrefix: maskDeviceTokenPrefix(acctTok),
-			TokenLen:    len(acctTok),
-			Hint:        "来自账号凭证文件缓存（登录时落盘或手写）；配置外部实时文件或推送 API 后会优先使用实时令牌",
+		st := DeviceTokenStatus{
+			Mode:              "account_file",
+			Source:            "account",
+			Ready:             true,
+			TokenPrefix:       maskDeviceTokenPrefix(acctTok),
+			TokenLen:          len(acctTok),
+			EffectivePlatform: defaultPlat,
+			Hint:              "来自账号凭证文件缓存（登录时落盘或手写）；配置外部实时文件或推送 API 后会优先使用实时令牌",
+		}
+		applyDeviceTokenEnvelopeMeta(&st, acctTok, time.Time{}, now, maxAge)
+		return st
+	}
+
+	// 5. 静态全局配置兜底（启用按号推送时，已知 uid 不回退静态全局配置；国际版不继承全局兜底）。
+	if !isGlobal {
+		if tok := strings.TrimSpace(c.DeviceToken); tok != "" && (!hasPerPush || uid == "") {
+			st := DeviceTokenStatus{
+				Mode:              "config",
+				Source:            "config",
+				Ready:             true,
+				TokenPrefix:       maskDeviceTokenPrefix(tok),
+				TokenLen:          len(tok),
+				EffectivePlatform: defaultPlat,
+			}
+			applyDeviceTokenEnvelopeMeta(&st, tok, time.Time{}, now, maxAge)
+			return st
 		}
 	}
 
-	// 5. 静态全局配置兜底（启用按号推送时，已知 uid 不回退静态全局配置）。
-	if tok := strings.TrimSpace(c.DeviceToken); tok != "" && (!hasPerPush || uid == "") {
+	if isGlobal {
 		return DeviceTokenStatus{
-			Mode:        "config",
-			Source:      "config",
-			Ready:       true,
-			TokenPrefix: maskDeviceTokenPrefix(tok),
-			TokenLen:    len(tok),
+			Mode:              "none",
+			Source:            "none",
+			Ready:             false,
+			EffectivePlatform: defaultPlat,
+			Hint:              "国际版账号默认不附带全局外部设备令牌（避免混用国内版令牌；如需单独指定，可使用按号推送、按号目录或账号文件 device_token）",
 		}
 	}
 
 	if hasPerPush && uid != "" {
 		return DeviceTokenStatus{
-			Mode:   "push_per_account",
-			Source: "push",
-			Ready:  false,
-			Hint:   "已启用按号推送，但尚未向该账号推送令牌（不会回退到静态全局配置）",
+			Mode:              "push_per_account",
+			Source:            "push",
+			Ready:             false,
+			EffectivePlatform: defaultPlat,
+			Hint:              "已启用按号推送，但尚未向该账号推送令牌（不会回退到静态全局配置）",
 		}
 	}
 	if dtFile != "" {
 		return DeviceTokenStatus{
-			Mode:   "file",
-			Source: "file",
-			Ready:  false,
-			Hint:   "已配置 upstream.device_token_file，但当前文件不存在、为空或格式异常",
+			Mode:              "file",
+			Source:            "file",
+			Ready:             false,
+			EffectivePlatform: defaultPlat,
+			Hint:              "已配置 upstream.device_token_file，但当前文件不存在、为空或格式异常",
 		}
 	}
 	return DeviceTokenStatus{
-		Mode:   "none",
-		Source: "none",
-		Ready:  false,
-		Hint:   "当前未附带外部设备令牌（国内版调用稳定或国际版账号通常无需配置）",
+		Mode:              "none",
+		Source:            "none",
+		Ready:             false,
+		EffectivePlatform: defaultPlat,
+		Hint:              "当前未附带外部设备令牌（国内版调用稳定或国际版账号通常无需配置）",
 	}
 }
 
@@ -708,42 +997,68 @@ func (c *Client) RefreshDeviceToken() DeviceTokenStatus {
 	return c.DeviceTokenStatus()
 }
 
-// loginEnvDeviceToken 读取登录专用环境变量 CODEBUDDY_LOGIN_DEVICE_TOKEN（直传）或
-// CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE（文件路径，64 KiB 上限、拒绝控制字符）。
+// loginEnvDeviceTokenWithMeta 读取登录专用环境变量 CODEBUDDY_LOGIN_DEVICE_TOKEN（直传）或
+// CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE（文件路径，支持纯文本与 JSON {"token","platform"}）。
 // 两者均未设置或格式非法时返回空串，绝不伪造。
-func loginEnvDeviceToken() string {
+func loginEnvDeviceTokenWithMeta(maxAge time.Duration) (string, string) {
+	now := time.Now()
 	if raw := os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN"); strings.TrimSpace(raw) != "" {
-		if tok, err := ValidateDeviceToken(raw); err == nil {
-			return tok
+		if tok, plat, err := parseDeviceTokenContent(raw); err == nil {
+			if _, _, agedOut := inspectDeviceTokenAge(tok, time.Time{}, now, maxAge); agedOut {
+				return "", ""
+			}
+			return tok, plat
 		}
-		return ""
+		return "", ""
 	}
 	if fp := strings.TrimSpace(os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE")); fp != "" {
-		tok, _, err := readTrimmedFileWithModTime(fp, deviceTokenFileMaxLen)
+		tok, plat, mod, err := readDeviceTokenFileParsed(fp, deviceTokenFileMaxLen)
 		if err == nil {
-			return tok
+			if _, _, agedOut := inspectDeviceTokenAge(tok, mod, now, maxAge); agedOut {
+				return "", ""
+			}
+			return tok, plat
 		}
 	}
-	return ""
+	return "", ""
 }
 
-// LoginDeviceToken 解析 OAuth 登录链路与落盘用的 X-Device-Token（全链路统一 64 KiB 校验上限）：
-//  1. 环境变量 CODEBUDDY_LOGIN_DEVICE_TOKEN / CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE；
-//  2. 若 uid 非空，按账号解析实时源（按号推送 > 按号目录/单文件 > 全局推送 > 全局静态配置）；
-//  3. 回落无账号解析（单文件 / 按号目录 default.txt / 全局推送 / 全局静态配置）。
+// LoginDeviceToken 解析国内版 OAuth 登录链路与落盘用的 X-Device-Token（全链路统一 64 KiB 校验上限）。
+// 国际版请调用 LoginDeviceTokenForRealm("global", uid)，避免混入国内版全局设备令牌。
+func (c *Client) LoginDeviceToken(uid string) string {
+	return c.LoginDeviceTokenForRealm("cn", uid)
+}
+
+// LoginDeviceTokenForRealm 按账号域解析 OAuth 登录链路与落盘用的 X-Device-Token：
+//  1. 显式登录专用环境变量 CODEBUDDY_LOGIN_DEVICE_TOKEN / CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE（两域均尊重显式传参）；
+//  2. 国际版（realm="global"）：仅在 uid 非空时按该账号解析显式按号推送 / 按号目录 <uid>.txt，绝不回落全局单文件、全局推送或全局静态配置；
+//  3. 国内版（cn / 空）：uid 非空先按账号解析实时源，再回落无账号解析（单文件 / 按号目录 default.txt / 全局推送 / 全局静态配置）。
 //
 // 全部为空或非法时返回空串（调用方不发 X-Device-Token，也不写入空键）。
-func (c *Client) LoginDeviceToken(uid string) string {
-	if tok := loginEnvDeviceToken(); tok != "" {
-		return tok
+func (c *Client) LoginDeviceTokenForRealm(realm, uid string) string {
+	tok, _ := c.loginDeviceTokenWithMeta(realm, uid)
+	return tok
+}
+
+func (c *Client) loginDeviceTokenWithMeta(realm, uid string) (string, string) {
+	if tok, plat := loginEnvDeviceTokenWithMeta(c.deviceTokenMaxAgeValue()); tok != "" {
+		return tok, plat
 	}
 	if c == nil {
-		return ""
+		return "", ""
+	}
+	if strings.EqualFold(strings.TrimSpace(realm), "global") {
+		if strings.TrimSpace(uid) == "" {
+			return "", ""
+		}
+		a := loginRealmAuth("global")
+		a.UID = uid
+		return c.resolveDeviceTokenWithMeta(a)
 	}
 	if uid != "" {
-		if tok := c.resolveDeviceToken(&auth.Auth{UID: uid}); tok != "" {
-			return tok
+		if tok, plat := c.resolveDeviceTokenWithMeta(&auth.Auth{UID: uid}); tok != "" {
+			return tok, plat
 		}
 	}
-	return c.resolveDeviceToken(nil)
+	return c.resolveDeviceTokenWithMeta(nil)
 }

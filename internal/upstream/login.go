@@ -235,8 +235,9 @@ func (c *Client) loginHeaders(req *http.Request, realm string, kind loginKind, t
 	if ua := c.daemonUserAgent(realmAuth); ua != "" {
 		req.Header.Set("User-Agent", ua)
 	}
-	c.injectClientIdentity(req, realmAuth)
-	if tok := c.LoginDeviceToken(""); tok != "" {
+	loginPlat := c.loginDevicePlatform(realm)
+	c.injectClientIdentityForPlatform(req, realmAuth, loginPlat)
+	if tok := c.LoginDeviceTokenForRealm(realm, ""); tok != "" {
 		req.Header.Set("X-Device-Token", tok)
 	}
 	dt := tr.daemon()
@@ -250,7 +251,7 @@ func (c *Client) loginHeaders(req *http.Request, realm string, kind loginKind, t
 		req.Header.Set("X-Custom-Channel-Id", "unknown")
 		if c.attributionClientName() != "SaaS" {
 			devID := loginDeviceID(tr)
-			prof := deviceProfileForSeed(devID)
+			prof := deviceProfileForSeedPlatform(devID, loginPlat)
 			req.Header.Set("X-Device-Id", devID)
 			req.Header.Set("X-Channel-Device-Id", devID)
 			if name := encodeDeviceNameHeader(prof.DeviceName); name != "" {

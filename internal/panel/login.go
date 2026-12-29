@@ -220,7 +220,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	// 代理与账号级设备令牌：原来就在号池里的号沿用原来的绑定（重新登录只是换凭证）；
 	// 本次登录解析到外部 X-Device-Token 时同步落盘，未配置外部源且老号原本有 device_token 时保留旧值。
 	_, existing := p.cfg.Pool.Status(acct.UID)
-	deviceToken := p.cfg.Upstream.LoginDeviceToken(acct.UID)
+	deviceToken := p.cfg.Upstream.LoginDeviceTokenForRealm(sess.realm, acct.UID)
 	deviceID := upstream.LoginDeviceID(sess.trace)
 	if existing {
 		if prev := p.cfg.Pool.AuthByUID(acct.UID); prev != nil {

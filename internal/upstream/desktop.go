@@ -64,20 +64,23 @@ const (
 // 不受 user_agent 覆盖影响（同以前）。
 func (c *Client) desktopUA(a *auth.Auth) string { return c.defaultDaemonUA(a) }
 
-// 两域桌面端（macOS arm64）安装包 cli/product.json 的 commit 与 date（毫秒）：国内版 5.13.2、国际版
-// 5.13.4。上报事件按账号所在的域取：任务中心只对国内版个人号开放，每日活跃上报两域都发。配了
-// client_version 时版本号跟着变，这两项不变。
+// 两域桌面端安装包 cli/product.json 的 commit 与 date（毫秒）：国内版 5.13.2、国际版 5.13.4。
+// 国内版 Windows x64 5.13.2.46730741 实包核对：commit 同 macOS，date 为 2026-12-16T13:08:03.995Z。
 const (
 	desktopCommitCN          = "396a5079cb16c7d9d49ab5d5883f41eebff8c92c"
-	desktopReleaseDateCN     = int64(1797425937652) // 2026-12-16T12:58:57.652Z
+	desktopReleaseDateCN     = int64(1797425937652) // macOS arm64: 2026-12-16T12:58:57.652Z
+	desktopReleaseDateCNWin  = int64(1797426483995) // Windows x64: 2026-12-16T13:08:03.995Z
 	desktopCommitGlobal      = "82cc282b2b5e822760b39059de5cc49f834915c5"
 	desktopReleaseDateGlobal = int64(1798102203497) // 2026-12-24T08:50:03.497Z
 )
 
-// desktopBuild 账号所在域的桌面端 commit 与发布时间。
-func desktopBuild(a *auth.Auth) (commit string, releaseDate int64) {
+// desktopBuildForPlatform 按账号域与设备平台返回桌面端 commit 与发布时间。
+func desktopBuildForPlatform(a *auth.Auth, platform string) (commit string, releaseDate int64) {
 	if a.IsGlobal() {
 		return desktopCommitGlobal, desktopReleaseDateGlobal
+	}
+	if platform == DevicePlatformWindows {
+		return desktopCommitCN, desktopReleaseDateCNWin
 	}
 	return desktopCommitCN, desktopReleaseDateCN
 }
@@ -132,6 +135,16 @@ func desktopMachineID(a *auth.Auth) string {
 		}
 	}
 	return strings.ToUpper(formatUUID(deviceDigest(a, "machine")))
+}
+
+// desktopMachineIDForPlatform 按设备平台返回 machineId：
+// macOS 为大写 UUID（ioreg IOPlatformUUID），Windows 为小写 UUID（注册表 MachineGuid）。
+func desktopMachineIDForPlatform(a *auth.Auth, platform string) string {
+	id := desktopMachineID(a)
+	if platform == DevicePlatformWindows {
+		return strings.ToLower(id)
+	}
+	return id
 }
 
 // AccountDeviceID 返回账号的稳定小写设备标识（X-Device-Id / X-Channel-Device-Id）：
@@ -210,8 +223,8 @@ func rendererEvent(ev DesktopEvent) DesktopEvent {
 // buddyId / buddyName、expKeys，以及 5.9.3 新加的 oneId（账号绑了 BuddyOne 才有）。
 func (c *Client) eventFingerprint(a *auth.Auth, sessionID string) map[string]any {
 	ver := c.clientVersion(a)
-	commit, released := desktopBuild(a)
-	prof := accountDeviceProfile(a)
+	prof := c.accountDeviceProfile(a)
+	commit, released := desktopBuildForPlatform(a, prof.Platform)
 	fp := map[string]any{
 		"timestamp":    time.Now().UnixMilli() - eventReportDelay,
 		"reportDelay":  eventReportDelay,
@@ -225,12 +238,12 @@ func (c *Client) eventFingerprint(a *auth.Auth, sessionID string) map[string]any
 		"ideName":      "WorkBuddy",
 		"ideType":      "WorkBuddy",
 		"ideVersion":   ver,
-		"machineId":    desktopMachineID(a),
+		"machineId":    desktopMachineIDForPlatform(a, prof.Platform),
 		"sessionId":    sessionID,
 		"extName":      "workbuddy-desktop",
 		"extVersion":   ver,
-		"os":           deviceOS,
-		"arch":         deviceArch,
+		"os":           prof.nodeOS(),
+		"arch":         prof.nodeArch(),
 		"osVersion":    prof.DarwinRelease,
 		"cpuModel":     prof.CPUModel,
 		"cpuCores":     prof.CPUCores,
@@ -527,7 +540,7 @@ func DesktopAppearanceApplyEvent(theme AppearanceTheme, edition string) DesktopE
 // 网页靠 Cookie 认人，这里用同一个账号的网页登录态（见 websession.go），不带 Authorization，
 // 其余网页不发的头（X-User-Id、X-Client-Platform、X-Requested-With、X-Product）都不带。
 func (c *Client) ReportWebEvent(a *auth.Auth, eventCode, pageURL, elementID, elementName string) error {
-	ua := c.webUserAgent()
+	ua := c.webUserAgentFor(a)
 	osName, osVersion := webOSFromUA(ua)
 	now := time.Now().UnixMilli()
 	// 官网前端的上报（W4 + report）：公共参数 os / osVersion 由 UA 解析，sessionId 是

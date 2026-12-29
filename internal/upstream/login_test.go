@@ -357,18 +357,25 @@ func TestLoginTraceHelpers(t *testing.T) {
 	}
 }
 
-// TestLoginDeviceTokenAllSteps 桌面端 5.13.x 全局 device-token.js 覆盖所有第一方登录请求：
-// 配置了 device_token 时发起授权、轮询令牌、取账号（及国际版账号列表）全部带 X-Device-Token。
+// TestLoginDeviceTokenAllSteps 桌面端 5.13.x 全局 device-token.js 覆盖国内版第一方登录请求：
+// 配置了全局 device_token 时国内版发起授权、轮询令牌、取账号全部带 X-Device-Token；
+// 国际版登录默认不继承全局 device_token（防止混入国内版令牌），仅在显式设置登录环境变量时附带。
 func TestLoginDeviceTokenAllSteps(t *testing.T) {
 	for _, tc := range []struct {
+		name     string
 		realm    string
 		acctPath string
+		envTok   string
+		wantTok  string
 		wantReqs int
 	}{
-		{"cn", loginTestAccountCN, 3},
-		{"global", loginTestAccountGlobal, 4},
+		{"cn_global_cfg", "cn", loginTestAccountCN, "", "dev-123", 3},
+		{"global_isolated", "global", loginTestAccountGlobal, "", "", 4},
+		{"global_explicit_env", "global", loginTestAccountGlobal, "dev-explicit", "dev-explicit", 4},
 	} {
-		t.Run(tc.realm, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN", tc.envTok)
+			t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE", "")
 			f := newUpFake(t)
 			f.on(http.MethodPost, loginTestStatePathCN, 200, loginTestStateBody)
 			f.on(http.MethodGet, loginTestTokenPath, 200, loginTestPending)
@@ -392,8 +399,8 @@ func TestLoginDeviceTokenAllSteps(t *testing.T) {
 				t.Fatalf("请求数 = %d, want %d", len(reqs), tc.wantReqs)
 			}
 			for i, r := range reqs {
-				if got := r.header.Get("X-Device-Token"); got != "dev-123" {
-					t.Errorf("第 %d 步 %s X-Device-Token = %q, want dev-123", i+1, r.path, got)
+				if got := r.header.Get("X-Device-Token"); got != tc.wantTok {
+					t.Errorf("第 %d 步 %s X-Device-Token = %q, want %q", i+1, r.path, got, tc.wantTok)
 				}
 			}
 		})

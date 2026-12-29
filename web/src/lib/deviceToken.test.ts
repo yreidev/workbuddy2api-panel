@@ -4,7 +4,8 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  deviceTokenBadge, deviceTokenMetaParts, deviceTokenModeLabel, deviceTokenPushCurl,
+  devicePlatformLabel, deviceTokenBadge, deviceTokenMetaParts, deviceTokenModeLabel,
+  deviceTokenPushCurl, needsDevicePlatformHint,
 } from './deviceToken'
 
 describe('外部设备令牌脱敏展示工具', () => {
@@ -25,6 +26,10 @@ describe('外部设备令牌脱敏展示工具', () => {
       .toEqual({ label: '已附带', color: 'success' })
     expect(deviceTokenBadge({ ready: true, stale: true, source: 'file', mode: 'file' }, 'global'))
       .toEqual({ label: '待更新', color: 'warning' })
+    expect(deviceTokenBadge({ ready: true, downgraded: true, source: 'push', mode: 'push_global' }, 'global'))
+      .toEqual({ label: '离线降级', color: 'warning' })
+    expect(deviceTokenBadge({ ready: false, expired: true, source: 'file', mode: 'file' }, 'global'))
+      .toEqual({ label: '已超期停发', color: 'danger' })
     expect(deviceTokenBadge({ ready: false, source: 'file', mode: 'dir' }, 'account'))
       .toEqual({ label: '未命中', color: 'warning' })
     expect(deviceTokenBadge({ ready: false, source: 'none', mode: 'none', hint: '已配置 upstream.device_token_file，但文件不存在' }, 'global'))
@@ -47,6 +52,19 @@ describe('外部设备令牌脱敏展示工具', () => {
       updated_at: '2026-12-27T04:08:00Z',
     }, now)
     expect(parts).toEqual(['覆盖 3 个账号', '前缀 v3:a1b2c3d4…（1064 B）', '更新于 2 分钟前'])
+
+    const envelopeParts = deviceTokenMetaParts({
+      source: 'push',
+      mode: 'push_global',
+      ready: false,
+      expired: true,
+      downgraded: true,
+      token_prefix: 'v3:AQAA…',
+      token_len: 1120,
+      issued_at: '2026-12-27T04:04:00Z',
+      updated_at: '2026-12-27T04:09:00Z',
+    }, now)
+    expect(envelopeParts).toEqual(['前缀 v3:AQAA…（1120 B）', '已超期停发', '离线降级', '签发于 6 分钟前', '更新于 1 分钟前'])
   })
 
   it('生成带占位符的全局与按号推送 curl 示例', () => {
@@ -57,5 +75,18 @@ describe('外部设备令牌脱敏展示工具', () => {
 
     const acctCmd = deviceTokenPushCurl('https://gw.example.com', 'u-1/a')
     expect(acctCmd).toContain('PUT "https://gw.example.com/panel/api/accounts/u-1%2Fa/device_token"')
+  })
+
+  it('按生效平台与供票声明生成可读设备画像标签，并仅在未声明且默认 macOS 时提示核对', () => {
+    expect(devicePlatformLabel({ effective_platform: 'macos' })).toBe('macOS arm64')
+    expect(devicePlatformLabel({ effective_platform: 'windows' })).toBe('Windows x64')
+    expect(devicePlatformLabel({ platform: 'windows', effective_platform: 'windows' })).toBe('Windows x64（供票声明）')
+    expect(devicePlatformLabel({})).toBe('')
+
+    expect(needsDevicePlatformHint({ ready: true, effective_platform: 'macos' })).toBe(true)
+    expect(needsDevicePlatformHint({ ready: true, platform: '', effective_platform: '' })).toBe(true)
+    expect(needsDevicePlatformHint({ ready: true, platform: 'macos', effective_platform: 'macos' })).toBe(false)
+    expect(needsDevicePlatformHint({ ready: true, effective_platform: 'windows' })).toBe(false)
+    expect(needsDevicePlatformHint({ ready: false, effective_platform: 'macos' })).toBe(false)
   })
 })

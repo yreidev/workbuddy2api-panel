@@ -34,11 +34,12 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 )
 
-// browserUA 网页请求的默认 UA。网页在用户自己的浏览器里打开；网关上报的桌面端是 macOS
-// （见 desktop.go 的 deviceOS），网页 UA 取同一台 Mac 上的 Chrome，版本取任务中心抓包里的
-// 网页上报（2026-09，Chrome 152）。Chrome 的精简 UA 在 Mac 上固定写 Intel Mac OS X 10_15_7，
-// Apple 芯片也一样。
-const browserUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
+// browserUA / browserUAWindows 网页请求的默认 UA：跟随账号生效的桌面设备画像平台（macOS / Windows）。
+// 版本取任务中心抓包里的 Chrome 152 精简 UA。
+const (
+	browserUA        = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
+	browserUAWindows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
+)
 
 // 网页页面路径（Referer = webBase + 页面路径）。
 const (
@@ -48,10 +49,18 @@ const (
 	webPageAccountSettings = "/profile/account-settings" // 账号设置页：账号资料（昵称同步）
 )
 
-// webUserAgent 网页请求的 UA：config user_agent 显式覆盖优先，否则 browserUA。
+// webUserAgent 网页请求的 UA：config user_agent 显式覆盖优先，否则按全局设备画像平台返回对应 Chrome UA。
 func (c *Client) webUserAgent() string {
+	return c.webUserAgentFor(nil)
+}
+
+// webUserAgentFor 按账号生效的设备画像平台返回对应 Chrome UA（与 Sec-CH-UA-Platform 同源）。
+func (c *Client) webUserAgentFor(a *auth.Auth) string {
 	if c != nil && c.UserAgent != "" {
 		return c.UserAgent
+	}
+	if c.effectiveDevicePlatform(a) == DevicePlatformWindows {
+		return browserUAWindows
 	}
 	return browserUA
 }
@@ -85,7 +94,11 @@ func (c *Client) webClientHints(req *http.Request, a *auth.Auth) {
 	if c == nil || c.UserAgent == "" {
 		req.Header.Set("Sec-CH-UA", `"Chromium";v="152", "Not?A_Brand";v="24", "Google Chrome";v="152"`)
 		req.Header.Set("Sec-CH-UA-Mobile", "?0")
-		req.Header.Set("Sec-CH-UA-Platform", `"macOS"`)
+		if c.effectiveDevicePlatform(a) == DevicePlatformWindows {
+			req.Header.Set("Sec-CH-UA-Platform", `"Windows"`)
+		} else {
+			req.Header.Set("Sec-CH-UA-Platform", `"macOS"`)
+		}
 	}
 	req.Header.Set("Accept-Language", webAcceptLanguage(a, req.URL.Path))
 	req.Header.Set("Accept-Encoding", acceptEncodingChrome)
@@ -111,7 +124,7 @@ func (c *Client) webHeaders(req *http.Request, a *auth.Auth, referer string) {
 		req.Header.Set("Origin", base)
 	}
 	req.Header.Set("Referer", base+referer)
-	req.Header.Set("User-Agent", c.webUserAgent())
+	req.Header.Set("User-Agent", c.webUserAgentFor(a))
 	c.webClientHints(req, a)
 	// XHR 的 Sec-Fetch-*：同源 cors 请求。
 	req.Header.Set("Sec-Fetch-Site", "same-origin")

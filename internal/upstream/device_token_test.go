@@ -6,6 +6,8 @@
 package upstream
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -464,6 +466,289 @@ func TestAccountDeviceTokenStatusAndHotReload(t *testing.T) {
 	st2 = c.AccountDeviceTokenStatus(u2)
 	if st2.Ready || st2.Mode != "push_per_account" {
 		t.Fatalf("启用按号推送时 u2 不应回退静态全局配置: %+v", st2)
+	}
+}
+
+// TestGlobalDeviceTokenIsolation 验证国际版账号不继承国内全局设备令牌（单文件、目录 default.txt、
+// 全局推送、静态全局配置），仅放行显式针对该国际版账号的按号推送、按号目录 <uid>.txt 或账号文件字段。
+func TestGlobalDeviceTokenIsolation(t *testing.T) {
+	save := resetDeviceTokenFileCache()
+	defer save()
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN", "")
+	t.Setenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE", "")
+
+	dir := t.TempDir()
+	singleFile := filepath.Join(dir, "single.txt")
+	if err := os.WriteFile(singleFile, []byte("v3:cn-single-file-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	perDir := filepath.Join(dir, "per-acct")
+	if err := os.MkdirAll(perDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(perDir, "default.txt"), []byte("v3:cn-default-dir-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(perDir, "g-explicit.txt"), []byte("v3:global-dir-explicit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gPlain := loginRealmAuth("global")
+	gPlain.UID = "g-plain"
+	gExplicit := loginRealmAuth("global")
+	gExplicit.UID = "g-explicit"
+	gAcctField := loginRealmAuth("global")
+	gAcctField.UID = "g-acct"
+	gAcctField.DeviceToken = "v3:global-account-field"
+	cnAcct := loginRealmAuth("cn")
+	cnAcct.UID = "cn-1"
+
+	c := &Client{
+		DeviceToken:     "v3:cn-static-global",
+		DeviceTokenFile: singleFile,
+	}
+	if _, err := c.SetPushedDeviceToken("", "v3:cn-global-push", 10*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 单文件 + 全局推送 + 静态全局：国内版命中单文件，国际版普通号全隔离返回空，账号级字段仍放行。
+	if got := c.resolveDeviceToken(cnAcct); got != "v3:cn-single-file-token" {
+		t.Fatalf("CN 应命中单文件，got %q", got)
+	}
+	if got := c.resolveDeviceToken(gPlain); got != "" {
+		t.Fatalf("国际版不应继承全局单文件/全局推送/静态配置，got %q", got)
+	}
+	if st := c.AccountDeviceTokenStatus(gPlain); st.Ready || st.Mode != "none" {
+		t.Fatalf("国际版状态应为未附带，got %+v", st)
+	}
+	if got := c.resolveDeviceToken(gAcctField); got != "v3:global-account-field" {
+		t.Fatalf("国际版账号文件显式 device_token 应放行，got %q", got)
+	}
+	if got := c.LoginDeviceTokenForRealm("global", "g-plain"); got != "" {
+		t.Fatalf("国际版登录不应继承国内全局设备令牌，got %q", got)
+	}
+	if got := c.LoginDeviceTokenForRealm("cn", "cn-1"); got != "v3:cn-single-file-token" {
+		t.Fatalf("国内版登录应继续命中单文件，got %q", got)
+	}
+
+	// 2. 按号目录模式：国际版不读 default.txt，仅命中有显式 <uid>.txt 的账号。
+	c.SetDeviceTokenFile(perDir)
+	if got := c.resolveDeviceToken(gPlain); got != "" {
+		t.Fatalf("国际版目录缺号应返回空，got %q", got)
+	}
+	if st := c.AccountDeviceTokenStatus(gPlain); st.Ready || st.Mode != "none" {
+		t.Fatalf("国际版目录缺号状态应为 none/未就绪，got %+v", st)
+	}
+	if got := c.resolveDeviceToken(gExplicit); got != "v3:global-dir-explicit" {
+		t.Fatalf("国际版显式按号目录应命中，got %q", got)
+	}
+	if got := c.LoginDeviceTokenForRealm("global", "g-explicit"); got != "v3:global-dir-explicit" {
+		t.Fatalf("国际版登录显式按号目录应命中，got %q", got)
+	}
+	if got := c.LoginDeviceTokenForRealm("global", ""); got != "" {
+		t.Fatalf("国际版无 uid 登录不应读目录 default.txt，got %q", got)
+	}
+
+	// 3. 显式按号推送给国际版账号应放行。
+	if _, err := c.SetPushedDeviceToken("g-plain", "v3:global-per-push", 10*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.resolveDeviceToken(gPlain); got != "v3:global-per-push" {
+		t.Fatalf("国际版显式按号推送应命中，got %q", got)
+	}
+	if st := c.AccountDeviceTokenStatus(gPlain); !st.Ready || st.Mode != "push_per_account" {
+		t.Fatalf("国际版按号推送状态异常，got %+v", st)
+	}
+}
+
+// makeSyntheticV3OnlineToken 构造含合法外层明文头（0x00 + 8 字节大端毫秒时间戳）的合成 v3: 令牌，仅用于离线单测。
+func makeSyntheticV3OnlineToken(ts time.Time, unpadded bool) string {
+	raw := make([]byte, 1+8+24)
+	raw[0] = 0x00
+	binary.BigEndian.PutUint64(raw[1:9], uint64(ts.UnixMilli()))
+	for i := 9; i < len(raw); i++ {
+		raw[i] = byte(i)
+	}
+	if unpadded {
+		return "v3:" + base64.RawStdEncoding.EncodeToString(raw)
+	}
+	return "v3:" + base64.StdEncoding.EncodeToString(raw)
+}
+
+// makeSyntheticV3DowngradedToken 构造含离线降级标记（0x01 + >=273 字节）的合成 v3: 令牌，仅用于离线单测。
+func makeSyntheticV3DowngradedToken(totalRaw int) string {
+	raw := make([]byte, totalRaw)
+	raw[0] = 0x01
+	for i := 1; i < len(raw); i++ {
+		raw[i] = byte(i % 251)
+	}
+	return "v3:" + base64.StdEncoding.EncodeToString(raw)
+}
+
+// TestParseDeviceTokenHeaderAndEnvelopeStatus 验证零解密读取 v3: 外层明文前 9 字节：
+//   - 在线态（0x00）准确解析签发时刻并在签发超 5 分钟时标记 Stale（即便文件刚写入/刚推送）；
+//   - 离线降级态（0x01 且 >= 273 字节）标记 Downgraded；
+//   - 越界时间戳、短载荷与非 v3 字符串安全忽略、绝不误报。
+func TestParseDeviceTokenHeaderAndEnvelopeStatus(t *testing.T) {
+	save := resetDeviceTokenFileCache()
+	defer save()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	freshTS := now.Add(-1 * time.Minute)
+	staleTS := now.Add(-10 * time.Minute)
+
+	freshTok := makeSyntheticV3OnlineToken(freshTS, false)
+	freshUnpadded := makeSyntheticV3OnlineToken(freshTS, true)
+	staleTok := makeSyntheticV3OnlineToken(staleTS, false)
+	downgradedTok := makeSyntheticV3DowngradedToken(v3DowngradedMinRawBytes + 8)
+	tooShortDowngraded := makeSyntheticV3DowngradedToken(32)
+
+	if got, dg := parseDeviceTokenHeader(freshTok); !got.Equal(freshTS) || dg {
+		t.Fatalf("标准在线态解析失败: issued=%v want=%v downgraded=%v", got, freshTS, dg)
+	}
+	if got, dg := parseDeviceTokenHeader(freshUnpadded); !got.Equal(freshTS) || dg {
+		t.Fatalf("无填充 base64 在线态解析失败: issued=%v want=%v downgraded=%v", got, freshTS, dg)
+	}
+	if got, dg := parseDeviceTokenHeader(downgradedTok); !got.IsZero() || !dg {
+		t.Fatalf("离线降级态应标记 downgraded=true: issued=%v downgraded=%v", got, dg)
+	}
+	if got, dg := parseDeviceTokenHeader(tooShortDowngraded); !got.IsZero() || dg {
+		t.Fatalf("过短 0x01 载荷不得误报 downgraded: issued=%v downgraded=%v", got, dg)
+	}
+	// 非法/越界样本均返回零值。
+	outOfRangeZero := makeSyntheticV3OnlineToken(time.UnixMilli(0), false)
+	outOfRangeFuture := makeSyntheticV3OnlineToken(time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC), false)
+	for _, s := range []string{"", "v2:abcdef", "v3:not-base64-@@@", outOfRangeZero, outOfRangeFuture} {
+		if got, dg := parseDeviceTokenHeader(s); !got.IsZero() || dg {
+			t.Fatalf("样本 %q 不应解析出元数据: issued=%v downgraded=%v", s, got, dg)
+		}
+	}
+
+	// 刚写入的新文件里放一张 10 分钟前签发的旧票：即便 mtime 为当前时刻，Stale 仍应为 true 且 IssuedAt 准确。
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "stale.txt")
+	if err := os.WriteFile(fp, []byte(staleTok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{DeviceTokenFile: fp}
+	st := c.DeviceTokenStatus()
+	if !st.Ready || !st.Stale || st.Downgraded || !st.IssuedAt.Equal(staleTS) {
+		t.Fatalf("重拷旧票应按签发时刻判陈旧: %+v", st)
+	}
+	acctSt := c.AccountDeviceTokenStatus(&auth.Auth{UID: "cn-u1", Domain: "www.workbuddy.cn"})
+	if !acctSt.Ready || !acctSt.Stale || !acctSt.IssuedAt.Equal(staleTS) {
+		t.Fatalf("单号状态也应反映真实签发陈旧: %+v", acctSt)
+	}
+
+	// 推送新鲜票：IssuedAt 准确、Stale=false、Downgraded=false。
+	st, err := c.SetPushedDeviceToken("cn-u1", freshTok, 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Ready || st.Stale || st.Downgraded || !st.IssuedAt.Equal(freshTS) {
+		t.Fatalf("新鲜在线票状态异常: %+v", st)
+	}
+
+	// 推送离线降级票：Downgraded=true、IssuedAt 为零值，且仍允许正常解析发送（零阻断）。
+	st, err = c.SetPushedDeviceToken("cn-u1", downgradedTok, 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Ready || !st.Downgraded || !st.IssuedAt.IsZero() {
+		t.Fatalf("离线降级票状态异常: %+v", st)
+	}
+	if got := c.resolveDeviceToken(&auth.Auth{UID: "cn-u1", Domain: "www.workbuddy.cn"}); got != downgradedTok {
+		t.Fatalf("离线降级标记仅作状态提醒，不得阻断令牌发送")
+	}
+}
+
+// TestDeviceTokenMaxAgeHardExpiry 验证 upstream.device_token_max_age 超期硬作废（宁缺毋滥）：
+//   - 默认 0 关闭时，过期令牌照发且状态仅标 stale；
+//   - 开启后（如 5m），v3: 签发超期或文件/推送更新时间超期均直接返回空且绝不回退更旧静态缓存，
+//     同时全局与单号状态接口返回 Ready=false, Expired=true, Stale=true；
+//   - 热改回 0 后立即恢复放行。
+func TestDeviceTokenMaxAgeHardExpiry(t *testing.T) {
+	save := resetDeviceTokenFileCache()
+	defer save()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	freshV3 := makeSyntheticV3OnlineToken(now.Add(-1*time.Minute), false)
+	staleV3 := makeSyntheticV3OnlineToken(now.Add(-10*time.Minute), false)
+
+	dir := t.TempDir()
+	singleFile := filepath.Join(dir, "dt.txt")
+	if err := os.WriteFile(singleFile, []byte(staleV3+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &auth.Auth{UID: "u-cn", Domain: "www.workbuddy.cn", DeviceToken: "v3:older-static-cache"}
+	c := &Client{
+		DeviceTokenFile: singleFile,
+		DeviceToken:     "v3:older-global-static",
+	}
+
+	// 1. 默认 maxAge=0：仍发送旧票，仅标 stale 不标 expired。
+	if got := c.resolveDeviceToken(a); got != staleV3 {
+		t.Fatalf("maxAge=0 时应照常返回旧票，got=%q", got)
+	}
+	if st := c.DeviceTokenStatus(); !st.Ready || !st.Stale || st.Expired {
+		t.Fatalf("maxAge=0 状态异常: %+v", st)
+	}
+
+	// 2. 开启 maxAge=5m：即便文件刚写入（mtime=now），因 v3 签发已超 10m 直接硬作废且绝不回落静态缓存。
+	c.SetDeviceTokenMaxAge(5 * time.Minute)
+	if got := c.resolveDeviceToken(a); got != "" {
+		t.Fatalf("maxAge=5m 下超期 v3 文件令牌应硬作废返回空，不得回落静态缓存，got=%q", got)
+	}
+	if st := c.DeviceTokenStatus(); st.Ready || !st.Expired || !st.Stale || st.TokenPrefix == "" {
+		t.Fatalf("全局状态应标 Ready=false Expired=true: %+v", st)
+	}
+	if ast := c.AccountDeviceTokenStatus(a); ast.Ready || !ast.Expired || !ast.Stale {
+		t.Fatalf("单号状态应标 Ready=false Expired=true: %+v", ast)
+	}
+
+	// 3. 写入新鲜 v3 票并清缓存后立即恢复就绪与发送。
+	if err := os.WriteFile(singleFile, []byte(freshV3+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	invalidateDeviceTokenFileCache()
+	if got := c.resolveDeviceToken(a); got != freshV3 {
+		t.Fatalf("新鲜 v3 票应放行，got=%q", got)
+	}
+	if st := c.DeviceTokenStatus(); !st.Ready || st.Expired || st.Stale {
+		t.Fatalf("新鲜票状态应为就绪未过期: %+v", st)
+	}
+
+	// 4. 非 v3 文本文件 mtime 超过 5m：按 mtime 硬作废。
+	plainFile := filepath.Join(dir, "plain.txt")
+	if err := os.WriteFile(plainFile, []byte("plain-opaque-token-123456\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldMod := now.Add(-10 * time.Minute)
+	if err := os.Chtimes(plainFile, oldMod, oldMod); err != nil {
+		t.Fatal(err)
+	}
+	c.SetDeviceTokenFile(plainFile)
+	if got := c.resolveDeviceToken(a); got != "" {
+		t.Fatalf("非 v3 文件 mtime 超期应硬作废，got=%q", got)
+	}
+	if st := c.DeviceTokenStatus(); st.Ready || !st.Expired {
+		t.Fatalf("非 v3 文件超期状态应为 Expired=true: %+v", st)
+	}
+
+	// 5. 账号静态缓存里存了超期 v3 票：移除外部文件后同样不发送。
+	c.SetDeviceTokenFile("")
+	aOldV3 := &auth.Auth{UID: "u-static", Domain: "www.workbuddy.cn", DeviceToken: staleV3}
+	if got := c.resolveDeviceToken(aOldV3); got != "" {
+		t.Fatalf("账号文件里超期 v3 票在 maxAge=5m 下应硬作废，got=%q", got)
+	}
+	if ast := c.AccountDeviceTokenStatus(aOldV3); ast.Ready || !ast.Expired {
+		t.Fatalf("账号文件超期 v3 状态应为 Expired=true: %+v", ast)
+	}
+
+	// 6. 热关闭 maxAge=0 后立即恢复发送。
+	c.SetDeviceTokenMaxAge(0)
+	if got := c.resolveDeviceToken(aOldV3); got != staleV3 {
+		t.Fatalf("热关闭 maxAge 后应恢复返回，got=%q", got)
 	}
 }
 

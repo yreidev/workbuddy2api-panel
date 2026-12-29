@@ -23,6 +23,7 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/livecfg"
 	"github.com/yreidev/workbuddy2api-panel/internal/prompt"
 	"github.com/yreidev/workbuddy2api-panel/internal/targets"
+	"github.com/yreidev/workbuddy2api-panel/internal/upstream"
 )
 
 // Config 顶层配置。
@@ -255,6 +256,12 @@ type Config struct {
 		DeviceToken string `json:"device_token"`
 		// DeviceTokenFile 外部实时设备令牌路径（5 秒热读缓存，单文件上限 64 KiB，支持单文件与按号目录 <dir>/<uid>.txt）。
 		DeviceTokenFile string `json:"device_token_file"`
+		// DevicePlatform 全局默认出站设备画像平台："macos"（默认，Apple Silicon）或 "windows"（Windows x64，
+		// 适配 Windows / Linux Wine 外部 X-Device-Token 供票）；热生效。外部令牌若显式声明 platform 会按号优先覆盖。
+		DevicePlatform string `json:"device_platform"`
+		// DeviceTokenMaxAge 外部设备令牌最大有效期（默认 "0" = 关闭，超 5 分钟仅面板提示陈旧不丢弃）：
+		// 开启后（如 "5m"）依据 v3: 明文签发时刻与动态来源更新时间判定，超期即硬作废停发（宁缺毋滥，绝不回落旧缓存）。热生效。
+		DeviceTokenMaxAge string `json:"device_token_max_age"`
 		// PassthroughIP 是否透传客户端 IP 给上游（默认 false，反代安全边界）。
 		PassthroughIP bool `json:"passthrough_ip"`
 		// ModelOptimization 允许上游用对话做模型优化（默认 false）：false 时对话一律带
@@ -365,6 +372,7 @@ type Config struct {
 	TaskKindStaggerDur       time.Duration `json:"-"` // 同槽位多类任务错峰基础间隔
 	TaskAccountDelayDur      time.Duration `json:"-"` // 后台任务账号间基础间隔
 	TaskAccountJitterDur     time.Duration `json:"-"` // 后台任务账号间随机附加间隔上限
+	DeviceTokenMaxAgeDur     time.Duration `json:"-"` // 外部设备令牌超期硬作废阈值；0 = 关闭
 	ExpiringSoonDur          time.Duration `json:"-"`
 	// CostExploreIntervalDur 解析后的 costTier 探索窗口（issue #136）；0 = 关停。
 	CostExploreIntervalDur time.Duration `json:"-"`
@@ -433,6 +441,8 @@ func Default() *Config {
 	c.Schedule.TaskAccountDelay = "2s"
 	c.Schedule.TaskAccountJitter = "3s"
 	c.Upstream.TimeoutSeconds = 120
+	c.Upstream.DevicePlatform = upstream.DevicePlatformMacOS
+	c.Upstream.DeviceTokenMaxAge = "0"
 	// TLSFingerprint 缺省 true（伪装官方客户端的 TLS 指纹）；键缺席保留 true，显式 false 才关。
 	c.Upstream.TLSFingerprint = true
 	// HeaderTimeoutSeconds/IdleTimeoutSeconds 默认 0（未设置态），回落见 normalize()。
@@ -616,6 +626,12 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("WB2A_DEVICE_TOKEN_FILE"); v != "" {
 		c.Upstream.DeviceTokenFile = v
 	}
+	if v := os.Getenv("WB2A_DEVICE_PLATFORM"); v != "" {
+		c.Upstream.DevicePlatform = v
+	}
+	if v := os.Getenv("WB2A_DEVICE_TOKEN_MAX_AGE"); v != "" {
+		c.Upstream.DeviceTokenMaxAge = v
+	}
 	if v := os.Getenv("WB2A_PASSTHROUGH_IP"); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			c.Upstream.PassthroughIP = b
@@ -794,6 +810,7 @@ func (c *Config) normalize() error {
 	}
 	if c.Upstream.TimeoutSeconds <= 0 {
 		c.Upstream.TimeoutSeconds = 120
+		c.Upstream.DevicePlatform = upstream.DevicePlatformMacOS
 	}
 	// header 缺省回落 timeout（保"首字节前换号"既有语义）；idle 缺省走内置大值。
 	// 任务书约定：0 一律视为"未设置"走默认，真正的"禁用"留待后续（避免歧义）。
@@ -860,6 +877,7 @@ func (c *Config) normalize() error {
 		{&c.Schedule.TaskKindStagger, &c.TaskKindStaggerDur, "10s", "schedule.task_kind_stagger"},
 		{&c.Schedule.TaskAccountDelay, &c.TaskAccountDelayDur, "2s", "schedule.task_account_delay"},
 		{&c.Schedule.TaskAccountJitter, &c.TaskAccountJitterDur, "3s", "schedule.task_account_jitter"},
+		{&c.Upstream.DeviceTokenMaxAge, &c.DeviceTokenMaxAgeDur, "0", "upstream.device_token_max_age"},
 	} {
 		if strings.TrimSpace(*item.raw) == "" {
 			*item.raw = item.def
@@ -890,6 +908,13 @@ func (c *Config) normalize() error {
 	}
 	if err := c.normalizeDNSServers(); err != nil {
 		return err
+	}
+	if plat, ok := upstream.NormalizeDevicePlatform(c.Upstream.DevicePlatform); !ok {
+		return fmt.Errorf("upstream.device_platform 只能是 macos、windows，不认 %q", c.Upstream.DevicePlatform)
+	} else if plat == "" {
+		c.Upstream.DevicePlatform = upstream.DevicePlatformMacOS
+	} else {
+		c.Upstream.DevicePlatform = plat
 	}
 	switch c.Panel.UpdateChannel {
 	case "":

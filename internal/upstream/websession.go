@@ -328,7 +328,7 @@ func drainClose(resp *http.Response) {
 // webNavigationHeaders 浏览器直接打开页面（导航）的请求头。没有 Referer / Origin。
 func (c *Client) webNavigationHeaders(req *http.Request, a *auth.Auth) {
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
-	req.Header.Set("User-Agent", c.webUserAgent())
+	req.Header.Set("User-Agent", c.webUserAgentFor(a))
 	req.Header.Set("Upgrade-Insecure-Requests", "1")
 	req.Header.Set("Sec-Fetch-Dest", "document")
 	req.Header.Set("Sec-Fetch-Mode", "navigate")

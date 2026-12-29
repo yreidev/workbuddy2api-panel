@@ -198,10 +198,12 @@ function DeviceTokenBanner() {
   const metaParts = deviceTokenMetaParts(data)
 
   if (data.ready) {
-    const status = data.stale ? 'warning' : 'success'
-    const title = data.stale
-      ? `外部设备令牌待更新 · ${deviceTokenModeLabel(data)}`
-      : `外部设备令牌已就绪 · ${deviceTokenModeLabel(data)}`
+    const status = data.downgraded || data.stale ? 'warning' : 'success'
+    const title = data.downgraded
+      ? `外部设备令牌离线降级 · ${deviceTokenModeLabel(data)}`
+      : data.stale
+        ? `外部设备令牌待更新 · ${deviceTokenModeLabel(data)}`
+        : `外部设备令牌已就绪 · ${deviceTokenModeLabel(data)}`
     return (
       <Alert status={status}>
         <Alert.Indicator />
@@ -211,8 +213,30 @@ function DeviceTokenBanner() {
               <Alert.Title>{title}</Alert.Title>
               <Alert.Description className="break-words text-xs">
                 {metaParts.join(' · ') || '已配置静态设备令牌'}
-                {data.stale ? '（已超过 5 分钟未更新，建议检查外部同步）' : ''}
+                {data.downgraded ? '（检测到 v3 令牌外层为离线降级态，建议检查供票端网络）' : ''}
+                {data.stale ? '（签发或更新时间已超过 5 分钟，建议检查外部同步）' : ''}
                 {data.hint ? ` · ${data.hint}` : ''}
+              </Alert.Description>
+            </div>
+            <Button size="sm" variant="secondary" className="shrink-0" isDisabled={refreshing} onPress={() => void refresh()}>
+              <ArrowsRotateRight />刷新
+            </Button>
+          </div>
+        </Alert.Content>
+      </Alert>
+    )
+  }
+
+  if (data.expired) {
+    return (
+      <Alert status="danger">
+        <Alert.Indicator />
+        <Alert.Content>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <Alert.Title>外部设备令牌已超期停发 · {deviceTokenModeLabel(data)}</Alert.Title>
+              <Alert.Description className="break-words text-xs">
+                {[metaParts.join(' · '), data.hint].filter(Boolean).join(' · ')}
               </Alert.Description>
             </div>
             <Button size="sm" variant="secondary" className="shrink-0" isDisabled={refreshing} onPress={() => void refresh()}>

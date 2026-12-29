@@ -15,7 +15,9 @@ import { activeRateLimits, creditsText, livenessSummary, NOTE_MAX, rateLimitInfo
 import { acct, del, errorMessage, post } from '../../lib/api'
 import { chargeText } from '../../lib/billing'
 import { copyText } from '../../lib/clipboard'
-import { deviceTokenBadge, deviceTokenModeLabel, deviceTokenPushCurl } from '../../lib/deviceToken'
+import {
+  devicePlatformLabel, deviceTokenBadge, deviceTokenModeLabel, deviceTokenPushCurl, needsDevicePlatformHint,
+} from '../../lib/deviceToken'
 import { ago, dateTime, formatLatency, formatRate, formatTokenCount, fmtTok, isZeroTime, timeMs, untilBeijingDay } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
 import { qk, useAccountDeviceToken, useGroups } from '../../lib/queries'
@@ -309,6 +311,9 @@ function AccountDeviceTokenSection({ a, now }: { a: Account; now: number }) {
   }
 
   const badge = data ? deviceTokenBadge(data, 'account') : null
+  const platformText = data ? devicePlatformLabel(data) : ''
+  const showPlatformHint = data ? needsDevicePlatformHint(data) : false
+  const issuedMs = timeMs(data?.issued_at)
   const updatedMs = timeMs(data?.updated_at)
   const expiresMs = timeMs(data?.expires_at)
 
@@ -338,17 +343,31 @@ function AccountDeviceTokenSection({ a, now }: { a: Account; now: number }) {
               </span>
             </Row>
           )}
+          {platformText && (
+            <Row label="设备画像">
+              <span className="text-xs">{platformText}</span>
+            </Row>
+          )}
+          {issuedMs != null && !isZeroTime(data.issued_at) && (
+            <Row label="令牌签发">{ago(data.issued_at, now)}（{dateTime(issuedMs)}）</Row>
+          )}
           {updatedMs != null && !isZeroTime(data.updated_at) && (
             <Row label="最近更新">{ago(data.updated_at, now)}（{dateTime(updatedMs)}）</Row>
           )}
           {expiresMs != null && (
             <Row label="TTL 到期">{dateTime(expiresMs)}</Row>
           )}
+          {data.ready && data.downgraded && (
+            <p className="mt-1 text-xs text-warning">检测到该 v3 令牌外层为离线降级态（0x01），通常表示供票端当时无法连上图灵服务，建议检查网络后重采。</p>
+          )}
           {data.ready && data.stale && (
-            <p className="mt-1 text-xs text-warning">该令牌已超过 5 分钟未更新，建议检查外部供票是否正常刷新。</p>
+            <p className="mt-1 text-xs text-warning">该令牌签发或更新时间已超过 5 分钟，建议检查外部供票是否正常刷新。</p>
+          )}
+          {showPlatformHint && (
+            <p className="mt-1 text-xs text-muted">若供票来自 Windows / Wine，可在配置页切换默认设备画像，或在推送/JSON 中声明 platform=windows。</p>
           )}
           {data.hint && (
-            <p className="mt-1 break-words text-xs text-muted">{data.hint}</p>
+            <p className={`mt-1 break-words text-xs ${data.expired ? 'text-danger' : 'text-muted'}`}>{data.hint}</p>
           )}
           <div className="flex flex-wrap items-center gap-1.5 pt-2">
             <Button size="sm" variant="secondary" isPending={refreshing} onPress={() => void refresh()}>

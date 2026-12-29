@@ -1272,6 +1272,40 @@ func TestDebugConfigAndEnv(t *testing.T) {
 	}
 }
 
+// TestDevicePlatformConfigAndEnv 验证 upstream.device_platform 默认 macos、支持 windows 与环境变量覆盖、拒绝非法值。
+func TestDevicePlatformConfigAndEnv(t *testing.T) {
+	c, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Upstream.DevicePlatform != "macos" {
+		t.Fatalf("默认 device_platform = %q，应为 macos", c.Upstream.DevicePlatform)
+	}
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "c.json")
+	if err := os.WriteFile(fp, []byte(`{"upstream":{"device_platform":"Windows"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := Load(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2.Upstream.DevicePlatform != "windows" {
+		t.Fatalf("规整后 device_platform = %q，应为 windows", c2.Upstream.DevicePlatform)
+	}
+	t.Setenv("WB2A_DEVICE_PLATFORM", "darwin")
+	c3, err := Load(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c3.Upstream.DevicePlatform != "macos" {
+		t.Fatalf("WB2A_DEVICE_PLATFORM=darwin 应规整为 macos，got %q", c3.Upstream.DevicePlatform)
+	}
+	if _, err := ParseConfig([]byte(`{"upstream":{"device_platform":"linux"}}`)); err == nil {
+		t.Fatal("非法 upstream.device_platform 应报错")
+	}
+}
+
 // TestKeepaliveAccountDelayConfig 验证保活独立账号间大间隔配置的默认值、解析与非法拒绝。
 func TestKeepaliveAccountDelayConfig(t *testing.T) {
 	c, err := ParseConfig([]byte(`{}`))
@@ -1293,6 +1327,43 @@ func TestKeepaliveAccountDelayConfig(t *testing.T) {
 	for _, bad := range []string{
 		`{"schedule":{"keepalive_account_delay":"-1m"}}`,
 		`{"schedule":{"keepalive_account_delay":"not-a-dur"}}`,
+	} {
+		if _, err := ParseConfig([]byte(bad)); err == nil {
+			t.Fatalf("非法配置 %s 应报错", bad)
+		}
+	}
+}
+
+// TestDeviceTokenMaxAgeConfig 验证外部设备令牌超期硬作废配置的默认值、env 覆盖与非法拒绝。
+func TestDeviceTokenMaxAgeConfig(t *testing.T) {
+	c, err := ParseConfig([]byte(`{}`))
+	if err != nil {
+		t.Fatalf("ParseConfig default: %v", err)
+	}
+	if c.DeviceTokenMaxAgeDur != 0 {
+		t.Fatalf("默认应为 0 关闭: %v", c.DeviceTokenMaxAgeDur)
+	}
+
+	c2, err := ParseConfig([]byte(`{"upstream":{"device_token_max_age":"6m"}}`))
+	if err != nil {
+		t.Fatalf("ParseConfig valid: %v", err)
+	}
+	if c2.DeviceTokenMaxAgeDur != 6*time.Minute {
+		t.Fatalf("解析结果异常: %v", c2.DeviceTokenMaxAgeDur)
+	}
+
+	t.Setenv("WB2A_DEVICE_TOKEN_MAX_AGE", "4m30s")
+	cEnv, err := Load("")
+	if err != nil {
+		t.Fatalf("Load with WB2A_DEVICE_TOKEN_MAX_AGE: %v", err)
+	}
+	if cEnv.DeviceTokenMaxAgeDur != 270*time.Second {
+		t.Fatalf("WB2A_DEVICE_TOKEN_MAX_AGE 未生效: %v", cEnv.DeviceTokenMaxAgeDur)
+	}
+
+	for _, bad := range []string{
+		`{"upstream":{"device_token_max_age":"-5s"}}`,
+		`{"upstream":{"device_token_max_age":"bad"}}`,
 	} {
 		if _, err := ParseConfig([]byte(bad)); err == nil {
 			t.Fatalf("非法配置 %s 应报错", bad)

@@ -234,6 +234,8 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	// 出站 TLS 指纹伪装（默认开）：关掉回落标准库 TLS。改这项要重启。
 	upstream.SetTLSMimic(cfg.Upstream.TLSFingerprint)
 	up.DeviceTokenFile = cfg.Upstream.DeviceTokenFile
+	up.DevicePlatform = cfg.Upstream.DevicePlatform
+	up.DeviceTokenMaxAge = cfg.DeviceTokenMaxAgeDur
 	up.PassthroughIP = cfg.Upstream.PassthroughIP
 	up.ModelOptimization.Store(cfg.Upstream.ModelOptimization)
 	up.UpstreamGzip.Store(envUpstreamGzip())
@@ -922,6 +924,8 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	up.SanitizeFingerprints.Store(runtimeCfg.Features.SanitizeBlacklistFingerprints)
 	up.ModelOptimization.Store(runtimeCfg.Upstream.ModelOptimization)
 	up.SetDeviceTokenFile(runtimeCfg.Upstream.DeviceTokenFile) // 外部设备令牌路径热生效，保存即清缓存重读
+	up.SetDevicePlatform(runtimeCfg.Upstream.DevicePlatform)   // 出站设备画像平台热生效（macos / windows）
+	up.SetDeviceTokenMaxAge(runtimeCfg.DeviceTokenMaxAgeDur)   // 外部设备令牌超期硬作废热生效
 	upstream.SetTLSMimic(runtimeCfg.Upstream.TLSFingerprint)   // TLS 指纹伪装开关（atomic，新建连接起用）
 	p.SetBreaker(runtimeCfg.Pool.BreakerThreshold, runtimeCfg.BreakerCooldownDur, runtimeCfg.BreakerCooldownMaxD)
 	p.SetMaxInFlight(runtimeCfg.Pool.MaxInFlight)

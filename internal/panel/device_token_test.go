@@ -5,6 +5,8 @@
 package panel
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 	"github.com/yreidev/workbuddy2api-panel/internal/pool"
@@ -127,6 +130,7 @@ func TestDeviceTokenEndpoints(t *testing.T) {
 		{"empty_token", "/panel/api/device_token", `{"token":""}`, http.StatusBadRequest},
 		{"newline_token", "/panel/api/device_token", `{"token":"v3:abc\ndef"}`, http.StatusBadRequest},
 		{"bad_ttl", "/panel/api/device_token", `{"token":"v3:valid-token-1234567","ttl_seconds":999999}`, http.StatusBadRequest},
+		{"bad_platform", "/panel/api/device_token", `{"token":"v3:valid-token-1234567","platform":"freebsd"}`, http.StatusBadRequest},
 		{"bad_json", "/panel/api/device_token", `{not-json`, http.StatusBadRequest},
 		{"bad_uid", "/panel/api/accounts/bad.uid/device_token", `{"token":"v3:valid-token-1234567"}`, http.StatusBadRequest},
 		{"oversize_token", "/panel/api/device_token", `{"token":"` + strings.Repeat("a", (64<<10)+1) + `"}`, http.StatusBadRequest},
@@ -140,10 +144,20 @@ func TestDeviceTokenEndpoints(t *testing.T) {
 		})
 	}
 
-	// 6. 全局推送与 DELETE 清理。
-	rec = putJSON(t, p, "/panel/api/device_token", `{"token":"v3:global-push-secret-xyz123456","ttl_seconds":300}`)
+	// 6. 全局推送（含可选 platform 声明）与 DELETE 清理。
+	rec = putJSON(t, p, "/panel/api/device_token", `{"token":"v3:global-push-secret-xyz123456","ttl_seconds":300,"platform":"windows"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("global push status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = putJSON(t, p, "/panel/api/accounts/u-acct1/device_token", `{"token":"v3:acct1-win-push-12345678","ttl_seconds":300,"platform":"windows"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("acct push with platform status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &refResp); err != nil {
+		t.Fatal(err)
+	}
+	if refResp.Status.Platform != upstream.DevicePlatformWindows || refResp.Status.EffectivePlatform != upstream.DevicePlatformWindows {
+		t.Fatalf("推送 platform=windows 后状态应透出 windows: %+v", refResp.Status)
 	}
 	rec = deleteReq(t, p, "/panel/api/accounts/u-acct1/device_token")
 	if rec.Code != http.StatusOK {
@@ -258,5 +272,79 @@ func TestAccountDeviceTokenStatusEndpoint(t *testing.T) {
 	}
 	if !st.Ready || st.Mode != "account_file" || st.Source != "account" {
 		t.Fatalf("u-miss 清空目录后应回落账号缓存: %+v", st)
+	}
+}
+
+// TestDeviceTokenPushPlatformHeaderAndEnvelopeMeta 验证推送接口支持可选 X-Device-Platform 请求头
+// （JSON platform 优先、非法头值拒 400）以及状态接口透出 v3: 明文签发时刻与离线降级态。
+func TestDeviceTokenPushPlatformHeaderAndEnvelopeMeta(t *testing.T) {
+	pl := pool.New("")
+	pl.Add(&auth.Auth{UID: "u-win", AccessToken: "at", Domain: "www.workbuddy.cn"})
+	up := &upstream.Client{}
+	p := New(Config{Pool: pl, Upstream: up})
+
+	issuedTS := time.Now().UTC().Add(-8 * time.Minute).Truncate(time.Second)
+	raw := make([]byte, 1+8+16)
+	raw[0] = 0x00
+	binary.BigEndian.PutUint64(raw[1:9], uint64(issuedTS.UnixMilli()))
+	staleV3 := "v3:" + base64.StdEncoding.EncodeToString(raw)
+
+	// 1. 通过请求头 X-Device-Platform 声明 windows，并校验 stale + issued_at 透出且不泄露正文。
+	req := httptest.NewRequest(http.MethodPut, "/panel/api/accounts/u-win/device_token", strings.NewReader(`{"token":"`+staleV3+`","ttl_seconds":600}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Device-Platform", "win32")
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("header platform push status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), staleV3) {
+		t.Fatal("push 响应不得泄露完整 v3 令牌")
+	}
+	var resp struct {
+		OK     bool                       `json:"ok"`
+		Status upstream.DeviceTokenStatus `json:"status"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status.Platform != upstream.DevicePlatformWindows || resp.Status.EffectivePlatform != upstream.DevicePlatformWindows {
+		t.Fatalf("X-Device-Platform: win32 应生效为 windows: %+v", resp.Status)
+	}
+	if !resp.Status.Stale || !resp.Status.IssuedAt.Equal(issuedTS) || resp.Status.Downgraded {
+		t.Fatalf("应解析出 8 分钟前签发时刻并标记 stale: %+v", resp.Status)
+	}
+
+	// 2. JSON body platform 优先于 X-Device-Platform 请求头。
+	dgRaw := make([]byte, 280)
+	dgRaw[0] = 0x01
+	dgV3 := "v3:" + base64.StdEncoding.EncodeToString(dgRaw)
+	req = httptest.NewRequest(http.MethodPut, "/panel/api/accounts/u-win/device_token", strings.NewReader(`{"token":"`+dgV3+`","platform":"macos"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Device-Platform", "windows")
+	rec = httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("body override header status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	resp = struct {
+		OK     bool                       `json:"ok"`
+		Status upstream.DeviceTokenStatus `json:"status"`
+	}{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status.Platform != upstream.DevicePlatformMacOS || !resp.Status.Downgraded {
+		t.Fatalf("JSON platform 应优先于请求头且标记 downgraded: %+v", resp.Status)
+	}
+
+	// 3. 非法 X-Device-Platform 头值回 400。
+	req = httptest.NewRequest(http.MethodPut, "/panel/api/device_token", strings.NewReader(`{"token":"v3:valid-token-123456"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Device-Platform", "solaris")
+	rec = httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法 X-Device-Platform 应返回 400，实际 %d body=%s", rec.Code, rec.Body.String())
 	}
 }

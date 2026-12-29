@@ -89,7 +89,7 @@ func (c *Client) sessionPresenceHeaders(req *http.Request, a *auth.Auth, withDev
 	c.injectDeviceToken(req, a)
 	if withDeviceReport && c.attributionClientName() != "SaaS" {
 		devID := AccountDeviceID(a)
-		prof := deviceProfileForSeed(devID)
+		prof := c.accountDeviceProfile(a)
 		if devID != "" {
 			req.Header.Set("X-Device-Id", devID)
 			req.Header.Set("X-Channel-Device-Id", devID)

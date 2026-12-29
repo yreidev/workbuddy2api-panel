@@ -1137,8 +1137,13 @@ export interface DeviceTokenStatus {
   source: 'push' | 'file' | 'account' | 'config' | 'none'
   ready: boolean
   stale?: boolean
+  expired?: boolean
+  downgraded?: boolean
   token_prefix?: string
   token_len?: number
+  platform?: 'macos' | 'windows' | ''
+  effective_platform?: 'macos' | 'windows' | ''
+  issued_at?: string
   updated_at?: string
   expires_at?: string
   active_accounts?: number

@@ -277,7 +277,7 @@ func runPoll(realm, statePath string, up *upstream.Client, o loginOpts, out, err
 	}
 	acct, _ := up.LoginFetchAccount(realm, ls.State, tok, ls.Trace)
 	res := buildLoginOutput(tok, realm, acct)
-	if dt := up.LoginDeviceToken(acct.UID); dt != "" {
+	if dt := up.LoginDeviceTokenForRealm(realm, acct.UID); dt != "" {
 		res["device_token"] = dt
 	}
 	if devID := upstream.LoginDeviceID(ls.Trace); devID != "" {

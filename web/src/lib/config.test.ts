@@ -209,4 +209,21 @@ describe('配置表单', () => {
     const cleared = fromForm({ ...toForm({ upstream: { device_token_file: '/app/device-tokens' } }), device_token_file: '' }) as { upstream: Record<string, unknown> }
     expect(cleared.upstream.device_token_file).toBe('')
   })
+
+  it('默认出站设备画像与外部令牌超期硬作废在上游与高级页：热生效、合法校验', () => {
+    expect(tabOfField('device_platform')).toBe('upstream')
+    expect(field('device_platform').path).toEqual(['upstream', 'device_platform'])
+    expect(field('device_platform').restart).toBeFalsy()
+    const win = fromForm({ ...toForm({ upstream: { device_platform: 'macos' } }), device_platform: 'windows' }) as { upstream: Record<string, unknown> }
+    expect(win.upstream.device_platform).toBe('windows')
+
+    expect(tabOfField('device_token_max_age')).toBe('upstream')
+    expect(field('device_token_max_age').path).toEqual(['upstream', 'device_token_max_age'])
+    expect(field('device_token_max_age').restart).toBeFalsy()
+    expect(validateField(field('device_token_max_age'), '0')).toBeNull()
+    expect(validateField(field('device_token_max_age'), '5m')).toBeNull()
+    expect(validateField(field('device_token_max_age'), 'bad')).not.toBeNull()
+    const maxAge = fromForm(toForm({ upstream: { device_token_max_age: '5m' } })) as { upstream: Record<string, unknown> }
+    expect(maxAge.upstream.device_token_max_age).toBe('5m')
+  })
 })

@@ -753,6 +753,15 @@ type Client struct {
 	// DeviceTokenFile 外部实时设备令牌路径（5 秒热读缓存，上限 64 KiB；支持单文件与按号目录 <dir>/<uid>.txt）。
 	DeviceTokenFile string
 
+	// DevicePlatform 全局默认出站设备画像平台（"macos" 或 "windows"，空 = "macos"）。
+	// 当某个账号命中的外部 X-Device-Token 显式声明了 platform 时，按号自动跟随令牌平台。
+	DevicePlatform string
+
+	// DeviceTokenMaxAge 外部设备令牌最大有效期（config upstream.device_token_max_age，热生效）：
+	// <=0 表示关闭（超 5 分钟仅在面板标 stale 提醒，仍继续发送）；>0 时依据 v3: 外层明文签发时刻
+	// 与动态来源更新时间判定，超期即硬作废不发送（宁缺毋滥，绝不回落更旧静态缓存）。
+	DeviceTokenMaxAge time.Duration
+
 	// dtPushMu 保护通过面板 API 推送的外部实时设备令牌（仅驻留进程内存，绝不落盘）。
 	dtPushMu     sync.Mutex
 	dtPushGlobal *pushedDeviceToken

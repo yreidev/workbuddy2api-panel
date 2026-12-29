@@ -11,7 +11,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { del, errorMessage, post } from '../../lib/api'
 import { copyText } from '../../lib/clipboard'
 import {
-  DEVICE_TOKEN_DOC_URL, deviceTokenBadge, deviceTokenModeLabel, deviceTokenPushCurl,
+  DEVICE_TOKEN_DOC_URL, devicePlatformLabel, deviceTokenBadge, deviceTokenModeLabel,
+  deviceTokenPushCurl, needsDevicePlatformHint,
 } from '../../lib/deviceToken'
 import { ago, dateTime, isZeroTime, timeMs } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
@@ -67,6 +68,9 @@ export function DeviceTokenCard({ active }: { active: boolean }) {
   }
 
   const badge = data ? deviceTokenBadge(data, 'global') : null
+  const platformText = data ? devicePlatformLabel(data) : ''
+  const showPlatformHint = data ? needsDevicePlatformHint(data) : false
+  const issuedMs = timeMs(data?.issued_at)
   const updatedMs = timeMs(data?.updated_at)
   const expiresMs = timeMs(data?.expires_at)
   const canClearPush = data?.source === 'push'
@@ -145,6 +149,11 @@ export function DeviceTokenCard({ active }: { active: boolean }) {
                       <span className="ml-1.5 text-xs text-muted">{dateTime(updatedMs)}</span>
                     </>
                   ) : '—'}
+                  {issuedMs != null && !isZeroTime(data.issued_at) && (
+                    <div className="mt-0.5 text-xs text-muted">
+                      签发于 {ago(data.issued_at)}（{dateTime(issuedMs)}）
+                    </div>
+                  )}
                 </dd>
               </div>
               <div className="flex flex-col gap-0.5">
@@ -157,26 +166,51 @@ export function DeviceTokenCard({ active }: { active: boolean }) {
                     : expiresMs != null
                       ? dateTime(expiresMs)
                       : data.ready
-                        ? (data.mode === 'push_global' || data.mode === 'file' || data.mode === 'config' ? '全部 WorkBuddy 桌面端请求' : '按号独立匹配')
+                        ? (data.mode === 'push_global' || data.mode === 'file' || data.mode === 'config' ? '国内版桌面端请求（国际版不混发）' : '按号独立匹配')
                         : '未启用（默认省略该头）'}
                 </dd>
               </div>
             </dl>
 
+            {platformText && (
+              <div className="flex flex-col gap-1 text-xs text-muted">
+                <p>
+                  当前出站设备画像：<span className="font-medium text-foreground">{platformText}</span>
+                </p>
+                {showPlatformHint && (
+                  <p>
+                    若外部供票来自 Windows 或 Linux Wine，请在下方「出站请求 → 默认出站设备画像」切为 Windows x64，或在推送请求（JSON <span className="font-mono">platform</span> / 请求头 <span className="font-mono">X-Device-Platform</span>）与 JSON 令牌文件中声明 <span className="font-mono">"platform": "windows"</span>。
+                  </p>
+                )}
+              </div>
+            )}
+
+            {data.ready && data.downgraded && (
+              <Alert status="warning">
+                <Alert.Indicator />
+                <Alert.Content>
+                  <Alert.Title>外部令牌处于离线降级态</Alert.Title>
+                  <Alert.Description className="text-xs">
+                    检测到 v3 令牌外层首字节为离线降级标记（0x01），通常表示供票端当时无法连接图灵服务；建议检查供票机网络后重新采票。
+                  </Alert.Description>
+                </Alert.Content>
+              </Alert>
+            )}
+
             {data.ready && data.stale && (
               <Alert status="warning">
                 <Alert.Indicator />
                 <Alert.Content>
-                  <Alert.Title>令牌已超过 5 分钟未更新</Alert.Title>
+                  <Alert.Title>令牌已超过 5 分钟未更新或签发超时</Alert.Title>
                   <Alert.Description className="text-xs">
-                    当前外部令牌可能即将失效，请检查外部供票脚本或定时推送是否正常运行，更新后点右上角「立即检查」核对最新更新时间。
+                    当前外部令牌可能已失效（即使文件或推送刚重新写入，v3 令牌自身签发时刻超过 5 分钟也会触发提醒）；请检查供票端刷新逻辑后点右上角「立即检查」。
                   </Alert.Description>
                 </Alert.Content>
               </Alert>
             )}
 
             {data.hint && (
-              <Alert status={data.ready ? 'accent' : badge?.color === 'warning' ? 'warning' : 'accent'}>
+              <Alert status={data.expired ? 'danger' : data.ready ? 'accent' : badge?.color === 'warning' ? 'warning' : 'accent'}>
                 <Alert.Indicator />
                 <Alert.Content>
                   <Alert.Description className="break-words text-xs">{data.hint}</Alert.Description>

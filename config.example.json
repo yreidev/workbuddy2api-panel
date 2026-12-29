@@ -77,6 +77,8 @@
     "client_name": "",
     "device_token": "",
     "device_token_file": "",
+    "device_platform": "macos",
+    "device_token_max_age": "0",
     "passthrough_ip": false,
     "model_optimization": false,
     "tls_fingerprint": true
