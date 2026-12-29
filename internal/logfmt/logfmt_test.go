@@ -40,6 +40,25 @@ func TestTruncate(t *testing.T) {
 	}
 }
 
+// TestOneLineAndTruncateOneLine 多行 HTML / 制表符折叠为单行并按 UTF-8 边界截断。
+func TestOneLineAndTruncateOneLine(t *testing.T) {
+	html := "<html>\r\n<head><title>401 Authorization Required</title></head>\n<body>\n\t<center><h1>401</h1></center>\n</body>\n</html>"
+	got := OneLine(html)
+	want := "<html> <head><title>401 Authorization Required</title></head> <body> <center><h1>401</h1></center> </body> </html>"
+	if got != want {
+		t.Fatalf("OneLine() = %q，want %q", got, want)
+	}
+	if strings.ContainsAny(got, "\r\n\t") {
+		t.Fatalf("OneLine 结果不应含换行或制表符: %q", got)
+	}
+	if cut := TruncateOneLine("  第一行\n\n第二行  ", 10); cut != "第一行" {
+		t.Fatalf("TruncateOneLine() = %q，want %q", cut, "第一行")
+	}
+	if cut := TruncateOneLine("abc\ndef", 0); cut != "" {
+		t.Fatalf("TruncateOneLine(n=0) = %q，want empty", cut)
+	}
+}
+
 // TestUID8 uid 前 8 位；空 uid 返回 "-"。
 func TestUID8(t *testing.T) {
 	cases := map[string]string{

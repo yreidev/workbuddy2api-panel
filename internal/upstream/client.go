@@ -3575,6 +3575,7 @@ func isAlreadyCheckinMsg(msg string) bool {
 	return false
 }
 
+// truncate 将上游错误正文压成单行再按 UTF-8 边界截断，避免 APISIX HTML 等多行回包把运行日志拆散。
 func truncate(s string, n int) string {
-	return logfmt.Truncate(s, n)
+	return logfmt.TruncateOneLine(s, n)
 }

@@ -49,6 +49,20 @@ func Truncate(s string, n int) string {
 	return s
 }
 
+// OneLine 将多行文本压成单行：折叠 \r、\n、\t 及连续空白为单个空格，
+// 避免上游返回多行 HTML 错误页（如 APISIX 401）时把面板日志拆成多条错乱碎片。
+func OneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// TruncateOneLine 先压成单行再按 UTF-8 边界截断到 n 字节上限，并去掉截断点产生的尾随空格。
+func TruncateOneLine(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.TrimRight(Truncate(OneLine(s), n), " ")
+}
+
 // UID8 返回 uid 的前 8 位；空 uid 返回 "-"（与 server.uidPrefix 对齐）。
 //
 // 用于调度类与非调度类日志行，把 <task> <full-uid>: ... 改为 <task> <uid8>: ...

@@ -849,13 +849,17 @@ func TestParsePackageEndTime(t *testing.T) {
 	}
 }
 
-// TestTruncate 截断辅助：短串原样、超长按字节截断。
+// TestTruncate 截断辅助：短串原样、超长按字节截断、多行 HTML 折叠为单行。
 func TestTruncate(t *testing.T) {
 	if got := truncate("abc", 5); got != "abc" {
 		t.Errorf("短串 = %q", got)
 	}
 	if got := truncate("abcdef", 3); got != "abc" {
 		t.Errorf("超长 = %q", got)
+	}
+	got := truncate("<html>\n<head><title>401</title></head>\n<body>401</body>", 200)
+	if got != "<html> <head><title>401</title></head> <body>401</body>" {
+		t.Errorf("多行 HTML 未折叠成单行: %q", got)
 	}
 }
 
