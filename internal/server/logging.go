@@ -511,6 +511,9 @@ func terminalLogError(lastErr error) string {
 	if errors.Is(lastErr, errUpstreamTimeout) {
 		return sanitizeLogError(lastErr.Error())
 	}
+	if _, ok := upstream.IsLargePayloadReset(lastErr); ok {
+		return "upstream " + sanitizeLogError(lastErr.Error())
+	}
 	var ue *upstream.Error
 	if errors.As(lastErr, &ue) {
 		if strings.TrimSpace(ue.Msg) != "" {

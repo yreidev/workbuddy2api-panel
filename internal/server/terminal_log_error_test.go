@@ -9,7 +9,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
@@ -39,6 +42,16 @@ func TestSanitizeAndTerminalLogError(t *testing.T) {
 	if got := terminalLogError(errors.New("read tcp 198.51.100.2:443: EOF")); !strings.HasPrefix(got, "upstream transport error: ") ||
 		strings.Contains(got, "198.51.100.2") || !strings.Contains(got, "<IP>:443") || !strings.Contains(got, "EOF") {
 		t.Fatalf("传输层错误留痕 = %q", got)
+	}
+	lre := &upstream.LargePayloadResetError{
+		WireBytes: 2<<20 + 512*1024,
+		RawBytes:  6 << 20,
+		Gzipped:   true,
+		Err:       errors.New("write tcp 198.51.100.2:443: connection reset by peer"),
+	}
+	if got := terminalLogError(lre); !strings.HasPrefix(got, "upstream large body reset ") ||
+		!strings.Contains(got, "possible edge 401") || strings.Contains(got, "198.51.100.2") || !strings.Contains(got, "<IP>:443") {
+		t.Fatalf(">2 MiB 大包重置留痕 = %q", got)
 	}
 }
 
@@ -187,6 +200,136 @@ func TestSearchTerminalLogErrorTransportAndEmptyBody(t *testing.T) {
 		ev := rl.Snapshot().Recent[0]
 		if ev.Error != "upstream server (http 502, empty body)" {
 			t.Fatalf("搜索空正文 502 请求记录 = %q", ev.Error)
+		}
+	})
+}
+
+func TestChatLargeBodyEdgeResetProbeCloses401Loop(t *testing.T) {
+	fastRotate(t)
+	largeChatBody := `{"model":"deepseek-v4.1-flash","stream":false,"messages":[{"role":"user","content":"` + strings.Repeat("x", (2<<20)+1024) + `"}]}`
+
+	postLargeChat := func(h *Handler) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(largeChatBody))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("大包 ECONNRESET 经余额探针确认 401 后按需刷新成功并重试返回 200", func(t *testing.T) {
+		var refreshCalls atomic.Int32
+		up := fullClient(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/v2/chat/completions":
+				if req.Header.Get("Authorization") == "Bearer at-old" {
+					return nil, syscall.ECONNRESET
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader("data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")),
+				}, nil
+			case "/billing/meter/get-user-resource-summary":
+				return &http.Response{
+					StatusCode: http.StatusUnauthorized,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("<html>401 Authorization Required</html>")),
+				}, nil
+			case "/v2/plugin/auth/token/refresh":
+				refreshCalls.Add(1)
+				return fullJSONResp(http.StatusOK, `{"code":0,"data":{"accessToken":"at-new","refreshToken":"rt-new","expiresIn":3600,"domain":"www.workbuddy.cn"}}`), nil
+			case "/v2/plugin/account":
+				return fullJSONResp(http.StatusOK, `{"code":0,"data":{"uid":"u1","nickname":"n1","type":"personal"}}`), nil
+			default:
+				t.Fatalf("意外上游路径: %s", req.URL.Path)
+				return nil, nil
+			}
+		})
+		up.UpstreamGzip.Store(false)
+		acct := &auth.Auth{UID: "u1", AccessToken: "at-old", RefreshToken: "rt-old", ExpiresAt: 9999999999}
+		p := testPoolWith(acct)
+		h := NewHandler(Config{Pool: p, Upstream: up, RequestLog: reqlog.New(reqlog.Config{})})
+
+		rec := postLargeChat(h)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("刷新重试后应返回 200，got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if refreshCalls.Load() != 1 {
+			t.Fatalf("应触发恰好 1 次按需刷新，got %d", refreshCalls.Load())
+		}
+		if got := acct.AccessTokenValue(); got != "at-new" {
+			t.Fatalf("账号 accessToken 应已刷新为 at-new，got %q", got)
+		}
+	})
+
+	t.Run("大包 ECONNRESET 探针确认 401 且刷新返回 12153 时立即禁用并换号成功", func(t *testing.T) {
+		up := fullClient(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/v2/chat/completions":
+				if req.Header.Get("Authorization") == "Bearer at-dead" {
+					return nil, syscall.ECONNRESET
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader("data: {\"id\":\"c2\",\"choices\":[{\"delta\":{\"content\":\"backup\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")),
+				}, nil
+			case "/billing/meter/get-user-resource-summary":
+				return &http.Response{
+					StatusCode: http.StatusUnauthorized,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("<html>401 Authorization Required</html>")),
+				}, nil
+			case "/v2/plugin/auth/token/refresh":
+				return fullJSONResp(http.StatusUnauthorized, `{"code":12153,"msg":"invalid_grant: refresh token revoked"}`), nil
+			default:
+				t.Fatalf("意外上游路径: %s", req.URL.Path)
+				return nil, nil
+			}
+		})
+		up.UpstreamGzip.Store(false)
+		dead := &auth.Auth{UID: "u-dead", AccessToken: "at-dead", RefreshToken: "rt-dead", ExpiresAt: 9999999999}
+		good := &auth.Auth{UID: "u-good", AccessToken: "at-good", RefreshToken: "rt-good", ExpiresAt: 9999999999}
+		p := testPoolWith(dead, good)
+		p.SetPriority("u-dead", -1) // 负数优先级更高，先选 u-dead
+		h := NewHandler(Config{Pool: p, Upstream: up, RequestLog: reqlog.New(reqlog.Config{})})
+
+		rec := postLargeChat(h)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "backup") {
+			t.Fatalf("应禁用坏号并换号返回 200，got %d body=%s", rec.Code, rec.Body.String())
+		}
+		disabled := false
+		for _, st := range p.List() {
+			if st.UID == "u-dead" {
+				disabled = st.Disabled
+			}
+		}
+		if !disabled {
+			t.Fatalf("刷新返回 12153 后 u-dead 应被禁用，pool=%+v", p.List())
+		}
+	})
+
+	t.Run("大包 ECONNRESET 探针返回 200 时保留大包诊断留痕", func(t *testing.T) {
+		up := fullClient(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/billing/meter/get-user-resource-summary" {
+				return fullJSONResp(http.StatusOK, `{"code":0,"data":{"Packages":[]}}`), nil
+			}
+			return nil, errors.Join(syscall.ECONNRESET, errors.New("write tcp 203.0.113.20:443: connection reset by peer"))
+		})
+		up.UpstreamGzip.Store(false)
+		p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999})
+		rl := reqlog.New(reqlog.Config{})
+		h := NewHandler(Config{Pool: p, Upstream: up, RequestLog: rl})
+
+		rec := postLargeChat(h)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		ev := rl.Snapshot().Recent[0]
+		if !strings.Contains(ev.Error, "upstream large body reset") ||
+			!strings.Contains(ev.Error, "possible edge 401") ||
+			strings.Contains(ev.Error, "203.0.113.20") {
+			t.Fatalf("请求记录应写入脱敏的大包重置诊断文案：%+v", ev)
 		}
 	})
 }

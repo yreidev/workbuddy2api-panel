@@ -234,6 +234,10 @@ func failoverIsInfraError(err error) bool {
 	if err == nil || IsRouteError(err) {
 		return false
 	}
+	if _, ok := IsLargePayloadReset(err); ok {
+		// >2 MiB 边缘重置可能与单账号会话或单次大包有关，不记为整个入口的基础设施故障，避免误熔断主入口。
+		return false
+	}
 	var dns *net.DNSError
 	if errors.As(err, &dns) {
 		return true
@@ -341,7 +345,7 @@ var errChatSwitchInFlight = errors.New("同一请求正在切换入口")
 // chatStreamWithFailover 国内版对话的失败切换循环（规格 §3）：每次尝试用同一份请求头、
 // 同一份请求体，只换 scheme+host 或钉的 IP。失败后按 DNS / 状态码决定先换 IP 还是
 // 先换入口；每个请求最多换一次入口。
-func (c *Client) chatStreamWithFailover(ctx context.Context, a *auth.Auth, plan failoverPlan, header http.Header, prepared []byte) (io.ReadCloser, int, []byte, error) {
+func (c *Client) chatStreamWithFailover(ctx context.Context, a *auth.Auth, plan failoverPlan, header http.Header, prepared []byte, pm chatPayloadMeta) (io.ReadCloser, int, []byte, error) {
 	rid := header.Get("X-Conversation-Request-ID")
 	// 同请求 ID 正在换入口：第一次尝试前就直接返回（在途去重）。
 	if rid != "" && c.addr.switchInFlight(rid) {
@@ -376,7 +380,7 @@ func (c *Client) chatStreamWithFailover(ctx context.Context, a *auth.Auth, plan 
 				c.addr.rememberPin(rid, slot.host, pinned)
 			}
 		}
-		res := c.chatStreamOnce(ctx, a, curBase, header, prepared, rt)
+		res := c.chatStreamOnce(ctx, a, curBase, header, prepared, rt, pm)
 		entry := failoverOrigin(curBase)
 
 		// 成功（<400）：读到第一个字节才算成功；2xx 空响应按「强制换入口」处理。
@@ -517,9 +521,12 @@ func failoverOriginRetryable(res chatOnceResult) bool {
 }
 
 // failoverIPRetryable 报告这次失败能否换 IP：HTTP 408/502/503，或没有 HTTP 状态的
-// 传输错误。504 与 2xx 空响应不换 IP。
+// 传输错误。504、2xx 空响应与 >2 MiB 边缘重置不换 IP（避免对多个候选 IP 反复重发超大请求体）。
 func failoverIPRetryable(res chatOnceResult) bool {
 	if res.status == 0 {
+		if _, ok := IsLargePayloadReset(res.err); ok {
+			return false
+		}
 		return res.err != nil
 	}
 	return failoverRetryIPStatus(res.status)
