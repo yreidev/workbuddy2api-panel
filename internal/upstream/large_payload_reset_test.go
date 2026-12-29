@@ -25,12 +25,13 @@ import (
 )
 
 // makeLargeChatBody 生成原始大小大于 minRawBytes 的合法 JSON 对话体：
-// incompressible=true 时填充随机 base64，确保 gzip 后线上传输体仍超过 2 MiB。
+// incompressible=true 时直接生成超过 minRawBytes 字节的随机原文再做 base64 编码，
+// 确保真实信息熵高于 minRawBytes，无论不同 Go 版本的 gzip 实现如何压缩，线上传输体仍严格大于 minRawBytes。
 func makeLargeChatBody(t *testing.T, minRawBytes int, incompressible bool) []byte {
 	t.Helper()
 	var content string
 	if incompressible {
-		raw := make([]byte, minRawBytes*3/4+128)
+		raw := make([]byte, minRawBytes+128*1024)
 		if _, err := rand.Read(raw); err != nil {
 			t.Fatal(err)
 		}
@@ -38,7 +39,17 @@ func makeLargeChatBody(t *testing.T, minRawBytes int, incompressible bool) []byt
 	} else {
 		content = strings.Repeat("a", minRawBytes)
 	}
-	return []byte(`{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"` + content + `"}]}`)
+	body := []byte(`{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"` + content + `"}]}`)
+	if incompressible {
+		gz, err := gzipBytes(body)
+		if err != nil {
+			t.Fatalf("gzip 测试样本失败: %v", err)
+		}
+		if len(gz) <= minRawBytes {
+			t.Fatalf("不可压缩测试样本经 gzip 后仅 %d B，未超过 %d B", len(gz), minRawBytes)
+		}
+	}
+	return body
 }
 
 func resetErr() error {
