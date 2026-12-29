@@ -168,7 +168,7 @@ func (s *Scheduler) runSessionHeartbeat(ctx context.Context, paced bool, fallbac
 	sem := make(chan struct{}, sessionHeartbeatConcurrency)
 	first := true
 	now := time.Now()
-	for _, st := range s.cfg.Pool.List() {
+	for _, st := range s.taskAccounts() {
 		if ctx.Err() != nil {
 			break
 		}

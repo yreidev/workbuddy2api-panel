@@ -265,6 +265,7 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		Pool:           p,
 		Upstream:       up,
 		CheckinHours:   cfg.Schedule.CheckinHours,
+		CheckinSpread:  cfg.Schedule.CheckinSpread,
 		TravelHours:    cfg.Schedule.TravelHours,
 		ActivityHours:  cfg.Schedule.ActivityHours,
 		KeepaliveHours: cfg.Schedule.KeepaliveHours,
@@ -293,6 +294,8 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	switch {
 	case !cfg.Schedule.CheckinEnabled:
 		log.Printf("签到已禁用（schedule.checkin_enabled=false）")
+	case sch.CheckinSpreadEnabled():
+		log.Printf("签到已启用：%v 点（个人号分散签到，国内版个人号随签随跑连登管家，最后一个时点查企业号额度并执行多平台签到）", cfg.Schedule.CheckinHours)
 	default:
 		log.Printf("签到已启用：%v 点（签到 + 余额查询解冻）", cfg.Schedule.CheckinHours)
 	}
@@ -953,6 +956,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	sch.SetBalanceInterval(runtimeCfg.BalanceRefreshInterval)
 	sch.SetLivenessInterval(runtimeCfg.LivenessInterval)
 	sch.SetSessionHeartbeatInterval(runtimeCfg.SessionHeartbeatInterval)
+	sch.SetCheckinSpread(runtimeCfg.Schedule.CheckinSpread)
 	sch.SetIncludeDisabledInTasks(runtimeCfg.Schedule.IncludeDisabledInTasks)
 	sch.SetKeepaliveRenewBefore(runtimeCfg.KeepaliveRenewBeforeDur)
 	sch.SetTaskPacing(scheduler.TaskPacing{

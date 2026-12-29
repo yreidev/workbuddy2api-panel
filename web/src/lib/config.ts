@@ -93,6 +93,7 @@ export const CONFIG_TABS: ConfigTab[] = [
         fields: [
           toggle('checkin_enabled', ['schedule', 'checkin_enabled'], '自动签到', '同时覆盖 WorkBuddy 账号与 Trae 国内版账号（当日已签自动跳过）；Qoder 与商汤小浣熊暂不支持自动签到'),
           toggle('checkin_on_add', ['schedule', 'checkin_on_add'], '添加 / 导入账号后立即签到', '默认关闭：新号入池后不立即紧接着发签到请求，交由定时签到错峰执行；手动单号签到不受影响'),
+          toggle('checkin_spread', ['schedule', 'checkin_spread'], '分散签到', '默认关闭。设置至少两个不同的签到时点后，将 WorkBuddy 个人号随机均分到当天剩余时点，失败后可在后续时点重试。国内版个人号签到后随即检查连登和补偿，最后一个时点查企业号额度并执行 Trae 签到。手动签到不受影响'),
           hours('checkin_hours', 'checkin_hours', '签到时点', '9, 21'),
         ],
       },

@@ -193,13 +193,13 @@ describe('配置表单', () => {
     expect((fromForm(toForm({})) as { debug?: boolean }).debug).toBe(false)
   })
 
-  it('添加/导入立即签到在定时任务页：默认关闭、热生效、原样回填与提交', () => {
-    expect(tabOfField('checkin_on_add')).toBe('schedule')
-    expect(field('checkin_on_add').path).toEqual(['schedule', 'checkin_on_add'])
-    expect(field('checkin_on_add').kind).toBe('switch')
-    expect(field('checkin_on_add').restart).toBeFalsy()
-    expect((fromForm(toForm({})) as { schedule: Record<string, unknown> }).schedule.checkin_on_add).toBe(false)
-    expect((fromForm(toForm({ schedule: { checkin_on_add: true } })) as { schedule: Record<string, unknown> }).schedule.checkin_on_add).toBe(true)
+  it.each(['checkin_on_add', 'checkin_spread'])('%s 在定时任务页默认关闭，支持热更新与回填', (name) => {
+    expect(tabOfField(name)).toBe('schedule')
+    expect(field(name).path).toEqual(['schedule', name])
+    expect(field(name).kind).toBe('switch')
+    expect(field(name).restart).toBeFalsy()
+    expect((fromForm(toForm({})) as { schedule: Record<string, unknown> }).schedule[name]).toBe(false)
+    expect((fromForm(toForm({ schedule: { [name]: true } })) as { schedule: Record<string, unknown> }).schedule[name]).toBe(true)
   })
 
   it('外部设备令牌路径在上游与高级页：热生效、可清空提交', () => {

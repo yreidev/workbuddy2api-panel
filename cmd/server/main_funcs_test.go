@@ -441,7 +441,7 @@ func TestSaveConfig(t *testing.T) {
   "features": {"sanitize_blacklist_fingerprints": true},
   "logging": {"request_client_info": true},
   "pool": {"cross_realm": true, "credit_floor": 9, "expiring_soon": "30m"},
-  "schedule": {"keepalive_renew_before": "72h", "keepalive_account_delay": "3m", "task_slot_jitter": "8m", "task_kind_stagger": "15s", "task_account_delay": "4s", "task_account_jitter": "6s"},
+  "schedule": {"checkin_spread": true, "keepalive_renew_before": "72h", "keepalive_account_delay": "3m", "task_slot_jitter": "8m", "task_kind_stagger": "15s", "task_account_delay": "4s", "task_account_jitter": "6s"},
   "panel": {"update_check": true, "update_channel": "prerelease", "announcements": true},
   "upstream": {"timeout_seconds": 45, "model_optimization": true, "device_platform": "windows", "device_token_max_age": "5m"},
   "model_routes": [
@@ -513,6 +513,9 @@ func TestSaveConfig(t *testing.T) {
 		if sch.KeepaliveRenewBefore() != 72*time.Hour {
 			t.Fatalf("保活提前续期窗口未热更新: %v", sch.KeepaliveRenewBefore())
 		}
+		if !sch.CheckinSpreadEnabled() {
+			t.Fatal("分散签到未热生效")
+		}
 		wantPacing := scheduler.TaskPacing{
 			Configured:            true,
 			SlotJitter:            8 * time.Minute,
@@ -534,6 +537,9 @@ func TestSaveConfig(t *testing.T) {
 		finalCfg, err := ParseConfig(raw)
 		if err != nil {
 			t.Fatalf("最终文件应通过校验: %v", err)
+		}
+		if !finalCfg.Schedule.CheckinSpread {
+			t.Fatal("分散签到未写回")
 		}
 		if want := restartRequiredFields(finalCfg); !reflect.DeepEqual(got, want) {
 			t.Fatalf("返回值应等于 restartRequiredFields: got %v want %v", got, want)

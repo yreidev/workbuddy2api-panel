@@ -29,7 +29,7 @@ func (s *Scheduler) RunStreakBonusNow() {
 
 func (s *Scheduler) runStreakBonus(ctx context.Context) {
 	first := true
-	for _, st := range s.cfg.Pool.List() {
+	for _, st := range s.taskAccounts() {
 		if ctx.Err() != nil {
 			return
 		}
@@ -40,14 +40,8 @@ func (s *Scheduler) runStreakBonus(ctx context.Context) {
 			continue // 代理池拦着（代理不通、在等代理、没绑代理）：请求出不去
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)
-		if a == nil || a.AccessTokenValue() == "" {
+		if !canRunStreakBonus(a) {
 			continue
-		}
-		if a.IsGlobal() {
-			continue // D4 门控：global 无 CN 任务体系，不发起任何上游调用
-		}
-		if a.IsEnterprise() {
-			continue // 企业版门控：无成长体系（/activity/growth/streak 上游一律 403）
 		}
 		if !first {
 			if !s.sleepAccountGap(ctx, 0) {
@@ -59,8 +53,15 @@ func (s *Scheduler) runStreakBonus(ctx context.Context) {
 	}
 }
 
+// 只有国内版个人号有成长体系，国际版和企业号不发连登请求。
+func canRunStreakBonus(a *auth.Auth) bool {
+	return a != nil && a.AccessTokenValue() != "" && !a.IsGlobal() && !a.IsEnterprise()
+}
+
 // streakBonusAccount 单账号：补签保连登 → 礼包/补偿 → 兑换所有已解锁档位 → 抽完所有 chances。
-func (s *Scheduler) streakBonusAccount(a *auth.Auth) {
+// 返回 false 表示连登/补偿链路遇到错误，分散签到时可在同日后续时点重试。
+func (s *Scheduler) streakBonusAccount(a *auth.Auth) bool {
+	ok := true
 	// 0. 补签保连登：昨日漏签且有补签卡则补上（连续天数一断就要重攒 7 天）。
 	s.makeupYesterday(a)
 	// 0.5 礼包/补偿（每号一次，无则业务错误静默跳过）。
@@ -69,6 +70,7 @@ func (s *Scheduler) streakBonusAccount(a *auth.Auth) {
 	}
 	if result, err := s.cfg.Upstream.ClaimAvailableCompensation(a); err != nil {
 		log.Printf("streak-bonus %s: 补偿检查/领取失败: %v", logfmt.Label(a.UID, a.Nickname), err)
+		ok = false
 	} else if result.NewlyClaimed {
 		log.Printf("streak-bonus %s: 🎊 补偿领取 +%dc", logfmt.Label(a.UID, a.Nickname), result.Credit)
 		// 签到的余额查询在连登管家之前；补偿到账后再读一次，立即更新余额与解冻状态。
@@ -84,7 +86,7 @@ func (s *Scheduler) streakBonusAccount(a *auth.Auth) {
 	full, err := s.cfg.Upstream.GrowthStreakFull(a)
 	if err != nil {
 		log.Printf("streak-bonus %s: %v", logfmt.Label(a.UID, a.Nickname), err)
-		return
+		return false
 	}
 	statuses := map[string]string{
 		"7d":  full.RedemptionStatus.Tier7dStatus,
@@ -99,6 +101,7 @@ func (s *Scheduler) streakBonusAccount(a *auth.Auth) {
 		if err := s.cfg.Upstream.GrowthRedeemTier(a, tier.Tier, int64(tier.Credit)); err != nil {
 			// 未解锁（403）属预期，静默；其余记日志。
 			log.Printf("streak-bonus %s: redeem %s: %v", logfmt.Label(a.UID, a.Nickname), tier.Tier, err)
+			ok = false
 			continue
 		}
 		log.Printf("streak-bonus %s: ★ 兑换 %s 档（+%dc +%de 卡×%d 抽奖×%d）",
@@ -108,19 +111,20 @@ func (s *Scheduler) streakBonusAccount(a *auth.Auth) {
 	chances, err := s.cfg.Upstream.LotteryChances(a)
 	if err != nil {
 		log.Printf("streak-bonus %s: lottery summary: %v", logfmt.Label(a.UID, a.Nickname), err)
-		return
+		return false
 	}
 	for i := 0; i < chances; i++ {
 		raw, err := s.cfg.Upstream.LotteryDraw(a)
 		if err != nil {
 			log.Printf("streak-bonus %s: draw: %v", logfmt.Label(a.UID, a.Nickname), err)
-			return
+			return false
 		}
 		log.Printf("streak-bonus %s: 🎲 第%d抽 %s", logfmt.Label(a.UID, a.Nickname), i+1, compactJSON(raw))
 	}
 	if chances > 0 {
 		log.Printf("streak-bonus %s: 抽奖完成 %d 次", logfmt.Label(a.UID, a.Nickname), chances)
 	}
+	return ok
 }
 
 // compactJSON 裁剪奖品载荷（日志单行可读）。按字节截到 220 后退回到字符边界，

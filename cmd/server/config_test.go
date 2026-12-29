@@ -1381,3 +1381,12 @@ func TestDeviceTokenMaxAgeConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckinSpread(t *testing.T) {
+	if Default().Schedule.CheckinSpread {
+		t.Fatal("分散签到应默认关闭")
+	}
+	if _, err := ParseConfig([]byte(`{"schedule":{"checkin_spread":"true"}}`)); err == nil {
+		t.Fatal("分散签到只接受布尔值")
+	}
+}
