@@ -155,6 +155,7 @@ type Config struct {
 		//   - 无需猜测哨兵（[-1] 之类），非法小时一律报错并提示改用本开关。
 		// 旧 config 里的该键因 JSON 未知字段而自然忽略，不报错。
 		CheckinEnabled bool `json:"checkin_enabled"` // 缺省 true；false = 关签到
+		CheckinSpread  bool `json:"checkin_spread"`  // 默认关闭；开启后将个人号分散到不同签到时点
 		// CheckinOnAdd 面板添加 / 导入账号完成后是否立即触发一次每日签到（缺省 false）。
 		// 默认关闭：新号入池后不再立刻紧接着发签到请求，交由定时签到错峰执行；
 		// 手动单号签到、余额查询与国际版注册/试用激活不受影响。热生效。

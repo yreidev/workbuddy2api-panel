@@ -100,7 +100,8 @@
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `schedule.checkin_hours` | `[9, 21]` | 签到 + 余额查询，末尾顺带跑连登兑换与抽奖 |
+| `schedule.checkin_hours` | `[9, 21]` | 签到 + 余额查询，顺带跑连登兑换与抽奖 |
+| `schedule.checkin_spread` | `false` | 分散签到（热生效）：至少设置两个不同的签到时点时，把 WorkBuddy 个人号随机均分到当天剩余时点。国内版个人号签到后随即跑连登管家（含补偿）。最后一个时点查企业号额度并执行 Trae 国内版签到。手动签到不受影响，见[签到与连登管家](tasks.md#签到与连登管家) |
 | `schedule.growth_hours` | `[1]` | 成长任务队列：扫描全部账号并执行待办 |
 | `schedule.travel_hours` | `[9, 21]` | 猫猫旅行：领养 / 派出 / 领奖 |
 | `schedule.activity_hours` | `[10]` | 对话活跃上报（点亮连登、解锁领养） |

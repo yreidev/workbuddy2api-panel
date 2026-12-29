@@ -44,7 +44,7 @@ func TestGetConfig(t *testing.T) {
 	})
 
 	t.Run("成功原样回显", func(t *testing.T) {
-		cfgObj := map[string]any{"api_key": "secret-value", "upstream": map[string]any{"base": "x"}}
+		cfgObj := map[string]any{"api_key": "secret-value", "schedule": map[string]any{"checkin_spread": true}, "upstream": map[string]any{"base": "x"}}
 		p := New(Config{
 			Version:    "test",
 			Pool:       pool.New(""),
@@ -60,6 +60,9 @@ func TestGetConfig(t *testing.T) {
 		cfg, _ := resp["config"].(map[string]any)
 		if cfg == nil {
 			t.Fatalf("缺少 config 对象: %v", resp)
+		}
+		if schedule, _ := cfg["schedule"].(map[string]any); schedule["checkin_spread"] != true {
+			t.Fatalf("分散签到未回显: %v", schedule)
 		}
 		if cfg["api_key"] != "secret-value" {
 			t.Fatalf("敏感字段应按回调返回值原样透出（不脱敏）: %v", cfg)
@@ -111,7 +114,7 @@ func TestSaveConfig(t *testing.T) {
 			got = string(raw)
 			return []string{"upstream.base_cn"}, nil
 		}})
-		body := `{"upstream":{"base_cn":"https://x"}}`
+		body := `{"schedule":{"checkin_spread":true},"upstream":{"base_cn":"https://x"}}`
 		rec := postJSON(t, p, "/panel/api/config", body)
 		autoWantCode(t, rec, http.StatusOK)
 		resp := autoDecode(t, rec)

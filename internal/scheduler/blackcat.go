@@ -34,7 +34,7 @@ func (s *Scheduler) runBlackcat(ctx context.Context) {
 		return
 	}
 	first := true
-	for _, st := range s.cfg.Pool.List() {
+	for _, st := range s.taskAccounts() {
 		if ctx.Err() != nil {
 			return
 		}

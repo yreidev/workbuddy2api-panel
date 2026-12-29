@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -55,6 +56,7 @@ type Config struct {
 	// CheckinDisabled 显式关闭签到排程（对应 config 的 schedule.checkin_enabled=false）。
 	// 禁用后不再有任何签到时点。旅行不再搭签到便车（已剥离为独立排程）。
 	CheckinDisabled bool
+	CheckinSpread   bool // 个人号在当天各签到时点之间随机均分
 	// TravelDisabled 显式关闭猫猫旅行排程（schedule.travel_enabled=false）。
 	TravelDisabled bool
 	// ActivityDisabled 显式关闭活跃上报排程（schedule.activity_enabled=false）。
@@ -101,6 +103,7 @@ type Scheduler struct {
 	rearmSchedule chan struct{}
 	rearmBalance  chan struct{}
 	randInt64N    func(int64) int64
+	checkinPlan   checkinPlan
 
 	// balanceInterval 余额刷新间隔（纳秒，0=暂停）。atomic 读写：执行循环每轮读当前值，
 	// SetBalanceInterval 可任意时刻热改（面板保存配置）。
@@ -135,6 +138,7 @@ func New(cfg Config) *Scheduler {
 	if len(cfg.CheckinHours) == 0 {
 		cfg.CheckinHours = []int{9, 21}
 	}
+	cfg.CheckinHours = distinctHours(cfg.CheckinHours)
 	if len(cfg.TravelHours) == 0 {
 		cfg.TravelHours = []int{9, 21}
 	}
@@ -181,8 +185,6 @@ func (s *Scheduler) SetExpiringSoonWindow(d time.Duration) {
 	}
 }
 
-// Reconfigure 热更新排程参数（面板保存配置后调用）：改时点/开关并通知运行中的循环重算。
-// 空 hours 视为「未配置」保留原值（与 config.normalize 的回落语义一致）。
 // SetGrowthHook 挂载/替换成长任务队列回调（panel 构造晚于 scheduler，事后接线）。
 func (s *Scheduler) SetGrowthHook(fn func()) {
 	s.schedMu.Lock()
@@ -253,6 +255,14 @@ func (s *Scheduler) SetRandomSource(fn func(n int64) int64) {
 	s.schedMu.Unlock()
 }
 
+// randomN 将测试注入的越界值限制在 [0, n) 内。
+func randomN(fn func(int64) int64, n int64) int64 {
+	if fn == nil {
+		fn = rand.Int64N
+	}
+	return min(max(fn(n), 0), n-1)
+}
+
 func (s *Scheduler) randomDuration(limit time.Duration) time.Duration {
 	if limit <= 0 {
 		return 0
@@ -260,17 +270,30 @@ func (s *Scheduler) randomDuration(limit time.Duration) time.Duration {
 	s.schedMu.Lock()
 	fn := s.randInt64N
 	s.schedMu.Unlock()
-	if fn == nil {
-		fn = rand.Int64N
+	return time.Duration(randomN(fn, int64(limit)+1))
+}
+
+// shuffle 只打乱调用方独占的切片（Fisher-Yates）。
+func shuffle[T any](items []T, fn func(int64) int64) {
+	for i := len(items) - 1; i > 0; i-- {
+		j := randomN(fn, int64(i+1))
+		items[i], items[j] = items[j], items[i]
 	}
-	n := fn(int64(limit) + 1)
-	if n < 0 {
-		return 0
+}
+
+func shuffleTasks[T any](s *Scheduler, items []T) {
+	s.schedMu.Lock()
+	configured, fn := s.cfg.TaskPacing.Configured, s.randInt64N
+	s.schedMu.Unlock()
+	if configured {
+		shuffle(items, fn)
 	}
-	if n > int64(limit) {
-		return limit
-	}
-	return time.Duration(n)
+}
+
+func (s *Scheduler) taskAccounts() []pool.Status {
+	accounts := s.cfg.Pool.List()
+	shuffleTasks(s, accounts)
+	return accounts
 }
 
 func (s *Scheduler) slotJitter() time.Duration {
@@ -353,11 +376,17 @@ func (s *Scheduler) periodicWait(interval time.Duration) time.Duration {
 	return interval + s.randomDuration(j)
 }
 
+// Reconfigure 热更新排程参数（面板保存配置后调用）：改时点/开关并通知运行中的循环重算。
+// 空 hours 视为「未配置」保留原值（与 config.normalize 的回落语义一致）。
 func (s *Scheduler) Reconfigure(checkinHours, travelHours, activityHours, keepaliveHours, blackcatHours, growthHours []int,
 	checkinDisabled, travelDisabled, activityDisabled, keepaliveDisabled, blackcatDisabled, growthDisabled bool) {
 	s.schedMu.Lock()
 	if len(checkinHours) > 0 {
-		s.cfg.CheckinHours = checkinHours
+		checkinHours = distinctHours(checkinHours)
+		if !slices.Equal(s.cfg.CheckinHours, checkinHours) {
+			s.cfg.CheckinHours = checkinHours
+			s.checkinPlan.hour = nil
+		}
 	}
 	if len(travelHours) > 0 {
 		s.cfg.TravelHours = travelHours
@@ -647,14 +676,18 @@ func (s *Scheduler) Run(ctx context.Context) {
 			}
 			// 唤醒时全部并行派发：每类一个 goroutine，慢任务族（如活跃上报
 			// 多号 × 间隔 ≈ 数分钟睡眠）不再阻塞同槽其他任务族；返回前等全部任务收尾。
-			s.runBatch(ctx, kinds)
-			// 若本槽位准点启动（或承接上一槽位顺延），仅因随机抖动 + 多账号节流耗时自然跨过了紧邻的下一整点（<= 2h），
-			// 游标从本槽位 next 推进以补跑刚被跨过的相邻整点（如 21:00 跑完已 22:03 时不漏掉 22:00 保活）；
-			// 若跨度超过 2h（如机器长时间休眠），游标直接跳到当前时间，不重放陈旧历史槽位。
+			cutoff := next
+			if now := schedNow(); (!startedOnTime && !spillover) || now.Sub(next) > 2*time.Hour {
+				cutoff = now
+			}
+			s.runBatchAt(ctx, next, cutoff, kinds)
+			// 以本批生效的 cutoff 为游标基准：cutoff 之前已过期的历史槽位不重放，
+			// 本批执行期间（含迟到补跑或随机抖动 + 多账号节流）刚跨过的后续槽位（<= 2h）顺延补跑，
+			// 避免分散签到留给未来时点的账号和收尾任务被游标跳过。
 			doneAt := schedNow()
-			following, _ := s.nextWake(next)
-			if (startedOnTime || spillover) && !following.IsZero() && !following.After(doneAt) && doneAt.Sub(following) <= 2*time.Hour {
-				cursor = next
+			following, _ := s.nextWake(cutoff)
+			if !following.IsZero() && !following.After(doneAt) && doneAt.Sub(following) <= 2*time.Hour {
+				cursor = cutoff
 				spillover = true
 			} else {
 				cursor = doneAt
@@ -733,6 +766,10 @@ func retryTaskWithHook(ctx context.Context, maxRetries int, retryable func(error
 // 同槽位存在多类任务时按序错开（TaskPacing.KindStagger 或 batchKindStagger），避免整点多族并发砸向上游；
 // ctx 取消时由各任务内部的可取消等待快速收尾。
 func (s *Scheduler) runBatch(ctx context.Context, kinds []taskKind) {
+	s.runBatchAt(ctx, time.Time{}, time.Time{}, kinds)
+}
+
+func (s *Scheduler) runBatchAt(ctx context.Context, planned, cutoff time.Time, kinds []taskKind) {
 	var wg sync.WaitGroup
 	for i, k := range kinds {
 		wg.Add(1)
@@ -743,7 +780,7 @@ func (s *Scheduler) runBatch(ctx context.Context, kinds []taskKind) {
 			}
 			switch k {
 			case taskCheckin:
-				s.runCheckin(ctx)
+				s.runCheckinAt(ctx, planned, cutoff)
 			case taskTravel:
 				s.runTravel(ctx)
 			case taskActivity:
@@ -804,21 +841,28 @@ func (s *Scheduler) RunCheckinNow() {
 
 // runCheckin 签到遍历，账号间限速 checkinAccountDelay；调度层补 429 重试（5xx/网络重试由 upstream.retryBillingTransient 负责），随 ctx 取消立即退出。
 func (s *Scheduler) runCheckin(ctx context.Context) {
+	s.runCheckinAt(ctx, time.Time{}, time.Time{})
+}
+
+func (s *Scheduler) runCheckinAt(ctx context.Context, planned, cutoff time.Time) {
 	first := true
 	expiringSoon := s.ExpiringSoonWindow()
 	includeDisabled := s.includeDisabledInTasks()
-	for _, st := range s.cfg.Pool.List() {
+	accounts := s.taskAccounts()
+	var streakRetries []pool.Status
+	finish := true
+	spread := false
+	day := ""
+	if !planned.IsZero() {
+		day = planned.Format(time.DateOnly)
+		accounts, streakRetries, finish, spread = s.spreadCheckin(accounts, planned, cutoff, includeDisabled)
+	}
+	for _, st := range accounts {
 		if ctx.Err() != nil {
 			return
 		}
-		if st.Disabled && !includeDisabled {
-			continue
-		}
-		if st.ProxyBlocked != "" {
-			continue // 代理池拦着（代理不通、在等代理、没绑代理）：请求出不去
-		}
-		a := s.cfg.Pool.AuthByUID(st.UID)
-		if a == nil || a.RefreshTokenValue() == "" {
+		a := s.checkinAuth(st, includeDisabled)
+		if a == nil {
 			continue
 		}
 		if !first {
@@ -860,12 +904,41 @@ func (s *Scheduler) runCheckin(ctx context.Context) {
 		remain, total, expiring, earliestAt, earliestRemaining, err := s.fetchUserResource(ctx, a, expiringSoon)
 		if err != nil {
 			log.Printf("user-resource %s: %v", logfmt.Label(st.UID, st.Nickname), err)
+		} else {
+			s.cfg.Pool.ReenableIfCredits(st.UID, remain, total)
+			s.cfg.Pool.SetCreditsDetailed(st.UID, remain, total, expiring, earliestAt, earliestRemaining)
+		}
+		// 分散签到时连登管家跟着本号走，查余额失败也照常检查补偿；若失败则记入同日后续时点重试。
+		if spread && ctx.Err() == nil && !st.Disabled && canRunStreakBonus(a) {
+			if s.streakBonusAccount(a) {
+				s.clearStreakRetry(day, st.UID)
+			} else {
+				s.noteStreakRetry(day, st.UID)
+			}
+		}
+	}
+	for _, st := range streakRetries {
+		if ctx.Err() != nil {
+			return
+		}
+		a := s.cfg.Pool.AuthByUID(st.UID)
+		if !canRunStreakBonus(a) {
 			continue
 		}
-		s.cfg.Pool.ReenableIfCredits(st.UID, remain, total)
-		s.cfg.Pool.SetCreditsDetailed(st.UID, remain, total, expiring, earliestAt, earliestRemaining)
+		if !first {
+			if !s.sleepAccountGap(ctx, 0) {
+				return
+			}
+		}
+		first = false
+		if s.streakBonusAccount(a) {
+			s.clearStreakRetry(day, st.UID)
+		}
 	}
-	if ctx.Err() == nil {
+	if !finish || ctx.Err() != nil {
+		return
+	}
+	if !spread {
 		s.runStreakBonus(ctx)
 	}
 	if ctx.Err() == nil {
@@ -909,7 +982,7 @@ func (s *Scheduler) RunActivityNow() {
 func (s *Scheduler) runActivity(ctx context.Context) {
 	first := true
 	includeDisabled := s.includeDisabledInTasks()
-	for _, st := range s.cfg.Pool.List() {
+	for _, st := range s.taskAccounts() {
 		if st.Disabled && !includeDisabled {
 			continue
 		}
@@ -993,7 +1066,7 @@ func (s *Scheduler) runKeepalive(ctx context.Context, force bool) {
 	includeDisabled := s.includeDisabledInTasks()
 	renewBefore := s.KeepaliveRenewBefore()
 	var skipped, attempted int
-	for _, st := range s.cfg.Pool.List() {
+	for _, st := range s.taskAccounts() {
 		if ctx.Err() != nil {
 			return
 		}
@@ -1082,7 +1155,7 @@ func (s *Scheduler) runBalanceRefresh(ctx context.Context, paced bool) {
 	expiringSoon := s.ExpiringSoonWindow()
 	includeDisabled := s.includeDisabledInTasks()
 	first := true
-	for _, st := range s.cfg.Pool.List() {
+	for _, st := range s.taskAccounts() {
 		if ctx.Err() != nil {
 			break
 		}

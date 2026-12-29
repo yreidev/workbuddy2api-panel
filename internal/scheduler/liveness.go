@@ -121,6 +121,7 @@ func (s *Scheduler) runLivenessScheduled(ctx context.Context) {
 	}
 	defer s.livenessRunning.Store(false)
 	if uids := s.cfg.Pool.LivenessDue(time.Now()); len(uids) > 0 {
+		shuffleTasks(s, uids)
 		runLiveness(ctx, fn, uids, "", 1, "定时测活", true, func(c context.Context) bool {
 			return s.sleepAccountGap(c, 0)
 		})
