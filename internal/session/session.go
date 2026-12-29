@@ -74,6 +74,14 @@ type Config struct {
 	// 已绑定会话的续用仍按 AvailableForModel 校验，免得免费号一出现就把会话全挪走。
 	// nil 时分配也用 AvailableForModel。
 	AssignableForModel func(model, realm string, skip map[string]bool) []string
+	// MaxPerAccount 单账号最多同时绑定的未过期活跃粘性会话数默认上限；<=0 = 不限制。
+	// 可通过 Router.SetMaxPerAccount 在运行期热更新。
+	MaxPerAccount int
+	// AccountLimit 单账号粘性会话数上限覆盖回调：ok=true 表示该账号设置了独立上限（<=0 为显式不限），
+	// ok=false 表示跟随全局 MaxPerAccount。nil 时全部账号按全局上限算。
+	AccountLimit func(uid string) (int, bool)
+	// HasAccountLimits 可选的 O(1) 快路径提示：返回 false 时跳过逐号查询 AccountLimit。
+	HasAccountLimits func() bool
 }
 
 // Router 会话粘性路由器。
@@ -81,11 +89,12 @@ type Router struct {
 	mu      sync.RWMutex
 	entries map[string]entry
 	// warm 会话键的 sha256 → 这段对话最近成功用过的号；warmDirty 有没存盘的改动（见 persist.go）。
-	warm      map[[32]byte]warmEntry
-	warmDirty bool
-	cfg       Config
-	stop      chan struct{}
-	done      chan struct{} // GC goroutine 退出时关闭，StopGC 等它
+	warm          map[[32]byte]warmEntry
+	warmDirty     bool
+	maxPerAccount int // 全局默认单号活跃粘性会话数上限（0 = 不限），mu 保护，可热更新
+	cfg           Config
+	stop          chan struct{}
+	done          chan struct{} // GC goroutine 退出时关闭，StopGC 等它
 }
 
 // New 构建路由器。若 cfg.Store 为 nil 则用 Noop（纯内存）；cfg.Available 为 nil 视为空池。
@@ -100,7 +109,32 @@ func New(cfg Config) *Router {
 	if cfg.GCInterval <= 0 {
 		cfg.GCInterval = 5 * time.Minute
 	}
-	return &Router{entries: map[string]entry{}, warm: map[[32]byte]warmEntry{}, cfg: cfg}
+	maxPer := max(cfg.MaxPerAccount, 0)
+	return &Router{entries: map[string]entry{}, warm: map[[32]byte]warmEntry{}, maxPerAccount: maxPer, cfg: cfg}
+}
+
+// SetMaxPerAccount 热更新全局默认单账号活跃粘性会话数上限（<=0 表示不限制）。
+// 仅约束后续新会话的分配，不主动驱逐已绑定的老会话（老会话随 TTL 自然过期）。
+func (r *Router) SetMaxPerAccount(n int) {
+	if r == nil {
+		return
+	}
+	if n < 0 {
+		n = 0
+	}
+	r.mu.Lock()
+	r.maxPerAccount = n
+	r.mu.Unlock()
+}
+
+// MaxPerAccount 返回当前生效的全局默认单账号活跃粘性会话数上限（0 = 不限制）。
+func (r *Router) MaxPerAccount() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.maxPerAccount
 }
 
 // StartGC 启动后台 GC goroutine（幂等）。进程退出时调 StopGC。
@@ -189,7 +223,10 @@ func (r *Router) Resolve(key string) (string, bool) {
 // 可用性校验，会话会被钉在一个"对当前模型不可用"的号上反复失败。
 func (r *Router) ResolveForModel(key, model, realm string, skip map[string]bool) (string, bool) {
 	now := time.Now()
-	available := r.availableSet(model, realm, skip)
+	// 对 key 而言已达粘性会话上限的其他账号无法承接 key；在查询可用集合时同步跳过，
+	// 避免高优先级满额号把已绑定在次优先级号上的既有会话误判为「不在最高可用优先级层」而反复重分配。
+	fullFast := r.FullUIDsFor(key)
+	available := r.availableSet(model, realm, mergeSkipMap(skip, fullFast))
 
 	// ── Fast path: RLock 快查 ──────────────────────────────
 	r.mu.RLock()
@@ -216,23 +253,40 @@ func (r *Router) ResolveForModel(key, model, realm string, skip map[string]bool)
 		delete(r.entries, key) // 失效：清掉再分配
 	}
 
+	// 计算对本新会话已达活跃粘性会话数上限的账号集合（仅统计未过期绑定，且不含 key 自身）：
+	// 既有绑定续用走上方快路径不受限；新会话分配与回温均跳过已满号，老会话 TTL 过期后自动释放名额。
+	full := r.fullUIDsLocked(key, now)
+
 	// 先回到这段对话用过的号（最近的优先）：按 AvailableForModel 校验、不按成本分层筛，
-	// 同已绑定会话的续用——换到更便宜的号就丢了这段对话的前缀缓存。
-	if uid := r.warmPickLocked(key, available, now); uid != "" {
+	// 同已绑定会话的续用——换到更便宜的号就丢了这段对话的前缀缓存；但已达会话上限的号不再接新会话。
+	if uid := r.warmPickLocked(key, available, full, now); uid != "" {
 		r.entries[key] = entry{uid: uid, lastActive: now}
 		r.cfg.Store.SetBind(key, uid, r.cfg.TTL)
 		return uid, true
 	}
 
-	uids := r.assignableSlice(model, realm, skip)
+	assignSkip := mergeSkipMap(skip, full)
+	uids := r.assignableSlice(model, realm, assignSkip)
+	if len(full) > 0 && len(uids) > 0 {
+		// 兜底过滤：Available（无 skip 入参，测试路径）不会提前剔除 full。
+		filtered := make([]string, 0, len(uids))
+		for _, u := range uids {
+			if !full[u] {
+				filtered = append(filtered, u)
+			}
+		}
+		uids = filtered
+	}
 	if len(uids) == 0 {
 		return "", false
 	}
 
-	// 双段策略：优先"空闲账号"（未被任何会话绑定的可用号），其次全池。
+	// 双段策略：优先"空闲账号"（未被任何未过期会话绑定的可用号），其次全池。
 	bound := map[string]bool{}
 	for _, v := range r.entries {
-		bound[v.uid] = true
+		if !expired(v, now, r.cfg.TTL) {
+			bound[v.uid] = true
+		}
 	}
 	var idle []string
 	for _, u := range uids {
@@ -309,14 +363,14 @@ func (r *Router) rememberLocked(key, uid string, now time.Time) {
 	r.warmDirty = true
 }
 
-// warmPickLocked 这段对话用过的号里，按最近用过的先后挑第一个还在 available 里的；没有返回 ""。
-func (r *Router) warmPickLocked(key string, available map[string]bool, now time.Time) string {
+// warmPickLocked 这段对话用过的号里，按最近用过的先后挑第一个还在 available 且未达会话上限的；没有返回 ""。
+func (r *Router) warmPickLocked(key string, available, full map[string]bool, now time.Time) string {
 	e, ok := r.warm[sha256.Sum256([]byte(key))]
 	if !ok || now.Sub(e.last) >= warmTTL {
 		return ""
 	}
 	for _, u := range e.uids {
-		if available[u] {
+		if available[u] && !full[u] {
 			return u
 		}
 	}
@@ -356,6 +410,127 @@ func (r *Router) Count() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return len(r.entries)
+}
+
+// AccountCounts 返回每个账号当前未过期的活跃粘性会话数（供面板总览展示）。
+func (r *Router) AccountCounts() map[string]int {
+	if r == nil {
+		return nil
+	}
+	now := time.Now()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.entries) == 0 {
+		return nil
+	}
+	counts := make(map[string]int)
+	for _, e := range r.entries {
+		if !expired(e, now, r.cfg.TTL) {
+			counts[e.uid]++
+		}
+	}
+	return counts
+}
+
+// FullUIDsFor 返回对会话 key 而言已达到活跃粘性会话数上限的账号集合（仅统计未过期绑定，
+// 且不含 key 自身当前绑定——既有会话续用永远不受上限阻断）。
+// 全局上限关闭且无单号覆盖时零分配直接返回 nil。
+func (r *Router) FullUIDsFor(key string) map[string]bool {
+	if r == nil || key == "" {
+		return nil
+	}
+	now := time.Now()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.fullUIDsLocked(key, now)
+}
+
+// EarliestExpiryFor 返回指定账号集合中最早将过期的一条活跃粘性会话到期时刻（无则返回零值），
+// 供全部账号均达粘性会话上限时计算 Retry-After 提示。
+func (r *Router) EarliestExpiryFor(uids map[string]bool) time.Time {
+	if r == nil || len(uids) == 0 {
+		return time.Time{}
+	}
+	now := time.Now()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var earliest time.Time
+	for _, e := range r.entries {
+		if !uids[e.uid] || expired(e, now, r.cfg.TTL) {
+			continue
+		}
+		exp := e.lastActive.Add(r.cfg.TTL)
+		if earliest.IsZero() || exp.Before(earliest) {
+			earliest = exp
+		}
+	}
+	return earliest
+}
+
+func (r *Router) hasAccountLimitsLocked() bool {
+	if r.cfg.AccountLimit == nil {
+		return false
+	}
+	if r.cfg.HasAccountLimits != nil {
+		return r.cfg.HasAccountLimits()
+	}
+	return true
+}
+
+func (r *Router) limitForLocked(uid string) int {
+	if r.cfg.AccountLimit != nil && (r.cfg.HasAccountLimits == nil || r.cfg.HasAccountLimits()) {
+		if lim, ok := r.cfg.AccountLimit(uid); ok {
+			if lim <= 0 {
+				return 0
+			}
+			return lim
+		}
+	}
+	return r.maxPerAccount
+}
+
+// fullUIDsLocked 计算在时刻 now 下，除 key 自身以外已达活跃粘性会话上限的账号集合。
+// 调用方须持有 r.mu（读锁或写锁）。
+func (r *Router) fullUIDsLocked(key string, now time.Time) map[string]bool {
+	if len(r.entries) == 0 || (r.maxPerAccount <= 0 && !r.hasAccountLimitsLocked()) {
+		return nil
+	}
+	counts := make(map[string]int)
+	for k, e := range r.entries {
+		if k == key || expired(e, now, r.cfg.TTL) {
+			continue
+		}
+		counts[e.uid]++
+	}
+	var full map[string]bool
+	for uid, n := range counts {
+		lim := r.limitForLocked(uid)
+		if lim > 0 && n >= lim {
+			if full == nil {
+				full = make(map[string]bool)
+			}
+			full[uid] = true
+		}
+	}
+	return full
+}
+
+func mergeSkipMap(base, extra map[string]bool) map[string]bool {
+	if len(extra) == 0 {
+		return base
+	}
+	out := make(map[string]bool, len(base)+len(extra))
+	for k, v := range base {
+		if v {
+			out[k] = true
+		}
+	}
+	for k, v := range extra {
+		if v {
+			out[k] = true
+		}
+	}
+	return out
 }
 
 // gcOnce 清理 TTL 过期的绑定，并镜像删除。

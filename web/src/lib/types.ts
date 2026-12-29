@@ -88,6 +88,12 @@ export interface Account {
   groups?: string[]
   /** 优先级，-99～99，越小越先用（默认 0）；负数可直接提权到所有默认号之前；选号只在最小的那一层里挑，那层都接不了才轮到下一层 */
   priority?: number
+  /** 单账号保底积分覆盖：未设置/null = 跟随全局 pool.credit_floor；0 = 显式关闭本号保底；>0 = 本号独立保底 */
+  credit_floor?: number | null
+  /** 单账号活跃粘性会话数上限覆盖：未设置/null = 跟随全局 session_sticky.max_per_account；0 = 显式不限；>0 = 本号上限 */
+  max_sticky_sessions?: number | null
+  /** 当前绑定在本账号上的未过期活跃粘性会话数（总览注入，不持久化） */
+  sticky_sessions?: number
   /**
    * 代理池拦着这个号的原因（号的代理不通或到期、在等代理、开着「只许走号的代理」却没绑），拦着的号不接请求、
    * 不跑定时任务；没拦时没有。分类见 accounts.ts 的 blockedLabel
@@ -291,6 +297,9 @@ export interface Overview {
   auth_required: boolean
   redis_mode: string
   sticky_sessions: number
+  sticky_enabled?: boolean
+  sticky_max_per_account?: number
+  credit_floor?: number
   total: number
   healthy: number
   cooling: number

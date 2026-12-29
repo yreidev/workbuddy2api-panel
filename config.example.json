@@ -123,7 +123,8 @@
   "session_sticky": {
     "enabled": true,
     "ttl": "30m",
-    "gc_interval": "5m"
+    "gc_interval": "5m",
+    "max_per_account": 0
   },
   "model_routes": [],
   "models": {

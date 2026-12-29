@@ -467,9 +467,9 @@ export function groupLine(a: Pick<Account, 'groups' | 'priority'>, nameOf: (id: 
 export const MIN_PRIORITY = -99
 export const MAX_PRIORITY = 99
 
-/** 账号表多选后的批量操作（POST /panel/api/accounts/batch），菜单按这个顺序列；checkin 仅平台账号批量支持 */
+/** 账号表多选后的批量操作（POST /panel/api/accounts/batch），菜单按这个顺序列；checkin 仅平台账号批量支持，credit_floor / sticky_limit 仅 WorkBuddy 账号支持 */
 export type BatchAction =
-  | 'checkin' | 'liveness' | 'pause' | 'resume' | 'join_group' | 'leave_group' | 'priority' | 'block_models' | 'unblock_models' | 'revive' | 'disable' | 'remove'
+  | 'checkin' | 'liveness' | 'pause' | 'resume' | 'join_group' | 'leave_group' | 'priority' | 'credit_floor' | 'sticky_limit' | 'block_models' | 'unblock_models' | 'revive' | 'disable' | 'remove'
 
 /** 北京时间自然日 YYYY-MM-DD，与网关签到日切一致 */
 export function cstDay(nowMs: number): string {
@@ -580,11 +580,13 @@ export function providerCheckinSummary(c: ProviderCheckinStatus): string {
   return `签到失败：${c.message || '未知错误'}`
 }
 
-/** 要先填参数的批量操作：模型名（加、删不接的模型）、分组（加进、退出）、优先级 */
-export function batchParam(action: BatchAction): 'models' | 'group' | 'priority' | null {
+/** 要先填参数的批量操作：模型名（加、删不接的模型）、分组（加进、退出）、优先级、保底积分、粘性会话上限 */
+export function batchParam(action: BatchAction): 'models' | 'group' | 'priority' | 'credit_floor' | 'sticky_limit' | null {
   if (action === 'block_models' || action === 'unblock_models') return 'models'
   if (action === 'join_group' || action === 'leave_group') return 'group'
-  return action === 'priority' ? 'priority' : null
+  if (action === 'priority') return 'priority'
+  if (action === 'credit_floor') return 'credit_floor'
+  return action === 'sticky_limit' ? 'sticky_limit' : null
 }
 
 export const BATCH_ACTIONS: { id: BatchAction; label: string }[] = [
@@ -594,6 +596,8 @@ export const BATCH_ACTIONS: { id: BatchAction; label: string }[] = [
   { id: 'join_group', label: '加进分组' },
   { id: 'leave_group', label: '退出分组' },
   { id: 'priority', label: '设优先级' },
+  { id: 'credit_floor', label: '设保底积分' },
+  { id: 'sticky_limit', label: '设粘性会话上限' },
   { id: 'block_models', label: '加不接的模型' },
   { id: 'unblock_models', label: '删不接的模型' },
   { id: 'revive', label: '解冻' },

@@ -158,6 +158,16 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 			sr := *s.SessionRevoked
 			sessionRevoked = &sr
 		}
+		var creditFloor *int64
+		if s.CreditFloor != nil && *s.CreditFloor >= 0 {
+			v := *s.CreditFloor
+			creditFloor = &v
+		}
+		var maxSticky *int
+		if s.MaxStickySessions != nil && *s.MaxStickySessions >= 0 {
+			v := *s.MaxStickySessions
+			maxSticky = &v
+		}
 		e := &entry{
 			a:                        &auth.Auth{UID: uid}, // placeholder，Add 时会换成完整凭证
 			credits:                  s.Credits,
@@ -175,6 +185,8 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 			blockedModels:            s.BlockedModels,
 			groups:                   s.Groups,
 			priority:                 s.Priority,
+			creditFloor:              creditFloor,
+			maxStickySessions:        maxSticky,
 			reason:                   s.Reason,
 			until:                    s.Until,
 			coolKind:                 s.CoolKind,
@@ -246,6 +258,7 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 		}
 		p.byUID[uid] = e
 	}
+	p.recountStickyLimitOverridesLocked()
 }
 
 // applySnapshotLocked 用 Redis 快照覆盖内存状态（已在择新判定后采用）。调用方必须已持有 p.mu。
@@ -335,6 +348,8 @@ func (p *Pool) stateOverviewLocked() stateFile {
 			BlockedModels:            e.blockedModels,
 			Groups:                   e.groups,
 			Priority:                 e.priority,
+			CreditFloor:              cloneInt64Ptr(e.creditFloor),
+			MaxStickySessions:        cloneIntPtr(e.maxStickySessions),
 			Reason:                   e.reason,
 			Until:                    e.until,
 			CoolKind:                 e.coolKind,

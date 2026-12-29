@@ -8,7 +8,7 @@
 import { useState, type ReactNode } from 'react'
 import { ArrowsRotateRight, Copy, TrashBin } from '@gravity-ui/icons'
 import {
-  Button, Checkbox, CheckboxGroup, Chip, Description, Drawer, FieldError, Input, Label, Separator, Spinner, Surface, Tag, TagGroup, TextField, toast, useMediaQuery,
+  Button, Checkbox, CheckboxGroup, Chip, Description, Drawer, FieldError, Input, Label, NumberField, Separator, Spinner, Surface, Tag, TagGroup, TextField, toast, useMediaQuery,
 } from '@heroui/react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { activeRateLimits, creditsText, livenessSummary, NOTE_MAX, rateLimitInfo, type Health } from '../../lib/accounts'
@@ -20,7 +20,7 @@ import {
 } from '../../lib/deviceToken'
 import { ago, dateTime, formatLatency, formatRate, formatTokenCount, fmtTok, isZeroTime, timeMs, untilBeijingDay } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
-import { qk, useAccountDeviceToken, useGroups } from '../../lib/queries'
+import { qk, useAccountDeviceToken, useGroups, useOverview } from '../../lib/queries'
 import type { Account, BlockedModel, DeviceTokenRefreshResp, Overview, ProxyAccount, SessionStatusResp } from '../../lib/types'
 import { ModelPatternInput } from '../../components/ModelPatternInput'
 import { useConfirm } from '../../components/useConfirm'
@@ -68,8 +68,10 @@ export function AccountDrawer({ account: a, health, proxy, now, busy, run, onBin
   const isWide = useMediaQuery('(min-width: 640px)')
   const [noteDirty, setNoteDirty] = useState(false)
   const [priorityDirty, setPriorityDirty] = useState(false)
+  const [creditFloorDirty, setCreditFloorDirty] = useState(false)
+  const [stickyLimitDirty, setStickyLimitDirty] = useState(false)
   const [confirmEl, ask] = useConfirm()
-  const hasUnsaved = noteDirty || priorityDirty
+  const hasUnsaved = noteDirty || priorityDirty || creditFloorDirty || stickyLimitDirty
 
   const requestClose = () => {
     if (!hasUnsaved) {
@@ -78,12 +80,14 @@ export function AccountDrawer({ account: a, health, proxy, now, busy, run, onBin
     }
     ask({
       title: '放弃未保存的更改？',
-      body: '备注或优先级有尚未点击「保存」的改动，关闭抽屉后这些改动将丢失。',
+      body: '备注、优先级或单号限制有尚未点击「保存」的改动，关闭抽屉后这些改动将丢失。',
       confirmLabel: '放弃并关闭',
       danger: false,
       onConfirm: () => {
         setNoteDirty(false)
         setPriorityDirty(false)
+        setCreditFloorDirty(false)
+        setStickyLimitDirty(false)
         onClose()
       },
     })
@@ -106,6 +110,8 @@ export function AccountDrawer({ account: a, health, proxy, now, busy, run, onBin
                 onBind={onBind}
                 onNoteDirty={setNoteDirty}
                 onPriorityDirty={setPriorityDirty}
+                onCreditFloorDirty={setCreditFloorDirty}
+                onStickyLimitDirty={setStickyLimitDirty}
               />
             )}
           </Drawer.Dialog>
@@ -259,6 +265,132 @@ function PriorityEditor({ a, onDirtyChange }: { a: Account; onDirtyChange: (dirt
         保存
       </Button>
     </div>
+  )
+}
+
+/** 单账号可选非负整数覆盖（跟随全局 = null；0 = 显式关闭/不限；>0 = 独立阈值） */
+function OptionalOverrideEditor({
+  label,
+  followLabel,
+  description,
+  initial,
+  defaultCustom,
+  saving,
+  onDirtyChange,
+  onSave,
+}: {
+  label: string
+  followLabel: string
+  description: string
+  initial: number | null
+  defaultCustom: number
+  saving: boolean
+  onDirtyChange: (dirty: boolean) => void
+  onSave: (val: number | null) => void
+}) {
+  const [followGlobal, setFollowGlobal] = useState(initial == null)
+  const [customVal, setCustomVal] = useState(initial ?? defaultCustom)
+  const current: number | null = followGlobal ? null : customVal
+  const dirty = current !== initial
+
+  const updateFollow = (nextFollow: boolean) => {
+    setFollowGlobal(nextFollow)
+    const nextVal = nextFollow ? null : customVal
+    onDirtyChange(nextVal !== initial)
+  }
+  const updateCustom = (v: number) => {
+    const clean = Number.isNaN(v) ? 0 : Math.max(0, Math.round(v))
+    setCustomVal(clean)
+    onDirtyChange((followGlobal ? null : clean) !== initial)
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-medium">{label}</span>
+        <Button size="sm" variant="secondary" isDisabled={!dirty} isPending={saving} onPress={() => onSave(current)}>
+          保存
+        </Button>
+      </div>
+      <Checkbox isSelected={followGlobal} onChange={updateFollow}>
+        <Checkbox.Content>
+          <Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>
+          {followLabel}
+        </Checkbox.Content>
+      </Checkbox>
+      {!followGlobal && (
+        <NumberField
+          value={customVal}
+          onChange={updateCustom}
+          minValue={0}
+          formatOptions={{ maximumFractionDigits: 0 }}
+        >
+          <Label className="sr-only">{label}</Label>
+          <NumberField.Group>
+            <NumberField.DecrementButton />
+            <NumberField.Input />
+            <NumberField.IncrementButton />
+          </NumberField.Group>
+          <Description>{description}</Description>
+        </NumberField>
+      )}
+    </div>
+  )
+}
+
+function CreditFloorEditor({ a, globalFloor, onDirtyChange }: { a: Account; globalFloor: number; onDirtyChange: (dirty: boolean) => void }) {
+  const patch = usePatchAccount(a.uid)
+  const initial = a.credit_floor ?? null
+  const save = useMutation({
+    mutationFn: (val: number | null) => post<{ credit_floor: number | null }>(acct(a.uid, 'credit_floor'), { credit_floor: val }),
+    onSuccess: (d, val) => {
+      const saved = d && 'credit_floor' in d ? d.credit_floor : val
+      patch({ credit_floor: saved })
+      onDirtyChange(false)
+      toast.success(saved == null ? '保底积分已恢复跟随全局' : saved === 0 ? '已为该号显式关闭保底积分' : `单号保底积分已设为 ${saved}`)
+    },
+    onError: (e) => toastError(e),
+  })
+  return (
+    <OptionalOverrideEditor
+      label="单号保底积分"
+      followLabel={`跟随全局（当前 ${globalFloor > 0 ? globalFloor + ' 分' : '关闭'}）`}
+      description="余额低于此值时该号不接实测收费模型；设为 0 表示显式关闭该号保底。"
+      initial={initial}
+      defaultCustom={globalFloor > 0 ? globalFloor : 100}
+      saving={save.isPending}
+      onDirtyChange={onDirtyChange}
+      onSave={(val) => save.mutate(val)}
+    />
+  )
+}
+
+function StickyLimitEditor({ a, globalLimit, stickyEnabled, onDirtyChange }: { a: Account; globalLimit: number; stickyEnabled: boolean; onDirtyChange: (dirty: boolean) => void }) {
+  const patch = usePatchAccount(a.uid)
+  const initial = a.max_sticky_sessions ?? null
+  const save = useMutation({
+    mutationFn: (val: number | null) => post<{ max_sticky_sessions: number | null }>(acct(a.uid, 'sticky_limit'), { max_sticky_sessions: val }),
+    onSuccess: (d, val) => {
+      const saved = d && 'max_sticky_sessions' in d ? d.max_sticky_sessions : val
+      patch({ max_sticky_sessions: saved })
+      onDirtyChange(false)
+      toast.success(saved == null ? '活跃粘性会话上限已恢复跟随全局' : saved === 0 ? '已为该号显式放开粘性会话上限' : `单号活跃粘性会话上限已设为 ${saved}`)
+    },
+    onError: (e) => toastError(e),
+  })
+  return (
+    <OptionalOverrideEditor
+      label="单号活跃粘性会话上限"
+      followLabel={`跟随全局（当前 ${globalLimit > 0 ? globalLimit + ' 个' : '不限'}）`}
+      description={stickyEnabled
+        ? '同时绑定到该号的未过期粘性会话数上限（老会话 TTL 过期前不再接新会话）；设为 0 表示显式不限。'
+        : '当前会话粘性路由未开启，开启 session_sticky.enabled 后生效；设为 0 表示显式不限。'}
+      initial={initial}
+      defaultCustom={globalLimit > 0 ? globalLimit : 1}
+      saving={save.isPending}
+      onDirtyChange={onDirtyChange}
+      onSave={(val) => save.mutate(val)}
+    />
   )
 }
 
@@ -467,7 +599,7 @@ function AccountSessionSection({ a, now }: { a: Account; now: number }) {
   )
 }
 
-function Body({ a, health, proxy, now, busy, run, onBind, onNoteDirty, onPriorityDirty }: {
+function Body({ a, health, proxy, now, busy, run, onBind, onNoteDirty, onPriorityDirty, onCreditFloorDirty, onStickyLimitDirty }: {
   a: Account
   health: Health
   proxy?: ProxyAccount
@@ -477,7 +609,15 @@ function Body({ a, health, proxy, now, busy, run, onBind, onNoteDirty, onPriorit
   onBind?: (uid: string) => void
   onNoteDirty: (dirty: boolean) => void
   onPriorityDirty: (dirty: boolean) => void
+  onCreditFloorDirty: (dirty: boolean) => void
+  onStickyLimitDirty: (dirty: boolean) => void
 }) {
+  const overview = useOverview().data
+  const globalFloor = overview?.credit_floor ?? 0
+  const globalStickyLimit = overview?.sticky_max_per_account ?? 0
+  const stickyEnabled = overview?.sticky_enabled ?? false
+  const effectiveFloor = a.credit_floor != null ? a.credit_floor : globalFloor
+  const effectiveStickyLimit = a.max_sticky_sessions != null ? a.max_sticky_sessions : globalStickyLimit
   const limited = activeRateLimits(a)
   const costs = (a.model_costs || []).filter((c) => c.model)
   const tu = a.token_usage || {}
@@ -508,6 +648,14 @@ function Body({ a, health, proxy, now, busy, run, onBind, onNoteDirty, onPriorit
           <Row label="熔断计数">{a.breaker_fails}{breaker != null && breaker > now && <span className="text-warning">（熔断至 {dateTime(breaker)}）</span>}</Row>
           {!!a.soft_streak && <Row label="连续软冷却">{a.soft_streak} 次（退避指数）</Row>}
           <Row label="在途请求">{a.in_flight}</Row>
+          {(stickyEnabled || !!a.sticky_sessions || a.max_sticky_sessions != null) && (
+            <Row label="活跃粘性会话">
+              {a.sticky_sessions ?? 0}
+              {' / '}
+              {effectiveStickyLimit > 0 ? effectiveStickyLimit : '不限'}
+              {a.max_sticky_sessions != null && <span className="text-muted">（单号覆盖）</span>}
+            </Row>
+          )}
         </Section>
 
         {(onBind || proxy) && (
@@ -550,6 +698,25 @@ function Body({ a, health, proxy, now, busy, run, onBind, onNoteDirty, onPriorit
         </Section>
 
         <Separator />
+        <Section title="单号限制与保底">
+          <div className="flex flex-col gap-4">
+            <StickyLimitEditor
+              key={`sticky-${a.uid}-${a.max_sticky_sessions ?? 'g'}`}
+              a={a}
+              globalLimit={globalStickyLimit}
+              stickyEnabled={stickyEnabled}
+              onDirtyChange={onStickyLimitDirty}
+            />
+            <CreditFloorEditor
+              key={`floor-${a.uid}-${a.credit_floor ?? 'g'}`}
+              a={a}
+              globalFloor={globalFloor}
+              onDirtyChange={onCreditFloorDirty}
+            />
+          </div>
+        </Section>
+
+        <Separator />
         <Section title={`模型限流与不可用${limited.length ? `（${limited.length}）` : ''}`}>
           {limited.length === 0 ? (
             <p className="text-sm text-muted">所有模型都可以用。</p>
@@ -582,6 +749,10 @@ function Body({ a, health, proxy, now, busy, run, onBind, onNoteDirty, onPriorit
         <Separator />
         <Section title="积分">
           <Row label={a.enterprise ? '剩余 / 分配额度' : '剩余 / 总额'}>{creditsText(a.credits, a.credits_total)}</Row>
+          <Row label="生效保底">
+            {effectiveFloor > 0 ? `${fmtTok(effectiveFloor)} 分` : '关闭'}
+            <span className="text-muted">（{a.credit_floor != null ? '单号覆盖' : '跟随全局'}）</span>
+          </Row>
           {a.enterprise && <p className="text-xs text-muted">企业版额度按周期重置，未用完即作废；这里只能看到分配给这个号的额度，企业池总额只有管理员可见。</p>}
           {earliest != null && earliest > now && (
             <Row label="最早到期">{fmtTok(a.credits_earliest_remaining)} 分 · {untilBeijingDay(earliest, now)}（{dateTime(earliest)}）</Row>

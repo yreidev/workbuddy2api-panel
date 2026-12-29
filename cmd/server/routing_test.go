@@ -178,7 +178,7 @@ func TestSessionConfigRealmAware(t *testing.T) {
 	p := pool.New("")
 	p.Add(&auth.Auth{UID: "cn1", AccessToken: "at", ExpiresAt: 9999999999, Domain: "www.codebuddy.cn"})
 	p.Add(&auth.Auth{UID: "g1", AccessToken: "at", ExpiresAt: 9999999999, Domain: "www.workbuddy.ai"})
-	cfg := sessionConfig(time.Minute, time.Minute, redisstore.Noop{}, p)
+	cfg := sessionConfig(time.Minute, time.Minute, 0, redisstore.Noop{}, p)
 	if cfg.TTL != time.Minute || cfg.GCInterval != time.Minute || cfg.Available == nil || cfg.AssignableForModel == nil {
 		t.Fatalf("配置没带全: %+v", cfg)
 	}

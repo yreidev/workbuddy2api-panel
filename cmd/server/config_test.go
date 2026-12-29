@@ -1390,3 +1390,32 @@ func TestCheckinSpread(t *testing.T) {
 		t.Fatal("分散签到只接受布尔值")
 	}
 }
+
+func TestSessionStickyMaxPerAccountConfig(t *testing.T) {
+	if Default().SessionSticky.MaxPerAccount != 0 {
+		t.Fatalf("默认单账号粘性会话上限应为 0: %d", Default().SessionSticky.MaxPerAccount)
+	}
+	c, err := ParseConfig([]byte(`{"session_sticky":{"max_per_account":2}}`))
+	if err != nil {
+		t.Fatalf("ParseConfig valid: %v", err)
+	}
+	if c.SessionSticky.MaxPerAccount != 2 {
+		t.Fatalf("max_per_account=%d want 2", c.SessionSticky.MaxPerAccount)
+	}
+	// 负值钳 0
+	cNeg, err := ParseConfig([]byte(`{"session_sticky":{"max_per_account":-5}}`))
+	if err != nil {
+		t.Fatalf("ParseConfig negative: %v", err)
+	}
+	if cNeg.SessionSticky.MaxPerAccount != 0 {
+		t.Fatalf("负值应钳为 0: %d", cNeg.SessionSticky.MaxPerAccount)
+	}
+	t.Setenv("WB2A_SESSION_MAX_PER_ACCOUNT", "4")
+	cEnv, err := Load("")
+	if err != nil {
+		t.Fatalf("Load with WB2A_SESSION_MAX_PER_ACCOUNT: %v", err)
+	}
+	if cEnv.SessionSticky.MaxPerAccount != 4 {
+		t.Fatalf("WB2A_SESSION_MAX_PER_ACCOUNT 未生效: %d", cEnv.SessionSticky.MaxPerAccount)
+	}
+}

@@ -56,6 +56,9 @@ type Pool struct {
 	// 收费与否的判据见 floorBlockedForRealmModel：本地实测台账优先，缺失时用上游目录
 	// 倍率（modelRateOf 注入）兜底，避免「无观测的高价新模型」绕过保底。
 	creditFloor int64
+	// stickyLimitOverrides 当前配置了单账号粘性会话上限覆盖（maxStickySessions != nil）的账号数；
+	// 供 session.Router 快路径 O(1) 判断是否存在单号覆盖，避免全池未配置上限时每请求拿锁。
+	stickyLimitOverrides atomic.Int32
 	// modelRateOf 按 (realm, 模型) 查上游目录积分倍率（"0.79" / "" = 未知）。
 	// 由 main 用 upstream.Client.ModelRate 注入——pool 不依赖 upstream 包（避免
 	// 循环依赖与分层破坏），nil 时倍率兜底不生效（退化为仅本地台账判定）。
@@ -265,6 +268,122 @@ func (p *Pool) SetCreditFloor(n int64) {
 	if n >= 0 {
 		p.creditFloor = n
 	}
+}
+
+// effectiveCreditFloorLocked 返回账号当前生效的积分保底值：单号覆盖优先（0 = 显式关闭，>0 = 独立保底），
+// 未覆盖（nil）时回落全局 pool.credit_floor。调用方须已持有 p.mu。
+func (p *Pool) effectiveCreditFloorLocked(e *entry) int64 {
+	if e != nil && e.creditFloor != nil {
+		if *e.creditFloor <= 0 {
+			return 0
+		}
+		return *e.creditFloor
+	}
+	return p.creditFloor
+}
+
+// SetAccountCreditFloor 设置单账号积分保底覆盖：nil = 清除覆盖（跟随全局），0 = 显式关闭本号保底，
+// >0 = 本号独立保底（负值钳为 0）。账号不存在返回 false。
+func (p *Pool) SetAccountCreditFloor(uid string, floor *int64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	var next *int64
+	if floor != nil {
+		v := max(*floor, int64(0))
+		next = &v
+	}
+	if !equalInt64Ptr(e.creditFloor, next) {
+		e.creditFloor = next
+		p.dirty.Store(true)
+	}
+	return true
+}
+
+// SetAccountMaxStickySessions 设置单账号活跃粘性会话数上限覆盖：nil = 清除覆盖（跟随全局），
+// 0 = 显式不限制，>0 = 本号最多同时绑定的未过期粘性会话数（负值钳为 0）。账号不存在返回 false。
+func (p *Pool) SetAccountMaxStickySessions(uid string, limit *int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	var next *int
+	if limit != nil {
+		v := max(*limit, 0)
+		next = &v
+	}
+	if !equalIntPtr(e.maxStickySessions, next) {
+		e.maxStickySessions = next
+		p.recountStickyLimitOverridesLocked()
+		p.dirty.Store(true)
+	}
+	return true
+}
+
+// AccountStickyLimit 查询单账号的活跃粘性会话数上限覆盖：ok=true 表示存在显式单号覆盖（0=显式不限），
+// ok=false 表示跟随全局 session_sticky.max_per_account。
+func (p *Pool) AccountStickyLimit(uid string) (int, bool) {
+	if !p.HasStickyLimitOverrides() {
+		return 0, false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	e, ok := p.byUID[uid]
+	if !ok || e.maxStickySessions == nil {
+		return 0, false
+	}
+	return max(*e.maxStickySessions, 0), true
+}
+
+// HasStickyLimitOverrides 报告池内是否存在任一配置了单号粘性会话上限覆盖的账号（无锁快路径）。
+func (p *Pool) HasStickyLimitOverrides() bool {
+	return p.stickyLimitOverrides.Load() > 0
+}
+
+// recountStickyLimitOverridesLocked 重算单号粘性会话上限覆盖计数。调用方须持有 p.mu 写锁。
+func (p *Pool) recountStickyLimitOverridesLocked() {
+	var n int32
+	for _, e := range p.byUID {
+		if e.maxStickySessions != nil {
+			n++
+		}
+	}
+	p.stickyLimitOverrides.Store(n)
+}
+
+func cloneInt64Ptr(v *int64) *int64 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
+}
+
+func cloneIntPtr(v *int) *int {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
+}
+
+func equalInt64Ptr(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func equalIntPtr(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // SetModelRateOf 注入上游目录积分倍率查表（main 用 upstream.Client.ModelRate 装配）。
@@ -482,6 +601,7 @@ func (p *Pool) SyncToDir(auths []*auth.Auth) {
 		}
 	}
 	if changed {
+		p.recountStickyLimitOverridesLocked()
 		p.saveLocked()
 	}
 }
@@ -500,6 +620,7 @@ func (p *Pool) Remove(uid string) *auth.Auth {
 		e.a.Retire()
 	}
 	delete(p.byUID, uid)
+	p.recountStickyLimitOverridesLocked()
 	p.dirty.Store(true)
 	p.saveLocked()
 	return e.a

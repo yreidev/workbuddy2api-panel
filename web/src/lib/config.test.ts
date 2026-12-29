@@ -202,6 +202,18 @@ describe('配置表单', () => {
     expect((fromForm(toForm({ schedule: { [name]: true } })) as { schedule: Record<string, unknown> }).schedule[name]).toBe(true)
   })
 
+  it('单账号活跃粘性会话上限在号池页：热生效、非负整数回填与提交', () => {
+    expect(tabOfField('max_per_account')).toBe('pool')
+    expect(field('max_per_account').path).toEqual(['session_sticky', 'max_per_account'])
+    expect(field('max_per_account').kind).toBe('number')
+    expect(field('max_per_account').restart).toBeFalsy()
+    expect(validateField(field('max_per_account'), '0')).toBeNull()
+    expect(validateField(field('max_per_account'), '2')).toBeNull()
+    expect(validateField(field('max_per_account'), '-1')).not.toBeNull()
+    const out = fromForm(toForm({ session_sticky: { max_per_account: 3 } })) as { session_sticky: Record<string, unknown> }
+    expect(out.session_sticky.max_per_account).toBe(3)
+  })
+
   it('外部设备令牌路径在上游与高级页：热生效、可清空提交', () => {
     expect(tabOfField('device_token_file')).toBe('upstream')
     expect(field('device_token_file').path).toEqual(['upstream', 'device_token_file'])

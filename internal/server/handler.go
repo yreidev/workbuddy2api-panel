@@ -1510,6 +1510,8 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 
 	// slot 这个请求排队等在途名额的状态（见 waitSlot）。
 	var slot slotWait
+	stickyLimitBlocked := false
+	var stickyEarliest time.Time
 	maxRotate := h.cfg.MaxRotate
 	if exec != nil && exec.maxRotate > 0 && exec.maxRotate < maxRotate {
 		maxRotate = exec.maxRotate
@@ -1517,10 +1519,17 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	for i := 0; i < maxRotate; i++ {
 		// 在选号之前取：选号和开始等之间放出的名额也能叫醒这个请求。
 		slotFreed := h.cfg.Pool.SlotFreed()
+		var stickyFull map[string]bool
+		pickSkip := tried
+		if pinned == "" && h.cfg.Session != nil && sessKey != "" {
+			if stickyFull = h.cfg.Session.FullUIDsFor(sessKey); len(stickyFull) > 0 {
+				pickSkip = mergeSkipMap(tried, stickyFull)
+			}
+		}
 		if cnFirst {
 			// 国内版优先：每次选号前重定域。换号后国内版可能没有能接的号了，排队醒来后国内版可能又有了；
 			// 绑在国际版号上的会话等国内版有号了也回国内版（下面按域不符解绑）。
-			realm = h.cnFirstRealm(tried, bareModel)
+			realm = h.cnFirstRealm(pickSkip, bareModel)
 		}
 		// 选号：粘性号优先（PickByUIDForModel 已校验该模型可用性 + 在途未满），否则普通轮换。
 		var acct *auth.Auth
@@ -1540,15 +1549,15 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		if acct == nil {
-			// 粘性号用不了时先回到这段对话用过的其他号：上面留着这段对话的前缀缓存。
-			acct = h.pickWarm(sessKey, bareModel, realm, tried)
+			// 粘性号用不了时先回到这段对话用过的其他号：上面留着这段对话的前缀缓存（跳过已达粘性上限的号）。
+			acct = h.pickWarm(sessKey, bareModel, realm, pickSkip)
 		}
 		if acct == nil {
 			// 模型感知 + realm 感知选号：模型非空时启用 6004 模型级冷却豁免
-			// （healthyForModel），realm 谓词过滤跨域账号。
-			acct = h.cfg.Pool.PickExcludingForRealm(tried, bareModel, realm)
+			// （healthyForModel），realm 谓词过滤跨域账号，pickSkip 同时排除已达粘性会话上限的号。
+			acct = h.cfg.Pool.PickExcludingForRealm(pickSkip, bareModel, realm)
 		}
-		if acct == nil && (exec == nil || !exec.skipSlotWait) && h.waitSlot(r.Context(), slotFreed, &slot, tried, bareModel, realm) {
+		if acct == nil && (exec == nil || !exec.skipSlotWait) && h.waitSlot(r.Context(), slotFreed, &slot, pickSkip, bareModel, realm) {
 			// 能接这个请求的号在途都满了，等到有号放出名额（或到了重看的时刻）：再选一次，不算换号。
 			i--
 			continue
@@ -1567,6 +1576,11 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 				}
 				log.Printf("WARN: [server] in-flight full: model=%s 能接的号%s，等了 %.1fs 仍没有空位，回 503",
 					st.model, why, time.Since(slot.since).Seconds())
+			} else if len(stickyFull) > 0 && h.cfg.Pool.ServableIgnoringInFlight(tried, bareModel, realm) {
+				stickyLimitBlocked = true
+				stickyEarliest = h.cfg.Session.EarliestExpiryFor(stickyFull)
+				log.Printf("WARN: [server] sticky session limit reached: model=%s 所有可接账号均已达活跃粘性会话数上限（%d 个），等待老会话过期后恢复",
+					st.model, len(stickyFull))
 			}
 			// 记下"是不是模型级阻塞"。选号返回 nil 有两种完全不同的成因：
 			//   (a) 池子真的没有可用号（账号级冷却/在途占满/积分保底）；
@@ -2283,6 +2297,16 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	if slot.timedOut && lastErr == nil {
 		// 号都在、只是都忙（在途满、每分钟请求数或每分钟 Token 数到上限）：说清楚是忙，不是号坏了（见 waitSlot）。
 		msg, hint = h.busyError(&slot)
+	} else if stickyLimitBlocked && lastErr == nil {
+		// 所有原本能接这个请求的账号均已达单账号活跃粘性会话数上限：等老会话 TTL 过期后自动释放。
+		code = "sticky_session_limit_reached"
+		msg = "all eligible accounts have reached their active sticky session limit; retry after existing sessions expire"
+		hint = "sticky_session_limit: raise session_sticky.max_per_account or per-account max_sticky_sessions, shorten session_sticky.ttl, or wait for active sessions to expire"
+		if !stickyEarliest.IsZero() {
+			wait := max(time.Until(stickyEarliest), time.Second)
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		}
+		st.errMsg = "sticky_session_limit_reached"
 	} else if sessionDeadBlocked && lastErr == nil {
 		// 12153 止损熔断门在选号前已拦住全部可接出口：零上游调用快速返回 503 + Retry-After。
 		code = sessionDeadCircuitCode
@@ -2482,6 +2506,25 @@ func (h *Handler) keyScope(ctx context.Context) (map[string]bool, []string) {
 		return h.cfg.Pool.UIDsOutsideGroups(k.Groups), k.Groups
 	}
 	return map[string]bool{}, nil
+}
+
+// mergeSkipMap 合并两组跳过账号集合；extra 为空时直接返回 base，零额外分配。
+func mergeSkipMap(base, extra map[string]bool) map[string]bool {
+	if len(extra) == 0 {
+		return base
+	}
+	out := make(map[string]bool, len(base)+len(extra))
+	for k, v := range base {
+		if v {
+			out[k] = true
+		}
+	}
+	for k, v := range extra {
+		if v {
+			out[k] = true
+		}
+	}
+	return out
 }
 
 // pickWarm 换号时先回到这段对话最近成功用过、这次还没试过的号（见 session.Router.WarmUIDs），

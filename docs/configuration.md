@@ -171,7 +171,7 @@
 | `pool.max_tpm_global` | `0` | 国际版 WorkBuddy 单账号最近 60 秒累计 Token 上限，只管国际版的号，不回落到 `pool.max_tpm`；`0` = 不限 |
 | `pool.in_flight_wait` | `30s` | 能接请求的号在途都满、每分钟请求数或每分钟 Token 数到上限时，请求最多排队等多久空位，等满才回 503，见[网关与选号](gateway.md#选号策略)。`0` = 不等。Trae／Qoder 的本地账号等位也使用此值，队满与上游排队见[多平台上游](multi-platform.md) |
 | `pool.cross_realm` | `off` | 跨域负载均衡：`off` 关闭、`merge` 合池、`cn_first` 国内版优先；老配置的 `true` 读成 `merge`、`false` 读成 `off`，见[网关与选号](gateway.md#跨域负载均衡) |
-| `pool.credit_floor` | `0` | 积分保底：余额低于该值的账号不再接实测收费的模型；`0` = 关闭 |
+| `pool.credit_floor` | `0` | 全局积分保底：余额低于该值的账号不再接实测收费的模型；`0` = 关闭。可在面板账号详情或批量操作按单账号单独覆盖（`0` = 显式关闭本号保底、`>0` = 独立保底、清除则跟随全局） |
 | `pool.prefer_expiring` | `true` | 有积分快过期的账号选号权重 ×3，优先把快过期的积分用掉 |
 | `pool.expiring_soon` | `168h` | 「快过期」的窗口；空或 `0` 关闭 |
 | `pool.cost_explore_interval` | `30m` | 免费层垄断时，每个窗口把一个真实请求改道给成本未知的账号，以便学到它的真实成本；`0` = 关闭 |
@@ -242,6 +242,7 @@
 | `session_sticky.enabled` | `true` | 同一会话尽量固定用同一个账号 |
 | `session_sticky.ttl` | `30m` | 会话绑定有效期，每次使用滚动续期。过期后再来的请求先回到这段对话用过的号，见[会话粘性](gateway.md#会话粘性) |
 | `session_sticky.gc_interval` | `5m` | 过期绑定清理周期 |
+| `session_sticky.max_per_account` | `0` | 单账号同时允许绑定的未过期活跃粘性会话数默认上限（热生效）；`0` = 不限制。老会话 TTL 过期前不再向满额账号分配新会话，既有绑定续用不受影响；可在面板账号详情或批量操作按单账号单独覆盖，见[会话粘性](gateway.md#会话粘性) |
 | `upstash.url` / `upstash.token` | 空 | Upstash Redis（或任意 `rediss://` 地址）。空 = 不镜像，功能不受影响；配置后池状态、会话绑定与会话记录异步镜像到 Redis |
 
 ## 上游超时
@@ -281,6 +282,7 @@
 | `WB2A_PASSTHROUGH_IP` | `upstream.passthrough_ip`（布尔） |
 | `WB2A_MODEL_OPTIMIZATION` | `upstream.model_optimization`（布尔） |
 | `WB2A_TLS_FINGERPRINT` | `upstream.tls_fingerprint`（布尔） |
+| `WB2A_SESSION_MAX_PER_ACCOUNT` | `session_sticky.max_per_account`（非负整数，`0` = 不限） |
 | `WB2A_SANITIZE_FINGERPRINTS` | `features.sanitize_blacklist_fingerprints`（布尔） |
 | `WB2A_PROMPT_MODE` / `WB2A_PROMPT_FILE` | `prompt.mode` / `prompt.file` |
 | `WB2A_PREFER_EXPIRING` / `WB2A_EXPIRING_SOON` | `pool.prefer_expiring`（布尔） / `pool.expiring_soon` |
@@ -303,8 +305,8 @@
 
 ## 热生效与写回规则
 
-- **立即生效**：`api_key`、`cooldown.soft_rate`、`features.*`、`logging.*`、`panel.*`、`pool.*`、`schedule.*`、`model_routes`、`models.hidden`、`models.blocked`。
-- **需要重启**：`listen`、`auth_dir`、`state_file`、`dns_servers`、`server.read_timeout`、`upstream.*`、`prompt.*`、`upstash.*`、`session_sticky.*`。面板在保存后会提示具体是哪几项。
+- **立即生效**：`api_key`、`cooldown.soft_rate`、`features.*`、`logging.*`、`panel.*`、`pool.*`、`schedule.*`、`session_sticky.max_per_account`、`model_routes`、`models.hidden`、`models.blocked`、`models.visible*`。
+- **需要重启**：`listen`、`auth_dir`、`state_file`、`dns_servers`、`server.read_timeout`、`upstream.*`（部分支持热生效见面板标识）、`prompt.*`、`upstash.*`、`session_sticky.enabled`、`session_sticky.ttl`、`session_sticky.gc_interval`。面板在保存后会提示具体是哪几项。
 - 代理池（代理、池和设置）不在 `config.json` 里，存在状态文件同目录的 `proxies.json`，在面板「代理」页改，保存即生效，见[按号代理与代理池](proxy.md#存放备份与日志)。
 - 面板写回配置时做**深合并 + 原子替换**：只更新表单里出现的键，你手写的其他键（包括程序不认识的键）原样保留。
 - 时长字段使用 Go 的写法，如 `600s`、`30m`、`2h`、`168h`。

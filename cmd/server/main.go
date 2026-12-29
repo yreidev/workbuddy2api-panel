@@ -195,7 +195,7 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		redisMode = "upstash"
 	}
 	if cfg.SessionSticky.Enabled {
-		sessRouter = session.New(sessionConfig(cfg.SessionTTL, cfg.SessionGCInterval, store, p))
+		sessRouter = session.New(sessionConfig(cfg.SessionTTL, cfg.SessionGCInterval, cfg.SessionSticky.MaxPerAccount, store, p))
 		sessRouter.LoadFromStore() // 启动时从 Redis 恢复粘性（读操作仅此处）
 		sessRouter.StartGC()
 		defer sessRouter.StopGC()
@@ -212,6 +212,12 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 			return sessRouter.Count()
 		}
 		return 0
+	}
+	var sessCounts func() map[string]int
+	var sessLimit func() int
+	if sessRouter != nil {
+		sessCounts = sessRouter.AccountCounts
+		sessLimit = sessRouter.MaxPerAccount
 	}
 
 	wireModelCatalog(p, up) // 位于 up 装配之后：倍率表与目录由探测下发，选号时读实时快照
@@ -476,24 +482,26 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	var cfgMu sync.RWMutex
 
 	pn := panel.New(panel.Config{
-		Providers:   providerManager,
-		Pool:        p,
-		Usage:       rec,
-		Keys:        keys,
-		RequestLog:  requestLog,
-		TaskLog:     taskLog,
-		SystemLog:   systemLog,
-		CreditLog:   creditLog,
-		Upstream:    up,
-		Scheduler:   sch,
-		AuthDir:     cfg.AuthDir,
-		APIKey:      cfg.APIKey,
-		RedisMode:   redisMode,
-		StickyCount: sessCount,
-		Version:     appVersion,
-		Changelog:   wb2api.Changelog,
-		Updater:     upd,
-		Live:        live,
+		Providers:    providerManager,
+		Pool:         p,
+		Usage:        rec,
+		Keys:         keys,
+		RequestLog:   requestLog,
+		TaskLog:      taskLog,
+		SystemLog:    systemLog,
+		CreditLog:    creditLog,
+		Upstream:     up,
+		Scheduler:    sch,
+		AuthDir:      cfg.AuthDir,
+		APIKey:       cfg.APIKey,
+		RedisMode:    redisMode,
+		StickyCount:  sessCount,
+		StickyCounts: sessCounts,
+		StickyLimit:  sessLimit,
+		Version:      appVersion,
+		Changelog:    wb2api.Changelog,
+		Updater:      upd,
+		Live:         live,
 		// 模型上限探测数据（scripts/probe_max_tokens.py --panel-out 写入）：
 		// 与 state 文件同目录，缺省 data/output_probes.json。
 		ProbeFile:  stateSibling(cfg.StateFile, "output_probes.json"),
@@ -507,7 +515,7 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		SaveConfig: func(raw []byte) ([]string, error) {
 			cfgMu.Lock()
 			defer cfgMu.Unlock()
-			return saveConfig(raw, cfgPath, live, p, up, sch, logs)
+			return saveConfig(raw, cfgPath, live, p, up, sch, logs, sessRouter)
 		},
 		SaveUpdateChannel: func(channel string) error {
 			cfgMu.Lock()
@@ -865,7 +873,7 @@ var renameConfig = os.Rename
 // 落盘用"先写 tmp 再 rename"原子替换，且优先保留磁盘上的原始 JSON 结构（只改
 // 面板表单覆盖到的键），避免把用户手写的注释性字段/未知键洗掉——这里直接整体
 // 序列化校验后的配置，未知键在 json.Unmarshal 时已丢失，故先合并原始 map。
-func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up *upstream.Client, sch *scheduler.Scheduler, logs logStores) ([]string, error) {
+func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up *upstream.Client, sch *scheduler.Scheduler, logs logStores, sess ...*session.Router) ([]string, error) {
 	// 1) 解析原始 JSON 为 map（保留用户手写的未知键），再叠加面板提交的键。
 	oldRaw, err := os.ReadFile(path)
 	if err != nil {
@@ -942,6 +950,9 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetSoftRateMax(runtimeCfg.SoftRateMaxDur)
 	p.SetCostExploreInterval(runtimeCfg.CostExploreIntervalDur) // costTier 探索窗口热生效（0 关停）
 	p.SetCreditFloor(runtimeCfg.Pool.CreditFloor)               // 积分保底热生效（0 = 关闭）
+	if len(sess) > 0 && sess[0] != nil {
+		sess[0].SetMaxPerAccount(runtimeCfg.SessionSticky.MaxPerAccount) // 单账号活跃粘性会话上限热生效（0 = 不限）
+	}
 	p.SetRestrictionWave(runtimeCfg.Pool.RestrictionWaveThreshold, runtimeCfg.RestrictionWaveWindowDur, runtimeCfg.RestrictionWavePauseDur)
 	p.SetWeights(runtimeCfg.Pool.IdleWeightPerHour, runtimeCfg.Pool.IdleWeightMax)
 	p.SetPreferExpiring(runtimeCfg.Pool.PreferExpiring)

@@ -348,6 +348,8 @@ describe('batchParam', () => {
     expect(batchParam('join_group')).toBe('group')
     expect(batchParam('leave_group')).toBe('group')
     expect(batchParam('priority')).toBe('priority')
+    expect(batchParam('credit_floor')).toBe('credit_floor')
+    expect(batchParam('sticky_limit')).toBe('sticky_limit')
     expect(batchParam('pause')).toBeNull()
   })
 })

@@ -87,7 +87,9 @@ type Config struct {
 	SaveUpdateChannel func(channel string) error
 
 	// StickyCount 返回粘性会话绑定数；nil 时报告 0。
-	StickyCount func() int
+	StickyCount  func() int
+	StickyCounts func() map[string]int
+	StickyLimit  func() int
 
 	// Usage 逐请求用量记录器（nil = 用量接口返回 501）。
 	Usage *usage.Recorder
@@ -255,6 +257,8 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/blocked_models", p.withAuth(p.accountBlockedModels))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/groups", p.withAuth(p.accountGroups))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/priority", p.withAuth(p.accountPriority))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/credit_floor", p.withAuth(p.accountCreditFloor))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/sticky_limit", p.withAuth(p.accountStickyLimit))
 	p.mux.HandleFunc("GET /panel/api/groups", p.withAuth(p.groupsList))
 	p.mux.HandleFunc("POST /panel/api/groups", p.withAuth(p.groupCreate))
 	p.mux.HandleFunc("POST /panel/api/groups/{id}", p.withAuth(p.groupUpdate))
@@ -367,20 +371,35 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.StickyCount != nil {
 		sticky = p.cfg.StickyCount()
 	}
+	stickyMax := 0
+	if p.cfg.StickyLimit != nil {
+		stickyMax = p.cfg.StickyLimit()
+	}
+	accounts := p.cfg.Pool.List()
+	if p.cfg.StickyCounts != nil {
+		if counts := p.cfg.StickyCounts(); len(counts) > 0 {
+			for i := range accounts {
+				accounts[i].StickySessions = counts[accounts[i].UID]
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":         p.cfg.Version,
-		"uptime_sec":      int(time.Since(p.started).Seconds()),
-		"auth_required":   p.apiKey() != "",
-		"redis_mode":      p.cfg.RedisMode,
-		"sticky_sessions": sticky,
-		"total":           total,
-		"healthy":         healthy,
-		"cooling":         cooling,
-		"disabled":        disabled,
-		"paused":          paused,
-		"proxy_blocked":   proxyBlocked,
-		"in_flight_full":  inFlightFull,
-		"accounts":        p.cfg.Pool.List(),
+		"version":                p.cfg.Version,
+		"uptime_sec":             int(time.Since(p.started).Seconds()),
+		"auth_required":          p.apiKey() != "",
+		"redis_mode":             p.cfg.RedisMode,
+		"sticky_sessions":        sticky,
+		"sticky_enabled":         p.cfg.StickyCounts != nil,
+		"sticky_max_per_account": stickyMax,
+		"credit_floor":           p.cfg.Pool.CreditFloor(),
+		"total":                  total,
+		"healthy":                healthy,
+		"cooling":                cooling,
+		"disabled":               disabled,
+		"paused":                 paused,
+		"proxy_blocked":          proxyBlocked,
+		"in_flight_full":         inFlightFull,
+		"accounts":               accounts,
 		// model_locks 模型级限流全清单（哪些模型不能用、锁了几个号、还要锁多久）：
 		// 与 accounts 的账号池视图互补，前端「模型锁池」表直接渲染。无锁时为 null。
 		"model_locks": p.cfg.Pool.ModelLockView(),

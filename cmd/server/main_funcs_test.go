@@ -29,6 +29,7 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/pool"
 	"github.com/yreidev/workbuddy2api-panel/internal/reqlog"
 	"github.com/yreidev/workbuddy2api-panel/internal/scheduler"
+	"github.com/yreidev/workbuddy2api-panel/internal/session"
 	"github.com/yreidev/workbuddy2api-panel/internal/upstream"
 	"github.com/yreidev/workbuddy2api-panel/internal/usage"
 )
@@ -441,6 +442,7 @@ func TestSaveConfig(t *testing.T) {
   "features": {"sanitize_blacklist_fingerprints": true},
   "logging": {"request_client_info": true},
   "pool": {"cross_realm": true, "credit_floor": 9, "expiring_soon": "30m"},
+  "session_sticky": {"max_per_account": 3},
   "schedule": {"checkin_spread": true, "keepalive_renew_before": "72h", "keepalive_account_delay": "3m", "task_slot_jitter": "8m", "task_kind_stagger": "15s", "task_account_delay": "4s", "task_account_jitter": "6s"},
   "panel": {"update_check": true, "update_channel": "prerelease", "announcements": true},
   "upstream": {"timeout_seconds": 45, "model_optimization": true, "device_platform": "windows", "device_token_max_age": "5m"},
@@ -450,7 +452,8 @@ func TestSaveConfig(t *testing.T) {
   ],
   "models": {"hidden": ["glm-4.7", "global:gpt-5"], "visible_mode": "whitelist", "visible": ["my-alias", "cn:glm-*"]}
 }`
-		got, err := saveConfig([]byte(incoming), path, live, p, up, sch, logStores{})
+		sess := session.New(session.Config{})
+		got, err := saveConfig([]byte(incoming), path, live, p, up, sch, logStores{}, sess)
 		if err != nil {
 			t.Fatalf("saveConfig: %v", err)
 		}
@@ -506,6 +509,9 @@ func TestSaveConfig(t *testing.T) {
 		}
 		if p.CreditFloor() != 9 {
 			t.Fatalf("号池 credit_floor 未热更新: %d", p.CreditFloor())
+		}
+		if sess.MaxPerAccount() != 3 {
+			t.Fatalf("粘性路由 max_per_account 未热更新: %d", sess.MaxPerAccount())
 		}
 		if sch.ExpiringSoonWindow() != 30*time.Minute {
 			t.Fatalf("调度器快过期窗口未热更新: %v", sch.ExpiringSoonWindow())

@@ -353,6 +353,9 @@ type Config struct {
 		Enabled    bool   `json:"enabled"`     // 默认 true
 		TTL        string `json:"ttl"`         // 会话绑定 TTL，默认 "30m"
 		GCInterval string `json:"gc_interval"` // 会话 GC 周期，默认 "5m"
+		// MaxPerAccount 单账号同时允许绑定的未过期活跃粘性会话数默认上限；0 = 不限制。
+		// 老会话 TTL 过期前不再向满额账号分配新会话；各账号可在面板详情或批量操作单独覆盖。热生效。
+		MaxPerAccount int `json:"max_per_account"`
 	} `json:"session_sticky"`
 
 	// 解析后
@@ -648,6 +651,11 @@ func applyEnv(c *Config) {
 			c.Upstream.TLSFingerprint = b
 		}
 	}
+	if v := os.Getenv("WB2A_SESSION_MAX_PER_ACCOUNT"); v != "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			c.SessionSticky.MaxPerAccount = n
+		}
+	}
 	if v := os.Getenv("WB2A_SANITIZE_FINGERPRINTS"); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			c.Features.SanitizeBlacklistFingerprints = b
@@ -740,6 +748,10 @@ func (c *Config) normalize() error {
 	}
 	if c.SessionGCInterval, err = time.ParseDuration(c.SessionSticky.GCInterval); err != nil {
 		return fmt.Errorf("session_sticky.gc_interval: %w", err)
+	}
+	// 单账号活跃粘性会话数上限：0 是合法默认（不限），负值钳 0。
+	if c.SessionSticky.MaxPerAccount < 0 {
+		c.SessionSticky.MaxPerAccount = 0
 	}
 	// 快过期窗口：空 = 禁用（ExpiringSoonDur 0）；非空必须可解析（拼写错误 fail fast）。
 	if c.Pool.ExpiringSoon != "" {

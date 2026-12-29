@@ -639,7 +639,7 @@ func (p *Pool) PickByUIDForModel(uid, model string) *auth.Auth {
 	// （无需额外节流）；粘性续期中每个新请求一条，恰好是「余额仍在线下」的持续提醒。
 	if p.floorBlockedForRealmModel(e, model, e.a.Realm(), now) {
 		log.Printf("WARN: [pool] credit floor: sticky acct=%s model=%s credits=%d < floor=%d, unbind (paid model held out)",
-			logfmt.Label(e.a.UID, e.a.Nickname), model, e.credits, p.creditFloor)
+			logfmt.Label(e.a.UID, e.a.Nickname), model, e.credits, p.effectiveCreditFloorLocked(e))
 		return nil
 	}
 	if p.busy(e, now) {
@@ -828,6 +828,8 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		BlockedModels:            slices.Clone(e.blockedModels),
 		Groups:                   slices.Clone(e.groups),
 		Priority:                 e.priority,
+		CreditFloor:              cloneInt64Ptr(e.creditFloor),
+		MaxStickySessions:        cloneIntPtr(e.maxStickySessions),
 		Until:                    e.until,
 		SoftStreak:               e.softStreak,
 		ModelCosts:               p.modelCostsStatusLocked(e, now),

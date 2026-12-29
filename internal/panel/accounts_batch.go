@@ -109,22 +109,25 @@ type batchFailure struct {
 // accountsBatch 账号表多选后的批量动作：逐号执行，一个号失败不影响其余的号。
 //
 //	POST /panel/api/accounts/batch
-//	Body: {"action":"remove|disable|revive|pause|resume|liveness|block_models|unblock_models|join_group|leave_group|priority",
-//	       "uids":["..."],"model":"...","models":["..."],"group":"分组 id","priority":0}
+//	Body: {"action":"remove|disable|revive|pause|resume|liveness|block_models|unblock_models|join_group|leave_group|priority|credit_floor|sticky_limit",
+//	       "uids":["..."],"model":"...","models":["..."],"group":"分组 id","priority":0,"credit_floor":null,"max_sticky_sessions":null}
 //
 // 返回 {"ok":成功个数,"failed":[{uid,error}],"file_errors":[{uid,error}]}（重复 uid 只做一次）；file_errors 是
 // 移除时凭证文件没删掉的号（号已出池，算成功）。block_models / unblock_models 把 models 加进、删出每个号
 // 不接的模型名单（删的时候自动加的也删）；join_group / leave_group 把号加进、退出 group 这个分组；priority 把
-// 号的优先级都设成 priority（-99～99）。liveness 不等结果：后台测选中的号，可带 model 指定测活模型（空 = 按各号自动挑
+// 号的优先级都设成 priority（-99～99）；credit_floor 与 sticky_limit 批量设单号保底积分与活跃粘性会话上限
+// （null 恢复跟随全局，0 显式关闭/不限，正整数为独立上限）。liveness 不等结果：后台测选中的号，可带 model 指定测活模型（空 = 按各号自动挑
 // 最便宜），回 {"started":true,"total":要测的号数}（指定模型时另带 "model"），已有一批测活在跑时回 409。
 func (p *Panel) accountsBatch(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Action   string   `json:"action"`
-		UIDs     []string `json:"uids"`
-		Model    string   `json:"model"`
-		Models   []string `json:"models"`
-		Group    string   `json:"group"`
-		Priority *int     `json:"priority"`
+		Action            string        `json:"action"`
+		UIDs              []string      `json:"uids"`
+		Model             string        `json:"model"`
+		Models            []string      `json:"models"`
+		Group             string        `json:"group"`
+		Priority          *int          `json:"priority"`
+		CreditFloor       optionalInt64 `json:"credit_floor"`
+		MaxStickySessions optionalInt   `json:"max_sticky_sessions"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.UIDs) == 0 {
 		writeErr(w, http.StatusBadRequest, "请求体需要 action 和非空的 uids 列表")
@@ -181,6 +184,32 @@ func (p *Panel) accountsBatch(w http.ResponseWriter, r *http.Request) {
 			return "", nil
 		}
 		body.Action += " " + strconv.Itoa(n)
+	case body.Action == "credit_floor":
+		if !body.CreditFloor.Set || (body.CreditFloor.Value != nil && *body.CreditFloor.Value < 0) {
+			writeErr(w, http.StatusBadRequest, "请求体要有 credit_floor（非负整数或 null）")
+			return
+		}
+		val := body.CreditFloor.Value
+		do = func(uid string) (string, error) {
+			if !p.cfg.Pool.SetAccountCreditFloor(uid, val) {
+				return "", errAccountNotFound
+			}
+			return "", nil
+		}
+		body.Action += " " + formatOptionalInt64(val)
+	case body.Action == "sticky_limit":
+		if !body.MaxStickySessions.Set || (body.MaxStickySessions.Value != nil && *body.MaxStickySessions.Value < 0) {
+			writeErr(w, http.StatusBadRequest, "请求体要有 max_sticky_sessions（非负整数或 null）")
+			return
+		}
+		val := body.MaxStickySessions.Value
+		do = func(uid string) (string, error) {
+			if !p.cfg.Pool.SetAccountMaxStickySessions(uid, val) {
+				return "", errAccountNotFound
+			}
+			return "", nil
+		}
+		body.Action += " " + formatOptionalInt(val)
 	case !accountActions[body.Action]:
 		writeErr(w, http.StatusBadRequest, "不认识的批量动作："+body.Action)
 		return
