@@ -88,6 +88,7 @@
 | `schedule.activity_hours` | `[10]` | 对话活跃上报（点亮连登、解锁领养） |
 | `schedule.keepalive_hours` | `[22]` | 刷新 token 保活 |
 | `schedule.keepalive_renew_before` | `168h` | 定时保活提前续期窗口（默认 7 天）：定时保活仅刷新距过期不足此时长或无到期时间的账号，避免对 30 天令牌每天无条件轮换；`"0"` = 每次定时保活均全量强制刷新。面板手动「全部保活」不受此窗口限制 |
+| `schedule.keepalive_account_delay` | `0` | Token 保活专用账号间大间隔（热生效）：`"0"` 沿用 `schedule.task_account_delay`；大号池可单独设为 `"3m"` / `"5m"`，在账号间按该基础间隔 + `task_account_jitter` 错开续期避免多号同秒轮换 RT，且脱离整点槽位异步执行不阻塞其他定时任务（同一时刻仅允许一轮保活运行） |
 | `schedule.blackcat_hours` | `[23]` | 夜猫子任务补足 |
 | `schedule.<任务>_enabled` | `true` | 每类任务各自的开关：`checkin` / `growth` / `travel` / `activity` / `keepalive` / `blackcat` |
 | `schedule.checkin_on_add` | `false` | 面板添加或导入账号完成后是否立即触发一次每日签到（热生效）。默认关闭，交由定时签到错峰执行；手动单号签到、余额查询与国际版注册/试用激活不受影响 |

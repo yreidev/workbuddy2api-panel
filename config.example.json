@@ -55,6 +55,7 @@
     "session_heartbeat_enabled": true,
     "session_heartbeat_minutes": 30,
     "keepalive_renew_before": "168h",
+    "keepalive_account_delay": "0",
     "task_slot_jitter": "5m",
     "task_kind_stagger": "10s",
     "task_account_delay": "2s",

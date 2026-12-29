@@ -1271,3 +1271,31 @@ func TestDebugConfigAndEnv(t *testing.T) {
 		t.Fatalf("WB2A_DEBUG=1 应打开调试模式")
 	}
 }
+
+// TestKeepaliveAccountDelayConfig 验证保活独立账号间大间隔配置的默认值、解析与非法拒绝。
+func TestKeepaliveAccountDelayConfig(t *testing.T) {
+	c, err := ParseConfig([]byte(`{}`))
+	if err != nil {
+		t.Fatalf("ParseConfig default: %v", err)
+	}
+	if c.KeepaliveAccountDelayDur != 0 {
+		t.Fatalf("默认应为 0（沿用 task_account_delay）: %v", c.KeepaliveAccountDelayDur)
+	}
+
+	c2, err := ParseConfig([]byte(`{"schedule":{"keepalive_account_delay":"5m"}}`))
+	if err != nil {
+		t.Fatalf("ParseConfig valid: %v", err)
+	}
+	if c2.KeepaliveAccountDelayDur != 5*time.Minute {
+		t.Fatalf("解析结果异常: %v", c2.KeepaliveAccountDelayDur)
+	}
+
+	for _, bad := range []string{
+		`{"schedule":{"keepalive_account_delay":"-1m"}}`,
+		`{"schedule":{"keepalive_account_delay":"not-a-dur"}}`,
+	} {
+		if _, err := ParseConfig([]byte(bad)); err == nil {
+			t.Fatalf("非法配置 %s 应报错", bad)
+		}
+	}
+}

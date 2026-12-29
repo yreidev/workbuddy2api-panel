@@ -146,7 +146,7 @@ describe('配置表单', () => {
   })
 
   it('保活提前续期窗口与任务间隔/随机抖动：在定时任务标签页、全部热生效并支持 0 关闭', () => {
-    const names = ['keepalive_renew_before', 'task_slot_jitter', 'task_kind_stagger', 'task_account_delay', 'task_account_jitter']
+    const names = ['keepalive_renew_before', 'keepalive_account_delay', 'task_slot_jitter', 'task_kind_stagger', 'task_account_delay', 'task_account_jitter']
     for (const name of names) {
       expect(tabOfField(name)).toBe('schedule')
       expect(field(name).path).toEqual(['schedule', name])
@@ -161,6 +161,7 @@ describe('配置表单', () => {
     const form = toForm({
       schedule: {
         keepalive_renew_before: '72h',
+        keepalive_account_delay: '5m',
         task_slot_jitter: '10m',
         task_kind_stagger: '15s',
         task_account_delay: '3s',
@@ -170,6 +171,7 @@ describe('配置表单', () => {
     const body = fromForm(form) as { schedule: Record<string, unknown> }
     expect(body.schedule).toMatchObject({
       keepalive_renew_before: '72h',
+      keepalive_account_delay: '5m',
       task_slot_jitter: '10m',
       task_kind_stagger: '15s',
       task_account_delay: '3s',

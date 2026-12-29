@@ -280,11 +280,12 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		IncludeDisabledInTasks: cfg.Schedule.IncludeDisabledInTasks,
 		KeepaliveRenewBefore:   cfg.KeepaliveRenewBeforeDur,
 		TaskPacing: scheduler.TaskPacing{
-			Configured:    true,
-			SlotJitter:    cfg.TaskSlotJitterDur,
-			KindStagger:   cfg.TaskKindStaggerDur,
-			AccountDelay:  cfg.TaskAccountDelayDur,
-			AccountJitter: cfg.TaskAccountJitterDur,
+			Configured:            true,
+			SlotJitter:            cfg.TaskSlotJitterDur,
+			KindStagger:           cfg.TaskKindStaggerDur,
+			AccountDelay:          cfg.TaskAccountDelayDur,
+			AccountJitter:         cfg.TaskAccountJitterDur,
+			KeepaliveAccountDelay: cfg.KeepaliveAccountDelayDur,
 		},
 	})
 	switch {
@@ -312,8 +313,13 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	} else {
 		log.Printf("token 保活已启用：%v 点（每次全量刷新）", cfg.Schedule.KeepaliveHours)
 	}
-	log.Printf("后台任务节流：启动随机延迟 0–%s，同槽错峰 %s，账号间隔 %s + 0–%s 随机",
-		cfg.TaskSlotJitterDur, cfg.TaskKindStaggerDur, cfg.TaskAccountDelayDur, cfg.TaskAccountJitterDur)
+	if cfg.KeepaliveAccountDelayDur > 0 {
+		log.Printf("后台任务节流：启动随机延迟 0–%s，同槽错峰 %s，账号间隔 %s + 0–%s 随机（保活独立间隔 %s）",
+			cfg.TaskSlotJitterDur, cfg.TaskKindStaggerDur, cfg.TaskAccountDelayDur, cfg.TaskAccountJitterDur, cfg.KeepaliveAccountDelayDur)
+	} else {
+		log.Printf("后台任务节流：启动随机延迟 0–%s，同槽错峰 %s，账号间隔 %s + 0–%s 随机",
+			cfg.TaskSlotJitterDur, cfg.TaskKindStaggerDur, cfg.TaskAccountDelayDur, cfg.TaskAccountJitterDur)
+	}
 	switch {
 	case !cfg.Schedule.BlackcatEnabled:
 		log.Printf("夜猫子已禁用（schedule.blackcat_enabled=false）")
@@ -946,11 +952,12 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	sch.SetIncludeDisabledInTasks(runtimeCfg.Schedule.IncludeDisabledInTasks)
 	sch.SetKeepaliveRenewBefore(runtimeCfg.KeepaliveRenewBeforeDur)
 	sch.SetTaskPacing(scheduler.TaskPacing{
-		Configured:    true,
-		SlotJitter:    runtimeCfg.TaskSlotJitterDur,
-		KindStagger:   runtimeCfg.TaskKindStaggerDur,
-		AccountDelay:  runtimeCfg.TaskAccountDelayDur,
-		AccountJitter: runtimeCfg.TaskAccountJitterDur,
+		Configured:            true,
+		SlotJitter:            runtimeCfg.TaskSlotJitterDur,
+		KindStagger:           runtimeCfg.TaskKindStaggerDur,
+		AccountDelay:          runtimeCfg.TaskAccountDelayDur,
+		AccountJitter:         runtimeCfg.TaskAccountJitterDur,
+		KeepaliveAccountDelay: runtimeCfg.KeepaliveAccountDelayDur,
 	})
 	logs.apply(runtimeCfg)
 

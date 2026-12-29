@@ -343,6 +343,93 @@ func TestRunKeepaliveIncludeDisabled(t *testing.T) {
 	}
 }
 
+// TestRunKeepaliveDedicatedDelayAndAsyncBatch 验证保活专用账号间大间隔（KeepaliveAccountDelay）：
+//  1. 账号间按 KeepaliveAccountDelay 错峰（大于通用 AccountDelay）；
+//  2. runBatch 中脱离整点槽位异步跑，不阻塞同槽位其他任务；
+//  3. 保活进行中重复触发会被防重入保护跳过，且 ctx 取消后立即收尾。
+func TestRunKeepaliveDedicatedDelayAndAsyncBatch(t *testing.T) {
+	var timesMu sync.Mutex
+	var refreshTimes []time.Time
+	firstDone := make(chan struct{})
+	var firstOnce sync.Once
+	c := newSchedCounter()
+	c.respond = func(w http.ResponseWriter, r *http.Request, path string) bool {
+		if strings.HasSuffix(path, "/token/refresh") {
+			timesMu.Lock()
+			refreshTimes = append(refreshTimes, time.Now())
+			timesMu.Unlock()
+			firstOnce.Do(func() { close(firstDone) })
+			w.Write([]byte(`{"code":0,"data":{"accessToken":"new","expiresIn":3600}}`))
+			return true
+		}
+		return false
+	}
+	srv := c.server(t)
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u1", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 1})
+	p.Add(&auth.Auth{UID: "u2", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 1})
+	s := schedWithPool(srv, p, Config{
+		TaskPacing: TaskPacing{
+			Configured:            true,
+			AccountDelay:          5 * time.Millisecond,
+			AccountJitter:         0,
+			KeepaliveAccountDelay: 60 * time.Millisecond,
+		},
+	})
+
+	// 1. 同步 RunKeepaliveNow 走 KeepaliveAccountDelay（>= 50ms，明显大于通用 AccountDelay 5ms）。
+	s.RunKeepaliveNow()
+	timesMu.Lock()
+	if len(refreshTimes) != 2 {
+		timesMu.Unlock()
+		t.Fatalf("应刷新 2 个账号，实际 %d", len(refreshTimes))
+	}
+	gap := refreshTimes[1].Sub(refreshTimes[0])
+	timesMu.Unlock()
+	if gap < 45*time.Millisecond {
+		t.Fatalf("保活账号间隔应遵循 KeepaliveAccountDelay (~60ms)，实际 %v", gap)
+	}
+
+	// 2. 设大间隔后，runBatch 立即返回不阻塞整点槽位；同时期间二次触发会被防重入跳过，ctx 取消立即收尾。
+	firstDone = make(chan struct{})
+	firstOnce = sync.Once{}
+	s.SetTaskPacing(TaskPacing{
+		Configured:            true,
+		AccountDelay:          0,
+		KeepaliveAccountDelay: time.Hour,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	start := time.Now()
+	s.runBatch(ctx, []taskKind{taskKeepalive})
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		cancel()
+		t.Fatalf("启用保活专用大间隔后 runBatch 不应阻塞，耗时 %v", elapsed)
+	}
+	select {
+	case <-firstDone:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("异步保活未启动首个账号刷新")
+	}
+	beforeDup := c.count("/token/refresh")
+	s.RunKeepaliveNow() // 上一轮仍在等待第二个账号，应直接跳过
+	if got := c.count("/token/refresh"); got != beforeDup {
+		cancel()
+		t.Fatalf("保活进行中重复触发应跳过，got=%d before=%d", got, beforeDup)
+	}
+	cancel()
+	waitDone := make(chan struct{})
+	go func() {
+		s.asyncWG.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ctx 取消后异步保活未立即收尾")
+	}
+}
+
 // TestRunActivityCancelBetweenAccounts ctx 在账号间取消：立即放弃剩余账号。
 func TestRunActivityCancelBetweenAccounts(t *testing.T) {
 	old := activityAccountDelay

@@ -24,11 +24,12 @@ import (
 // TaskPacing 后台任务节流与随机抖动配置：
 // Configured=true 时严格按字段生效（允许显式设为 0 关闭）；Configured=false（零值/单测）回落内置包级默认变量且不附加随机抖动。
 type TaskPacing struct {
-	Configured    bool          // true = 启用配置值；false = 回落包级默认
-	SlotJitter    time.Duration // 整点/周期任务启动随机延迟上限（0 = 准点）
-	KindStagger   time.Duration // 同槽位多类任务错峰基础间隔（0 = 不错峰）
-	AccountDelay  time.Duration // 后台任务账号间基础间隔（0 = 不额外等待）
-	AccountJitter time.Duration // 后台任务账号间随机附加间隔上限（0 = 固定间隔）
+	Configured            bool          // true = 启用配置值；false = 回落包级默认
+	SlotJitter            time.Duration // 整点/周期任务启动随机延迟上限（0 = 准点）
+	KindStagger           time.Duration // 同槽位多类任务错峰基础间隔（0 = 不错峰）
+	AccountDelay          time.Duration // 后台任务账号间基础间隔（0 = 不额外等待）
+	AccountJitter         time.Duration // 后台任务账号间随机附加间隔上限（0 = 固定间隔）
+	KeepaliveAccountDelay time.Duration // Token 保活专用账号间大间隔（0 = 沿用 AccountDelay；>0 时按此基础间隔 + AccountJitter 错峰且不阻塞整点槽位）
 }
 
 // Config 调度器依赖。
@@ -125,6 +126,8 @@ type Scheduler struct {
 	livenessInterval  atomic.Int64
 	rearmLiveness     chan struct{}
 	livenessRunning   atomic.Bool
+	keepaliveRunning  atomic.Bool
+	asyncWG           sync.WaitGroup
 }
 
 // New 构建。
@@ -234,6 +237,7 @@ func (s *Scheduler) SetTaskPacing(p TaskPacing) {
 	p.KindStagger = max(p.KindStagger, 0)
 	p.AccountDelay = max(p.AccountDelay, 0)
 	p.AccountJitter = max(p.AccountJitter, 0)
+	p.KeepaliveAccountDelay = max(p.KeepaliveAccountDelay, 0)
 	s.schedMu.Lock()
 	s.cfg.TaskPacing = p
 	s.schedMu.Unlock()
@@ -310,6 +314,23 @@ func (s *Scheduler) accountGapDelay(fallback time.Duration) time.Duration {
 
 func (s *Scheduler) sleepAccountGap(ctx context.Context, fallback time.Duration) bool {
 	return sleepCtx(ctx, s.accountGapDelay(fallback))
+}
+
+func (s *Scheduler) hasDedicatedKeepaliveDelay() bool {
+	s.schedMu.Lock()
+	p := s.cfg.TaskPacing
+	s.schedMu.Unlock()
+	return p.Configured && p.KeepaliveAccountDelay > 0
+}
+
+func (s *Scheduler) keepaliveGapDelay() time.Duration {
+	s.schedMu.Lock()
+	p := s.cfg.TaskPacing
+	s.schedMu.Unlock()
+	if p.Configured && p.KeepaliveAccountDelay > 0 {
+		return p.KeepaliveAccountDelay + s.randomDuration(p.AccountJitter)
+	}
+	return s.accountGapDelay(keepaliveAccountDelay)
 }
 
 // SleepAccountGap 按当前 TaskPacing（或未配置时的 fallback）在账号间休眠；ctx 取消立即返回 false。
@@ -573,6 +594,7 @@ func (s *Scheduler) cappedSlotJitter(planned, firedAt time.Time) time.Duration {
 // Run 主循环，阻塞直到 ctx 取消。
 // Reconfigure 触发 rearmSchedule 时提前唤醒重算（新时点/开关立即生效）。
 func (s *Scheduler) Run(ctx context.Context) {
+	defer s.asyncWG.Wait()
 	cursor := schedNow()
 	spillover := false
 	for {
@@ -727,7 +749,17 @@ func (s *Scheduler) runBatch(ctx context.Context, kinds []taskKind) {
 			case taskActivity:
 				s.runActivity(ctx)
 			case taskKeepalive:
-				s.runKeepalive(ctx, false)
+				if s.hasDedicatedKeepaliveDelay() {
+					// 保活启用独立大间隔错峰（如 3m–5m）时脱离整点槽位异步跑，避免多账号慢速续期
+					// 阻塞后续整点的夜猫子 / 成长任务；退出前仍由 asyncWG 等待收尾。
+					s.asyncWG.Add(1)
+					go func() {
+						defer s.asyncWG.Done()
+						s.runKeepalive(ctx, false)
+					}()
+				} else {
+					s.runKeepalive(ctx, false)
+				}
 			case taskBlackcat:
 				s.runBlackcat(ctx)
 			case taskGrowth:
@@ -952,6 +984,11 @@ func (s *Scheduler) RunKeepaliveNow() {
 // 重试严格限定在安全窗口内：429 最多重试 2 次、发包前网络错最多补打 1 次，绝不对 5xx/发包后超时/12153/RouteError 重放旧 RT，
 // 且每次重试前记录首次失败原因，避免掩盖现场。
 func (s *Scheduler) runKeepalive(ctx context.Context, force bool) {
+	if !s.keepaliveRunning.CompareAndSwap(false, true) {
+		log.Printf("keepalive: 上一轮保活仍在进行中，跳过本次触发")
+		return
+	}
+	defer s.keepaliveRunning.Store(false)
 	first := true
 	includeDisabled := s.includeDisabledInTasks()
 	renewBefore := s.KeepaliveRenewBefore()
@@ -975,7 +1012,7 @@ func (s *Scheduler) runKeepalive(ctx context.Context, force bool) {
 			continue
 		}
 		if !first {
-			if !s.sleepAccountGap(ctx, keepaliveAccountDelay) {
+			if !sleepCtx(ctx, s.keepaliveGapDelay()) {
 				return
 			}
 		}

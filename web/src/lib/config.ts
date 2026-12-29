@@ -103,6 +103,8 @@ export const CONFIG_TABS: ConfigTab[] = [
           hours('keepalive_hours', 'keepalive_hours', '保活时点', '22'),
           duration('keepalive_renew_before', ['schedule', 'keepalive_renew_before'], '提前续期窗口', '168h',
             '定时保活仅刷新距过期不足此时长（或无到期时间）的账号，避免对 30 天令牌每天重复轮换；0 = 每次定时保活全量刷新。手动「全部保活」始终全量刷新'),
+          duration('keepalive_account_delay', ['schedule', 'keepalive_account_delay'], '保活账号间大间隔', '0',
+            '大号池建议设为 3m–5m，让各账号错开续期避免同秒轮换 RT（且脱离整点槽位异步跑，不阻塞其他定时任务）；0 = 沿用下方通用账号间基础间隔'),
         ],
       },
       {

@@ -441,7 +441,7 @@ func TestSaveConfig(t *testing.T) {
   "features": {"sanitize_blacklist_fingerprints": true},
   "logging": {"request_client_info": true},
   "pool": {"cross_realm": true, "credit_floor": 9, "expiring_soon": "30m"},
-  "schedule": {"keepalive_renew_before": "72h", "task_slot_jitter": "8m", "task_kind_stagger": "15s", "task_account_delay": "4s", "task_account_jitter": "6s"},
+  "schedule": {"keepalive_renew_before": "72h", "keepalive_account_delay": "3m", "task_slot_jitter": "8m", "task_kind_stagger": "15s", "task_account_delay": "4s", "task_account_jitter": "6s"},
   "panel": {"update_check": true, "update_channel": "prerelease", "announcements": true},
   "upstream": {"timeout_seconds": 45, "model_optimization": true},
   "model_routes": [
@@ -514,11 +514,12 @@ func TestSaveConfig(t *testing.T) {
 			t.Fatalf("保活提前续期窗口未热更新: %v", sch.KeepaliveRenewBefore())
 		}
 		wantPacing := scheduler.TaskPacing{
-			Configured:    true,
-			SlotJitter:    8 * time.Minute,
-			KindStagger:   15 * time.Second,
-			AccountDelay:  4 * time.Second,
-			AccountJitter: 6 * time.Second,
+			Configured:            true,
+			SlotJitter:            8 * time.Minute,
+			KindStagger:           15 * time.Second,
+			AccountDelay:          4 * time.Second,
+			AccountJitter:         6 * time.Second,
+			KeepaliveAccountDelay: 3 * time.Minute,
 		}
 		if gotPacing := sch.TaskPacing(); gotPacing != wantPacing {
 			t.Fatalf("后台任务节流未热更新: got=%+v want=%+v", gotPacing, wantPacing)

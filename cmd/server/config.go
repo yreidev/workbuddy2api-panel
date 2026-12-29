@@ -199,6 +199,10 @@ type Config struct {
 		// （或无到期时间）的账号，避免对 30 天有效期的 token 每天强制轮换；"0" = 每次定时保活都全量强制刷新。
 		// 面板手动「全部保活」不受此窗口限制。热生效。
 		KeepaliveRenewBefore string `json:"keepalive_renew_before"`
+		// KeepaliveAccountDelay Token 保活专用账号间大间隔（默认 "0" = 沿用 task_account_delay）：
+		// 大号池可单独设为 "3m" / "5m"，在账号间按此基础间隔 + task_account_jitter 错开续期，避免多号同秒
+		// 轮换 refreshToken 产生同相位关联，且脱离整点槽位异步跑、不阻塞后续定时任务。热生效。
+		KeepaliveAccountDelay string `json:"keepalive_account_delay"`
 
 		// 后台任务节流与随机抖动（全部热生效）：
 		//   - TaskSlotJitter：整点任务启动随机延迟上限（默认 "5m"，上限 "55m"，"0" = 准点）；余额刷新/定时测活每轮也叠加不超过自身间隔的随机抖动。
@@ -356,6 +360,7 @@ type Config struct {
 	LivenessInterval         time.Duration `json:"-"` // 定时测活间隔；0 = 关闭（liveness_enabled=false）
 	SessionHeartbeatInterval time.Duration `json:"-"` // 桌面端会话心跳间隔；0 = 关闭（session_heartbeat_enabled=false）
 	KeepaliveRenewBeforeDur  time.Duration `json:"-"` // 定时保活提前续期窗口；0 = 每次全量强制刷新
+	KeepaliveAccountDelayDur time.Duration `json:"-"` // Token 保活专用账号间大间隔；0 = 沿用 task_account_delay
 	TaskSlotJitterDur        time.Duration `json:"-"` // 整点与周期任务随机启动抖动上限
 	TaskKindStaggerDur       time.Duration `json:"-"` // 同槽位多类任务错峰基础间隔
 	TaskAccountDelayDur      time.Duration `json:"-"` // 后台任务账号间基础间隔
@@ -422,6 +427,7 @@ func Default() *Config {
 	c.Schedule.SessionHeartbeatEnabled = true
 	c.Schedule.SessionHeartbeatMinutes = 30
 	c.Schedule.KeepaliveRenewBefore = "168h"
+	c.Schedule.KeepaliveAccountDelay = "0"
 	c.Schedule.TaskSlotJitter = "5m"
 	c.Schedule.TaskKindStagger = "10s"
 	c.Schedule.TaskAccountDelay = "2s"
@@ -849,6 +855,7 @@ func (c *Config) normalize() error {
 		field string
 	}{
 		{&c.Schedule.KeepaliveRenewBefore, &c.KeepaliveRenewBeforeDur, "168h", "schedule.keepalive_renew_before"},
+		{&c.Schedule.KeepaliveAccountDelay, &c.KeepaliveAccountDelayDur, "0", "schedule.keepalive_account_delay"},
 		{&c.Schedule.TaskSlotJitter, &c.TaskSlotJitterDur, "5m", "schedule.task_slot_jitter"},
 		{&c.Schedule.TaskKindStagger, &c.TaskKindStaggerDur, "10s", "schedule.task_kind_stagger"},
 		{&c.Schedule.TaskAccountDelay, &c.TaskAccountDelayDur, "2s", "schedule.task_account_delay"},
