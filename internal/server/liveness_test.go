@@ -33,6 +33,7 @@ type livenessUpstream struct {
 	hosts       []string
 	models      []string
 	maxTokens   []float64
+	userPrompts []string
 	fail        map[string]bool // 这些令牌的对话回 429 限流
 	forbid      map[string]bool // 这些模型的对话回 400 11158（这类账号不能用）
 	catalogFail bool
@@ -59,15 +60,26 @@ func (u *livenessUpstream) client() *upstream.Client {
 			var req struct {
 				Model     string  `json:"model"`
 				MaxTokens float64 `json:"max_tokens"`
+				Messages  []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
 			}
 			b, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(b, &req)
+			userMsg := ""
+			for _, m := range req.Messages {
+				if m.Role == "user" {
+					userMsg = m.Content
+				}
+			}
 			authz := r.Header.Get("Authorization")
 			u.mu.Lock()
 			u.tokens = append(u.tokens, authz)
 			u.hosts = append(u.hosts, r.URL.Host)
 			u.models = append(u.models, req.Model)
 			u.maxTokens = append(u.maxTokens, req.MaxTokens)
+			u.userPrompts = append(u.userPrompts, userMsg)
 			fail, forbid := u.fail[authz], u.forbid[req.Model]
 			u.mu.Unlock()
 			if fail {
@@ -137,6 +149,16 @@ func TestTestAccountRecovers(t *testing.T) {
 	tokens, hosts, models := fake.calls()
 	if len(tokens) != 1 || tokens[0] != "Bearer at1" || hosts[0] != "cn.fake" || models[0] != "m-cheap" || fake.maxTokens[0] != livenessMaxTokens {
 		t.Fatalf("对话请求: tokens=%v hosts=%v models=%v max_tokens=%v", tokens, hosts, models, fake.maxTokens)
+	}
+	validPrompt := false
+	for _, p := range livenessPrompts {
+		if len(fake.userPrompts) == 1 && fake.userPrompts[0] == p {
+			validPrompt = true
+			break
+		}
+	}
+	if !validPrompt {
+		t.Fatalf("测活用户消息 = %v，应来自 livenessPrompts", fake.userPrompts)
 	}
 	st, _ := p.Status("u1")
 	if st.Cooling || st.Reason != "" || time.Now().Before(st.BreakerUntil) || st.InFlight != 0 {

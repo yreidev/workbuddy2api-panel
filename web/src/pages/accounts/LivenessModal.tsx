@@ -135,8 +135,8 @@ export function BatchLivenessModal({ open, mode, accounts, busy = false, onClose
   const title = mode === 'all' ? '全部测活' : '批量测活'
   const countLabel = mode === 'all' ? (accounts.length > 0 ? `${accounts.length} 个号` : '') : `已选 ${accounts.length} 个号`
   const subtitle = mode === 'all'
-    ? '后台同时测 2 个号，测所有未人工禁用且未被代理池拦着的账号，给每个号发一条「hi」，结果会显示在各号卡片上（可能扣一点积分）。'
-    : '后台同时测 2 个号，测选中的账号（人工禁用的也会测，被代理池拦着的跳过），给每个号发一条「hi」，结果会显示在各号卡片上（可能扣一点积分）。'
+    ? '后台逐个串行错峰测活，测所有未人工禁用且未被代理池拦着的账号，发一条简短对话并显示在各号卡片上（可能扣一点积分；国内版大号池频繁全量测活易触发风控，建议按需单测）。'
+    : '后台逐个串行错峰测活，测选中的账号（人工禁用的也会测，被代理池拦着的跳过），发一条简短对话并显示在各号卡片上（可能扣一点积分）。'
 
   return (
     <Modal.Backdrop isOpen={open} onOpenChange={(v) => { if (!v && !busy) onClose() }}>

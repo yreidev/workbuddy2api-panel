@@ -24,8 +24,9 @@ import (
 // 返回结果和上游回复的文字。号不存在、挑不出模型返回 error，上游的失败写在结果里。
 type LivenessFunc func(ctx context.Context, uid, model string, scheduled bool) (pool.LivenessResult, string, error)
 
-// livenessAllConcurrency 全部测活同时测几个号。定时测活一个一个来，要测的号本来就少。
-const livenessAllConcurrency = 2
+// livenessAllConcurrency 全部测活与批量测活的并发上限。
+// 改为串行（1）并叠加账号间随机错峰，避免大号池短时间内多号同出口并发探活触发风控。
+const livenessAllConcurrency = 1
 
 var (
 	// ErrLivenessBusy 已有一批测活在跑（全部测活或定时测活）。
@@ -63,8 +64,8 @@ func (s *Scheduler) TestAccount(ctx context.Context, uid, model string) (pool.Li
 	return fn(ctx, uid, model, false)
 }
 
-// StartLivenessAll 面板「全部测活」：后台测所有没被人工禁用、没被代理池拦着的号（暂停选号、网关自动禁用的也测），
-// model 为空时按各号最便宜的可用模型测，非空时整批统一用该模型测；同时测 livenessAllConcurrency 个，
+// StartLivenessAll 面板「全部测活」：后台逐个串行错峰测所有没被人工禁用、没被代理池拦着的号
+// （暂停选号、网关自动禁用的也测），model 为空时按各号最便宜的可用模型测，非空时整批统一用该模型测；
 // 结果记在各号的「上次测活」里。返回要测的号数。
 func (s *Scheduler) StartLivenessAll(model string) (int, error) {
 	return s.startLivenessBatch("全部测活", model, func(st pool.Status) bool {
@@ -72,9 +73,9 @@ func (s *Scheduler) StartLivenessAll(model string) (int, error) {
 	})
 }
 
-// StartLivenessFor 面板多选后的「测活」：后台测选中的号，人工禁用的也测（是使用者自己挑的），代理池拦着的
-// 跳过，不在池里的 uid 不管。model 为空时按各号最便宜模型测，非空时整批统一用该模型测；并发和结果记法同全部测活，
-// 和它、定时测活共用「同时只跑一批」。返回要测的号数。
+// StartLivenessFor 面板多选后的「测活」：后台逐个串行错峰测选中的号，人工禁用的也测（是使用者自己挑的），
+// 代理池拦着的跳过，不在池里的 uid 不管。model 为空时按各号最便宜模型测，非空时整批统一用该模型测；
+// 节流和结果记法同全部测活，和它、定时测活共用「同时只跑一批」。返回要测的号数。
 func (s *Scheduler) StartLivenessFor(uids []string, model string) (int, error) {
 	want := make(map[string]bool, len(uids))
 	for _, uid := range uids {
@@ -101,7 +102,9 @@ func (s *Scheduler) startLivenessBatch(kind, model string, pick func(pool.Status
 	}
 	go func() {
 		defer s.livenessRunning.Store(false)
-		runLiveness(context.Background(), fn, uids, model, livenessAllConcurrency, kind, false, nil)
+		runLiveness(context.Background(), fn, uids, model, livenessAllConcurrency, kind, false, func(c context.Context) bool {
+			return s.sleepAccountGap(c, 0)
+		})
 	}()
 	return len(uids), nil
 }

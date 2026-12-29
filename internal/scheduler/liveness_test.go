@@ -121,7 +121,7 @@ func TestStartLivenessAll(t *testing.T) {
 	if _, err := s.StartLivenessAll(""); !errors.Is(err, ErrLivenessBusy) {
 		t.Fatalf("跑的时候再点应回 ErrLivenessBusy，got %v", err)
 	}
-	waitUntil(t, "并发测两个号", func() bool { return len(rec.snapshot()) == livenessAllConcurrency })
+	waitUntil(t, "串行测第一个号", func() bool { return len(rec.snapshot()) == livenessAllConcurrency })
 	s.RunLivenessNow() // 有一批在跑：定时测活跳过
 	close(gate)
 	waitUntil(t, "全部测活结束", func() bool { return strings.Contains(logs.String(), "全部测活结束") })
@@ -207,6 +207,57 @@ func TestStartLivenessWithModel(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("日志缺 %q:\n%s", want, out)
 		}
+	}
+}
+
+// TestStartLivenessAllSerialAndPaced 全部测活串行执行且按 TaskPacing 在账号间错峰休眠。
+func TestStartLivenessAllSerialAndPaced(t *testing.T) {
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "a"})
+	p.Add(&auth.Auth{UID: "b"})
+	p.Add(&auth.Auth{UID: "c"})
+
+	var mu sync.Mutex
+	var inFlight, maxInFlight int
+	var starts []time.Time
+	s := New(Config{
+		Pool: p,
+		TaskPacing: TaskPacing{
+			Configured:   true,
+			AccountDelay: 25 * time.Millisecond,
+		},
+	})
+	s.SetLiveness(func(_ context.Context, _ string, _ string, _ bool) (pool.LivenessResult, string, error) {
+		mu.Lock()
+		inFlight++
+		if inFlight > maxInFlight {
+			maxInFlight = inFlight
+		}
+		starts = append(starts, time.Now())
+		mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		return pool.LivenessResult{OK: true}, "ok", nil
+	})
+
+	n, err := s.StartLivenessAll("")
+	if err != nil || n != 3 {
+		t.Fatalf("StartLivenessAll = %d, %v", n, err)
+	}
+	waitUntil(t, "全部测活跑完", func() bool { return !s.livenessRunning.Load() })
+
+	mu.Lock()
+	defer mu.Unlock()
+	if maxInFlight != 1 {
+		t.Fatalf("maxInFlight = %d，全部测活必须串行（1）", maxInFlight)
+	}
+	if len(starts) != 3 {
+		t.Fatalf("starts = %d，want 3", len(starts))
+	}
+	if gap := starts[2].Sub(starts[0]); gap < 45*time.Millisecond {
+		t.Fatalf("3 个号总跨度 %v 过短，未按 TaskPacing.AccountDelay 账号间错峰", gap)
 	}
 }
 
