@@ -8,6 +8,22 @@
 
 条目按「新增 / 变更 / 弃用 / 移除 / 修复 / 安全」分组。面板的更新提醒读的就是这份文件，发版规则见[发版与版本号](releasing.md)。
 
+## [1.16.2-beta.16] - 2026-12-29
+
+预发布测试版，在 `1.16.2-beta.15` 的基础上围绕国内版大号池防风控与跨平台外部设备令牌（`X-Device-Token`）供票补齐五项改进：新增官方核对的 Windows x64 设备画像与供票平台自动跟随、国际版与国内版全局外部令牌严格隔离、零解密解析 `v3:` 外层签发时刻与超期硬作废、保活专用账号间大间隔错峰，以及批量测活串行错峰与多行上游报错单行压缩（[#38](https://github.com/yreidev/workbuddy2api-panel/issues/38)、[#47](https://github.com/yreidev/workbuddy2api-panel/issues/47)）。本版包含未经真实 Windows / Wine 供票环境在线回归的 Windows 设备画像改动，按规范先发预发布版供 `prerelease` 通道验证；向下兼容 `1.16.1` 与此前 `1.16.2-beta.*`，默认配置行为不变，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.2-beta.16`（`linux/amd64` 与 `linux/arm64`），固定下载链接与 `latest` 仍指向 `1.16.1`；面板更新通道为 `prerelease` 时可检测并一键更新本版本。
+
+### 新增
+
+- **支持 Windows x64 设备画像与外部供票平台自动跟随**：对照官方 Windows `5.13.2.46730741` 安装包新增热生效配置 `upstream.device_platform`（`macos` 默认／`windows`，支持环境变量 `WB2A_DEVICE_PLATFORM`，面板「配置 → 上游与高级 → 出站请求」即时切换），同步对齐 `X-Client-Platform`、`X-Stainless-OS` / `Arch`、`X-Client-Platform-Version`、`DESKTOP-` / `LAPTOP-` 设备名、Windows 硬件规格上报与官网网页 UA；外部推送 API（JSON `platform` 字段或可选请求头 `X-Device-Platform`）与 JSON 令牌文件（`{"token":"v3:...","platform":"windows|macos"}`）显式声明平台时按账号自动跟随切换画像（Windows 画像在真实 Windows / Wine 供票下的防风控效果尚待社区实测，未确认），详见[外部设备令牌接入](device-token.md)与[官方客户端对照](official-client.md#设备与平台)。
+- **零解密解析 `v3:` 令牌签发时刻／离线降级态与超期硬作废开关**：仅读取 `v3:` 外层未加密前 9 字节提取真实签发时刻（`issued_at`）与离线降级态（`downgraded`，`0x01`），绝不触碰密钥或密文；新增热生效配置 `upstream.device_token_max_age`（默认 `0` 关闭，支持环境变量 `WB2A_DEVICE_TOKEN_MAX_AGE`，面板「配置 → 上游与高级 → 出站请求」可配），设为大于 `0`（如 `5m`）后对签发或更新时间超期的令牌直接硬作废停发（宁缺毋滥，绝不回落更旧静态缓存）；面板状态卡、账号详情与添加账号弹窗同步展示签发时刻、离线降级、超期停发与跨平台画像提示，详见[外部设备令牌接入](device-token.md)与[配置](configuration.md#上游)。
+- **保活支持专用账号间大间隔错峰且不阻塞整点槽位**：新增热生效配置 `schedule.keepalive_account_delay`（默认 `0` 沿用 `task_account_delay`，大号池可按需设为 `3m`–`5m`，面板「配置 → 定时任务 → Token 保活」可配），在保活账号间按该基础间隔加随机抖动错开续期以避免多号同秒轮换 RT；启用专用大间隔时整点保活脱离槽位异步运行、不耽误后续夜猫子与成长任务，并带防重入保护（[#47](https://github.com/yreidev/workbuddy2api-panel/issues/47)），详见[配置](configuration.md#定时任务)。
+
+### 修复
+
+- **批量／全部测活改为串行错峰并轻度随机化探活短语**：全部测活与多选批量测活由并发 2、零停顿改为单并发串行并复用 `schedule.task_account_delay` / `task_account_jitter` 错峰等待，探活词改为从简短日常问候中随机挑选（仍限 `max_tokens=16`），降低大号池短时间同模集中探活触发会话吊销的风险，详见[管理面板](panel.md#测活)。
+- **国际版账号与登录彻底隔离国内版全局外部设备令牌**：国际版（`realm=global`）账号与国际版 OAuth 登录不再继承单文件 `upstream.device_token_file`、目录 `default.txt`、全局 HTTP 推送或静态 `upstream.device_token`，避免将国内版 `X-Device-Token` 混发至 `www.workbuddy.ai`；仅显式按号推送、按号目录 `<uid>.txt`、账号凭证 `device_token` 或命令行登录环境变量仍正常放行，详见[外部设备令牌接入](device-token.md#四解析优先级与发送范围)。
+- **上游多行错误正文压成单行输出**：折叠 APISIX / openresty 401 与 5xx 等多行 HTML 错误页中的换行与多余空白后再截断，避免运行日志把单条上游报错拆散成多条错序片段。
+
 ## [1.16.2-beta.15] - 2026-12-28
 
 预发布测试版，在 `1.16.2-beta.14` 的基础上新增全局 `/v1/models` 展示白名单模式与面板可视化开关，并为 `/v1/models` 补齐面向第三方配置切换工具的标准 `meta` 对象与多平台元数据（[#40](https://github.com/yreidev/workbuddy2api-panel/issues/40)）；同步记录 `1.16.2-beta.14` 在真实线上账号上的两域全链路回归结果。向下兼容 `1.16.1` 与此前 `1.16.2-beta.*`，升级后不用改配置，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.2-beta.15`（`linux/amd64` 与 `linux/arm64`），固定下载链接与 `latest` 仍指向 `1.16.1`；面板更新通道为 `prerelease` 时可检测并一键更新本版本。
