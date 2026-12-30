@@ -34,12 +34,12 @@ export function ModelLocks({ rows, now }: { rows: ModelLockRow[]; now: number })
                 <Table.Column className="whitespace-nowrap text-right">锁定账号</Table.Column>
                 <Table.Column className="whitespace-nowrap text-right">最早解锁</Table.Column>
                 <Table.Column className="whitespace-nowrap text-right">全池解锁</Table.Column>
+                <Table.Column className="whitespace-nowrap text-right">上游重置</Table.Column>
                 <Table.Column>原因</Table.Column>
               </Table.Header>
               <Table.Body>
                 {rows.map((r) => {
                   const st = lockState(r.state)
-                  const hasReset = !!r.reset_at
                   return (
                     <Table.Row key={r.realm + ':' + r.model} id={r.realm + ':' + r.model}>
                       <Table.Cell><span className="break-all font-mono">{r.model}</span></Table.Cell>
@@ -47,8 +47,9 @@ export function ModelLocks({ rows, now }: { rows: ModelLockRow[]; now: number })
                       <Table.Cell><Chip size="sm" variant="soft" color={st.color}>{st.label}</Chip></Table.Cell>
                       <Table.Cell className="whitespace-nowrap text-right font-mono tabular-nums">{r.servable || 0} / {r.total || 0}</Table.Cell>
                       <Table.Cell className="text-right font-mono tabular-nums">{r.locked || 0}</Table.Cell>
-                      <Table.Cell className="whitespace-nowrap text-right font-mono tabular-nums">{hasReset ? lockReset(r.reset_at, now) : lockLeft(earliestUnlock(r), now)}</Table.Cell>
-                      <Table.Cell className="whitespace-nowrap text-right font-mono tabular-nums">{hasReset ? lockReset(r.fully_unlock_at, now) : lockLeft(r.fully_unlock_at, now)}</Table.Cell>
+                      <Table.Cell className="whitespace-nowrap text-right font-mono tabular-nums">{lockLeft(earliestUnlock(r), now)}</Table.Cell>
+                      <Table.Cell className="whitespace-nowrap text-right font-mono tabular-nums">{lockLeft(r.fully_unlock_at, now)}</Table.Cell>
+                      <Table.Cell className="whitespace-nowrap text-right font-mono tabular-nums">{r.reset_at ? lockReset(r.reset_at, now) : '—'}</Table.Cell>
                       <Table.Cell>
                         {r.reason ? <Hint tip={r.reason} className="line-clamp-2 max-w-72 break-all text-xs text-muted">{r.reason}</Hint> : <span className="text-muted">—</span>}
                       </Table.Cell>
@@ -63,7 +64,6 @@ export function ModelLocks({ rows, now }: { rows: ModelLockRow[]; now: number })
         <ul className="flex flex-col gap-2">
           {rows.map((r) => {
             const st = lockState(r.state)
-            const hasReset = !!r.reset_at
             return (
               <Surface<'li'> key={r.realm + ':' + r.model} variant="secondary" render={(props) => <li {...props} />} className="flex flex-col gap-1 rounded-xl px-3 py-2 text-sm">
                 <div className="flex items-start justify-between gap-2">
@@ -74,9 +74,8 @@ export function ModelLocks({ rows, now }: { rows: ModelLockRow[]; now: number })
                   {realmLabel(r.realm)} · 可选 {r.servable || 0} / {r.total || 0} · 锁定 {r.locked || 0} 个号
                 </div>
                 <div className="text-xs tabular-nums">
-                  {hasReset
-                    ? '最早 ' + lockReset(r.reset_at, now) + ' · 全池 ' + lockReset(r.fully_unlock_at, now)
-                    : '最早 ' + lockLeft(earliestUnlock(r), now) + ' 后解锁 · 全池 ' + lockLeft(r.fully_unlock_at, now) + ' 后解锁'}
+                  {'最早 ' + lockLeft(earliestUnlock(r), now) + ' 后解锁 · 全池 ' + lockLeft(r.fully_unlock_at, now) + ' 后解锁'}
+                  {r.reset_at ? ' · ' + lockReset(r.reset_at, now) : ''}
                 </div>
                 {r.reason && <div className="break-all text-xs text-muted">{r.reason}</div>}
               </Surface>

@@ -154,7 +154,7 @@ export function CreditsCell({ a, poolMax, now }: { a: Account; poolMax: number; 
     : a.enterprise
       ? '企业版：剩余额度 / 分配额度（按周期重置）'
       : est != null && Math.abs(est - (a.credits ?? 0)) >= 0.005
-        ? '本地实时估算（最近余额查询 ' + a.credits + '）'
+        ? '本地实时估算'
         : undefined
   return (
     <Hint tip={tip} className="flex min-w-28 flex-col gap-1">

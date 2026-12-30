@@ -10,11 +10,11 @@ import {
   Button, Card, Checkbox, Chip, Dropdown, Label, ListBox, Select, Table, ToggleButton, ToggleButtonGroup, useMediaQuery, type Selection, type SortDescriptor,
 } from '@heroui/react'
 import {
-  accountHealth, accountName, activeRateLimits, CARD_SORT_OPTIONS, cardSortKey, filterAccounts, MANUAL_DISABLE_REASON, parseCardSort, poolCredits, sortAccounts,
+  accountHealth, accountName, activeRateLimits, CARD_SORT_OPTIONS, cardSortKey, filterAccounts, fmtCredits2, MANUAL_DISABLE_REASON, parseCardSort, poolCredits, sortAccounts,
   summarizeAccountStates, type AccountSortKey, type RealmSummary, type StatusFilter,
 } from '../../lib/accounts'
 import { post } from '../../lib/api'
-import { ago, fmtTok } from '../../lib/format'
+import { ago } from '../../lib/format'
 import { toastError, useNow, usePagedList, useStartedToast, useStoredChoice } from '../../lib/hooks'
 import { useGroups } from '../../lib/queries'
 import type { Account, Overview, ProxyAccount } from '../../lib/types'
@@ -256,7 +256,7 @@ export function WorkBuddyAccounts({ filterKey, data, fetchedAt, status: controll
               { id: 'global' as const, label: '国际版', stat: realmSummary.global },
             ]).map(({ id, label, stat }) => {
               const active = region === id
-              const quota = stat.creditsTotal > 0 ? `${fmtTok(stat.remain)} / ${fmtTok(stat.creditsTotal)}` : fmtTok(stat.remain)
+              const quota = stat.creditsTotal > 0 ? `${fmtCredits2(stat.remain)} / ${fmtCredits2(stat.creditsTotal)}` : fmtCredits2(stat.remain)
               return (
                 <button
                   key={id}
