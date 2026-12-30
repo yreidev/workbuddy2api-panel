@@ -1429,12 +1429,16 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 			if fail.dead && adoptNewerTokensFromDisk(a) {
 				// 另一进程已把新 RT 写入磁盘：dead 记录不再适用，清掉后继续正常刷新流程。
 				c.refreshMu.Lock()
-				delete(c.refresh401Fail, key)
+				if stored, ok := c.refresh401Fail[key]; ok && stored.rt == fail.rt {
+					delete(c.refresh401Fail, key)
+				}
 				c.refreshMu.Unlock()
 			} else if fail.dead && strings.TrimSpace(a.RefreshTokenValue()) != fail.rt {
 				// 并发调用已采纳新 RT（adopt 因磁盘与内存已相同而返回 false）：旧 dead 记录不再适用于当前 RT。
 				c.refreshMu.Lock()
-				delete(c.refresh401Fail, key)
+				if stored, ok := c.refresh401Fail[key]; ok && stored.rt == fail.rt {
+					delete(c.refresh401Fail, key)
+				}
 				c.refreshMu.Unlock()
 			} else {
 				return false, fail.err
