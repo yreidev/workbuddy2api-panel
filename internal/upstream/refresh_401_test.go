@@ -473,3 +473,106 @@ func TestRefreshAfter401FreshTokenConcurrent401DoesNotReRotate(t *testing.T) {
 		t.Fatalf("after rejected confirmed, old-token should also skip retry: ok=%v err=%v", okLateAfterReject, err)
 	}
 }
+
+// TestRefreshAfter401RevokedPermanentAcrossCooldownAndCatalogs 验证 Issue #53 核心上游修复：
+//  1. /v3/config、企业模型目录与国际版目录遇到 401 -> 刷新返回 12153 时直接透出 ErrSessionDead；
+//  2. 对明确 12153 吊销的同一个 RefreshToken，即使超过 refreshAfter401Cooldown 仍永久阻断自动按需刷新，
+//     直到换发新 RT；
+//  3. 国际版单号 12153 不污染 global 域 5min 负缓存，换健康账号立即可拉到目录。
+func TestRefreshAfter401RevokedPermanentAcrossCooldownAndCatalogs(t *testing.T) {
+	origCooldown := refreshAfter401Cooldown
+	refreshAfter401Cooldown = 10 * time.Millisecond
+	t.Cleanup(func() { refreshAfter401Cooldown = origCooldown })
+
+	var refreshDeadCalls, refreshEntDeadCalls, refreshGlobalDeadCalls atomic.Int32
+	f := newUpFake(t)
+	f.onFunc(http.MethodPost, "/v2/plugin/auth/token/refresh", func(r *upReq) (*http.Response, error) {
+		switch r.header.Get("X-Refresh-Token") {
+		case "rt-cn-dead":
+			refreshDeadCalls.Add(1)
+			return jsonResp(401, `{"code":12153,"msg":"invalid_grant: refresh token revoked"}`), nil
+		case "rt-ent-dead":
+			refreshEntDeadCalls.Add(1)
+			return jsonResp(401, `{"code":12153,"msg":"invalid_grant: refresh token revoked"}`), nil
+		case "rt-gl-dead":
+			refreshGlobalDeadCalls.Add(1)
+			return jsonResp(401, `{"code":12153,"msg":"invalid_grant: refresh token revoked"}`), nil
+		case "rt-cn-relogin":
+			return jsonResp(200, `{"code":0,"data":{"accessToken":"at-cn-new","refreshToken":"rt-cn-new","expiresIn":3600}}`), nil
+		default:
+			return jsonResp(401, `{"code":12153,"msg":"invalid_grant: refresh token revoked"}`), nil
+		}
+	})
+	f.on(http.MethodGet, "/v2/plugin/account", 200, `{"code":0,"data":{"uid":"u-cn-dead"}}`)
+	f.onFunc(http.MethodGet, "/v3/config", func(r *upReq) (*http.Response, error) {
+		switch r.header.Get("Authorization") {
+		case "Bearer at-cn-new", "Bearer at-gl-ok":
+			return jsonResp(200, `{"code":0,"data":{"models":[{"id":"glm-5.2"}],"agents":[{"name":"cli","models":["glm-5.2"]}]}}`), nil
+		default:
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Header:     http.Header{"Content-Type": []string{"text/html"}},
+				Body:       newStringReadCloser(apisix401HTML),
+			}, nil
+		}
+	})
+	f.onFunc(http.MethodGet, "/console/enterprises/ent-dead/config/models", func(r *upReq) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusUnauthorized,
+			Header:     http.Header{"Content-Type": []string{"text/html"}},
+			Body:       newStringReadCloser(apisix401HTML),
+		}, nil
+	})
+
+	c := upClient(f)
+	c.GlobalEnabled = true
+	c.ChatBaseGlobal = c.ChatBaseCN
+	c.BillingBaseGlobal = c.BillingBaseCN
+
+	// 1) CN 个人号 FetchModels 遇 12153：透出 ErrSessionDead，且超过 10ms 冷却后仍不再复打 /token/refresh。
+	cnDead := &auth.Auth{UID: "u-cn-dead", AccessToken: "at-cn-dead", RefreshToken: "rt-cn-dead", Domain: "www.workbuddy.cn", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	if _, err := c.FetchModels(cnDead); !IsSessionDead(err) {
+		t.Fatalf("FetchModels want ErrSessionDead, got %v", err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if _, err := c.FetchModels(cnDead); !IsSessionDead(err) {
+		t.Fatalf("second FetchModels after cooldown want ErrSessionDead, got %v", err)
+	}
+	if got := refreshDeadCalls.Load(); got != 1 {
+		t.Fatalf("revoked RT must not re-hit /token/refresh after cooldown expired, got %d", got)
+	}
+
+	// 重新登录换发新 RT 后立即解除阻断并恢复成功。
+	cnDead.Lock()
+	cnDead.RefreshToken = "rt-cn-relogin"
+	cnDead.Unlock()
+	if infos, err := c.FetchModels(cnDead); err != nil || len(infos) != 1 || infos[0].ID != "glm-5.2" {
+		t.Fatalf("FetchModels after relogin RT: infos=%v err=%v", infos, err)
+	}
+
+	// 2) 企业号 FetchAccountCatalog 遇 12153：透出 ErrSessionDead，且超过冷却后不再复打刷新。
+	entDead := &auth.Auth{UID: "u-ent-dead", EnterpriseID: "ent-dead", AccessToken: "at-ent-dead", RefreshToken: "rt-ent-dead", Domain: "www.workbuddy.cn", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	if _, err := c.FetchAccountCatalog(entDead); !IsSessionDead(err) {
+		t.Fatalf("FetchAccountCatalog want ErrSessionDead, got %v", err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if _, err := c.FetchAccountCatalog(entDead); !IsSessionDead(err) {
+		t.Fatalf("second FetchAccountCatalog want ErrSessionDead, got %v", err)
+	}
+	if got := refreshEntDeadCalls.Load(); got != 1 {
+		t.Fatalf("enterprise revoked RT must not re-hit /token/refresh, got %d", got)
+	}
+
+	// 3) Global 单号 12153：透出 ErrSessionDead 且不写 global 域负缓存，立刻换健康号成功。
+	glDead := &auth.Auth{UID: "u-gl-dead", AccessToken: "at-gl-dead", RefreshToken: "rt-gl-dead", Domain: "www.workbuddy.ai", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	glOK := &auth.Auth{UID: "u-gl-ok", AccessToken: "at-gl-ok", RefreshToken: "rt-gl-ok", Domain: "www.workbuddy.ai", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	if _, err := c.FetchGlobalModelInfosWithErr(glDead); !IsSessionDead(err) {
+		t.Fatalf("FetchGlobalModelInfosWithErr(dead) want ErrSessionDead, got %v", err)
+	}
+	if infos, err := c.FetchGlobalModelInfosWithErr(glOK); err != nil || len(infos) != 1 || infos[0].ID != "glm-5.2" {
+		t.Fatalf("FetchGlobalModelInfosWithErr(ok) should not be blocked by dead account's 12153: infos=%v err=%v", infos, err)
+	}
+	if got := refreshGlobalDeadCalls.Load(); got != 1 {
+		t.Fatalf("global dead refresh calls = %d, want 1", got)
+	}
+}

@@ -37,6 +37,7 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/httpauth"
 	"github.com/yreidev/workbuddy2api-panel/internal/livecfg"
 	"github.com/yreidev/workbuddy2api-panel/internal/logarchive"
+	"github.com/yreidev/workbuddy2api-panel/internal/logfmt"
 	"github.com/yreidev/workbuddy2api-panel/internal/pool"
 	"github.com/yreidev/workbuddy2api-panel/internal/providers"
 	"github.com/yreidev/workbuddy2api-panel/internal/proxies"
@@ -488,19 +489,47 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0)
 	var fetchErrs []string
 
-	// CN 域：有可用 CN 账号才查（此前无条件 Pool.Pick()+FetchModels——选中 global
-	// 账号时打 CN 端点必然失败，混合池表现为偶发 502，纯 global 池必炸）。
-	// 优先用个人号拉：域目录要个人号视角，企业号的名单各自单独记。
-	if uid := p.cfg.Pool.CatalogUIDForRealm("cn"); uid != "" {
-		if acct := p.cfg.Pool.AuthByUID(uid); acct != nil {
+	// CN 域：有可用 CN 账号才查；优先用个人号拉，遇 12153 时立即隔离并切换其他可用账号。
+	const maxCatalogAttempts = 3
+	if uids := p.cfg.Pool.CatalogUIDsForRealm("cn"); len(uids) > 0 {
+		attempts := 0
+		var lastErr error
+		var okCN bool
+		for _, uid := range uids {
+			if attempts >= maxCatalogAttempts {
+				break
+			}
+			acct := p.cfg.Pool.AuthByUID(uid)
+			if acct == nil {
+				continue
+			}
+			attempts++
 			infos, err := p.cfg.Upstream.FetchModels(acct)
-			if err != nil {
-				fetchErrs = append(fetchErrs, "cn: "+err.Error())
-			} else {
+			if err == nil {
+				p.cfg.Pool.ClearSessionDead(uid)
 				for _, mi := range infos {
 					out = append(out, panelModelEntry("cn", mi, mi.Efforts, mi.DefaultEffort, p.cfg.Upstream.HTTP))
 				}
+				okCN = true
+				break
 			}
+			lastErr = err
+			if upstream.IsSessionDead(err) {
+				if p.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+					log.Printf("WARN: [panel] /panel/api/models: CN 账号 %s 刷新返回 12153，已禁用并切换其他账号重试", logfmt.Label(acct.UID, acct.Nickname))
+					if p.cfg.Scheduler != nil {
+						p.cfg.Scheduler.ProbeSessionStatusAsync(acct)
+					}
+				}
+				continue
+			}
+			if upstream.IsRouteError(err) {
+				continue
+			}
+			break
+		}
+		if !okCN && lastErr != nil {
+			fetchErrs = append(fetchErrs, "cn: "+lastErr.Error())
 		}
 	}
 	// 企业专属模型：只有池里企业号自己的目录里有，请求只派给这些企业号。
@@ -511,20 +540,47 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 		out = append(out, entry)
 	}
 
-	// global 域：路由开关开且有可用 global 账号才查（独立目录端点，FetchGlobalModelInfos；
+	// global 域：路由开关开且有可用 global 账号才查（独立目录端点，FetchGlobalModelInfosWithErr；
 	// Upstream.GlobalEnabled 是探测侧同一道闸，与 main 装配的 config global.enabled 一致）。
 	if p.cfg.Upstream.GlobalEnabled {
-		if uids := p.cfg.Pool.AvailableUIDsForRealm("global"); len(uids) > 0 {
-			if acct := p.cfg.Pool.AuthByUID(uids[0]); acct != nil {
-				infos := p.cfg.Upstream.FetchGlobalModelInfos(acct)
-				if len(infos) == 0 {
-					fetchErrs = append(fetchErrs, "global: 上游未返回可用模型")
-				} else {
+		if uids := p.cfg.Pool.CatalogUIDsForRealm("global"); len(uids) > 0 {
+			attempts := 0
+			var okGlobal bool
+			for _, uid := range uids {
+				if attempts >= maxCatalogAttempts {
+					break
+				}
+				acct := p.cfg.Pool.AuthByUID(uid)
+				if acct == nil {
+					continue
+				}
+				attempts++
+				infos, err := p.cfg.Upstream.FetchGlobalModelInfosWithErr(acct)
+				if err == nil && len(infos) > 0 {
+					p.cfg.Pool.ClearSessionDead(uid)
 					efforts, defaults := p.cfg.Upstream.GlobalEffortSnapshot()
 					for _, mi := range infos {
 						out = append(out, panelModelEntry("global", mi, efforts[mi.ID], defaults[mi.ID], p.cfg.Upstream.HTTP))
 					}
+					okGlobal = true
+					break
 				}
+				if upstream.IsSessionDead(err) {
+					if p.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+						log.Printf("WARN: [panel] /panel/api/models: global 账号 %s 刷新返回 12153，已禁用并切换其他账号重试", logfmt.Label(acct.UID, acct.Nickname))
+						if p.cfg.Scheduler != nil {
+							p.cfg.Scheduler.ProbeSessionStatusAsync(acct)
+						}
+					}
+					continue
+				}
+				if upstream.IsRouteError(err) {
+					continue
+				}
+				break
+			}
+			if !okGlobal && attempts > 0 {
+				fetchErrs = append(fetchErrs, "global: 上游未返回可用模型")
 			}
 		}
 	}

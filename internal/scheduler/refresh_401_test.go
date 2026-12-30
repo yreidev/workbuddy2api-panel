@@ -92,3 +92,56 @@ func TestRunBalanceRefresh401RecoveryAndRevokedSessionDead(t *testing.T) {
 		t.Fatalf("30s 负缓存窗口内 dead 号应只请求 1 次 /token/refresh，实际 %d", refreshDead.Load())
 	}
 }
+
+// TestRunCheckinSessionDeadSkipsBalanceAndDisables 验证签到遇 401 -> 刷新返回 12153 时：
+// 同一轮不再继续查询余额，同 RT 全程只打 1 次 /token/refresh，连续 3 轮后自动禁用。
+func TestRunCheckinSessionDeadSkipsBalanceAndDisables(t *testing.T) {
+	var refreshCalls, resourceCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/plugin/auth/token/refresh":
+			refreshCalls.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":12153,"msg":"invalid_grant: refresh token revoked"}`))
+		case "/v2/billing/meter/daily-checkin":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`<html>401 Authorization Required</html>`))
+		case "/billing/meter/get-user-resource-summary",
+			"/billing/meter/get-user-resource-paid-packages",
+			"/billing/meter/get-user-resource-free-packages":
+			resourceCalls.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`<html>401 Authorization Required</html>`))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u-ck-dead", AccessToken: "at-dead", RefreshToken: "rt-dead", ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	up := &upstream.Client{
+		HTTP:          srv.Client(),
+		ChatBaseCN:    srv.URL,
+		BillingBaseCN: srv.URL,
+		WebBaseCN:     srv.URL,
+	}
+	s := New(Config{Pool: p, Upstream: up})
+
+	for round := 1; round <= 3; round++ {
+		s.RunCheckinNow()
+		st, _ := p.Status("u-ck-dead")
+		if round < 3 && st.Disabled {
+			t.Fatalf("第 %d 轮签到 12153 不应提前禁用: %+v", round, st)
+		}
+		if round == 3 && (!st.Disabled || st.DisabledReason != "12153 session dead") {
+			t.Fatalf("第 3 轮签到 12153 应自动禁用: %+v", st)
+		}
+	}
+	if got := refreshCalls.Load(); got != 1 {
+		t.Fatalf("revoked RT 应全程只打 1 次 /token/refresh，实际 %d", got)
+	}
+	if got := resourceCalls.Load(); got != 0 {
+		t.Fatalf("签到已遇 12153 时同轮不应再查余额，实际 %d 次", got)
+	}
+}

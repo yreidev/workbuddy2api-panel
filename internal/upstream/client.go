@@ -1217,15 +1217,29 @@ func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, a
 		} else {
 			delete(c.refresh401Guard, key)
 		}
-	} else if !retired && arm401Guard && refreshAfter401Cooldown > 0 && postRT != "" {
-		// 释放单飞锁的同时原子写入失败冷却，消除并发 401 之间滑过单飞空窗重复打 /token/refresh 的竞态。
-		if c.refresh401Fail == nil {
-			c.refresh401Fail = make(map[string]refresh401FailEntry)
-		}
-		c.refresh401Fail[key] = refresh401FailEntry{
-			rt:    postRT,
-			until: time.Now().Add(refreshAfter401Cooldown),
-			err:   err,
+	} else if !retired && arm401Guard && postRT != "" {
+		// 释放单飞锁的同时原子写入失败状态，消除并发 401 之间滑过单飞空窗重复打 /token/refresh 的竞态。
+		// 若上游已明确返回 12153（refresh token revoked），对该 RT 永久阻断后续自动按需刷新，
+		// 避免后台任务每分钟空刷已吊销令牌（换发新 RT 或主动 RefreshToken 成功后自动解除）；
+		// 其余可恢复错误沿用 refreshAfter401Cooldown 短负缓存。
+		if isSessionDead(err) {
+			if c.refresh401Fail == nil {
+				c.refresh401Fail = make(map[string]refresh401FailEntry)
+			}
+			c.refresh401Fail[key] = refresh401FailEntry{
+				rt:        postRT,
+				permanent: true,
+				err:       err,
+			}
+		} else if refreshAfter401Cooldown > 0 {
+			if c.refresh401Fail == nil {
+				c.refresh401Fail = make(map[string]refresh401FailEntry)
+			}
+			c.refresh401Fail[key] = refresh401FailEntry{
+				rt:    postRT,
+				until: time.Now().Add(refreshAfter401Cooldown),
+				err:   err,
+			}
 		}
 	}
 	// 持锁移除 in-flight 后再写结果并关 channel，避免被唤醒方或新请求抢先再次命中刚结束的旧票据。
@@ -1289,9 +1303,10 @@ var refreshAfter401Cooldown = 30 * time.Second
 var refreshAfter401RejectCooldown = 60 * time.Second
 
 type refresh401FailEntry struct {
-	rt    string
-	until time.Time
-	err   error
+	rt        string
+	until     time.Time
+	permanent bool
+	err       error
 }
 
 type refresh401GuardEntry struct {
@@ -1395,7 +1410,7 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 		return true, nil
 	}
 	if fail, ok := c.refresh401Fail[key]; ok {
-		if fail.rt == rtBefore && now.Before(fail.until) {
+		if fail.rt == rtBefore && (fail.permanent || now.Before(fail.until)) {
 			c.refreshMu.Unlock()
 			return false, fail.err
 		}
@@ -1409,7 +1424,7 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 		curRT := strings.TrimSpace(a.RefreshTokenValue())
 		if fail, ok := c.refresh401Fail[key]; ok &&
 			(fail.rt == rtBefore || (curRT != "" && fail.rt == curRT)) &&
-			time.Now().Before(fail.until) {
+			(fail.permanent || time.Now().Before(fail.until)) {
 			cachedFailErr = fail.err
 			return false
 		}
@@ -1418,7 +1433,10 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 	}, true)
 	if err != nil {
 		if leader {
-			if refreshAfter401Cooldown > 0 {
+			if isSessionDead(err) {
+				log.Printf("WARN: [upstream] refresh_after_401 acct=%s: 收到 401 后按需刷新失败（该 refresh_token 已吊销，重新登录换发新令牌前不再自动重试）: %v",
+					logfmt.Label(a.UID, a.Nickname), err)
+			} else if refreshAfter401Cooldown > 0 {
 				log.Printf("WARN: [upstream] refresh_after_401 acct=%s: 收到 401 后按需刷新失败（%s 内同刷新令牌不再重试）: %v",
 					logfmt.Label(a.UID, a.Nickname), refreshAfter401Cooldown, err)
 			} else {
@@ -1536,11 +1554,14 @@ func (c *Client) NoteRefresh401Rejected(a *auth.Auth, rejectedToken, source stri
 	}
 }
 
-// isSessionDead 判定错误是否为上游 12153（会话 / RT 失效）。
-func isSessionDead(err error) bool {
+// IsSessionDead 判定错误是否为上游 12153（会话 / RT 失效）。
+func IsSessionDead(err error) bool {
 	var ue *Error
 	return errors.As(err, &ue) && ue.Kind == ErrSessionDead
 }
+
+// isSessionDead 包内别名，供上游内部调用。
+func isSessionDead(err error) bool { return IsSessionDead(err) }
 
 // adoptNewerTokensFromDisk 在 refresh 失败后读回 auth 文件：若磁盘 RT 与内存不同
 // （另一进程已刷新并写回），采纳磁盘 token 并返回 true，供调用方重试一次。
@@ -2500,6 +2521,9 @@ func (c *Client) probeCatalog(a *auth.Auth) ([]ModelInfo, error) {
 	enterprise := <-enterpriseCh
 	v3 := <-v3Ch
 	if enterprise.err != nil && v3.err != nil {
+		if !isSessionDead(enterprise.err) && isSessionDead(v3.err) {
+			return nil, v3.err // 两路全失败时保留 12153 会话失效信号，避免被普通错误掩盖
+		}
 		return nil, enterprise.err // 两路全失败：返回企业端点错误（既有调用方语义零漂移）
 	}
 	if v3.err != nil {
@@ -2596,11 +2620,16 @@ func (c *Client) fetchEnterpriseModels(a *auth.Auth) ([]ModelInfo, error) {
 			if IsRefreshable401(status, string(raw)) {
 				c.NoteRefresh401Rejected(a, retryToken, "enterprise_models")
 			}
+		} else if isSessionDead(rerr) {
+			return nil, rerr
 		} else if rerr != nil {
 			log.Printf("WARN: [upstream] enterprise_models refresh after 401 acct=%s: %v", logfmt.Label(a.UID, a.Nickname), rerr)
 		}
 	}
 	if status != http.StatusOK {
+		if Classify(status, string(raw)) == ErrSessionDead {
+			return nil, &Error{Kind: ErrSessionDead, Status: status, Msg: truncate(string(raw), 120)}
+		}
 		return nil, fmt.Errorf("models api status %d: %s", status, truncate(string(raw), 120))
 	}
 	var env struct {
@@ -3013,8 +3042,11 @@ func (c *Client) configFetchOnce(a *auth.Auth, base string, rt http.RoundTripper
 		return configAttempt{status: resp.StatusCode, usedToken: usedToken, err: fmt.Errorf("read body: %w", err)}
 	}
 	if resp.StatusCode != http.StatusOK {
-		at := configAttempt{status: resp.StatusCode, raw: raw, usedToken: usedToken,
-			err: fmt.Errorf("v3/config status %d: %s", resp.StatusCode, truncate(string(raw), 120))}
+		statusErr := fmt.Errorf("v3/config status %d: %s", resp.StatusCode, truncate(string(raw), 120))
+		if Classify(resp.StatusCode, string(raw)) == ErrSessionDead {
+			statusErr = &Error{Kind: ErrSessionDead, Status: resp.StatusCode, Msg: truncate(string(raw), 120)}
+		}
+		at := configAttempt{status: resp.StatusCode, raw: raw, usedToken: usedToken, err: statusErr}
 		// 只有 408/502/503 可以换（504 不换）。
 		at.retryable = failoverRetryIPStatus(resp.StatusCode)
 		at.timeout = resp.StatusCode == http.StatusRequestTimeout
@@ -3109,6 +3141,8 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth) (map[string]ModelInfo, erro
 				c.NoteRefresh401Rejected(a, last.usedToken, "v3_config")
 			}
 			return out, err
+		} else if isSessionDead(rerr) {
+			return nil, rerr
 		} else if rerr != nil {
 			log.Printf("WARN: [upstream] v3_config refresh after 401 acct=%s: %v", logfmt.Label(a.UID, a.Nickname), rerr)
 		}

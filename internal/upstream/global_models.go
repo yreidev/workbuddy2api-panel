@@ -75,8 +75,15 @@ const (
 // 调用方负责：仅在有 global 账号时调用（无则不探测）；GlobalEnabled 关闭时（逃生门）
 // 不得调用——本方法由 globalOn(a) 内部兜底，若账号因开关回落 cn 则返回 nil。
 func (c *Client) FetchGlobalModels(a *auth.Auth) []string {
-	names, _ := c.fetchGlobalModelsOnce(a)
+	names, _, _ := c.fetchGlobalModelsOnce(a)
 	return names
+}
+
+// FetchGlobalModelsWithErr 同 FetchGlobalModels，并透出单次探测错误（特别是 ErrSessionDead），
+// 供调用方隔离失效账号并切换其他账号重试。
+func (c *Client) FetchGlobalModelsWithErr(a *auth.Auth) ([]string, error) {
+	names, _, err := c.fetchGlobalModelsOnce(a)
+	return names, err
 }
 
 // FetchGlobalModelInfos 探测 global 账号的模型目录并返回全字段 ModelInfo 列表。
@@ -85,34 +92,46 @@ func (c *Client) FetchGlobalModels(a *auth.Auth) []string {
 // → nil（调用方按 ID 名单输出裸条目，不编造字段）。
 // 账号因 GlobalEnabled 开关回落 cn 时不探测（globalOn 兜底，零上游调用）。
 func (c *Client) FetchGlobalModelInfos(a *auth.Auth) []ModelInfo {
-	_, infos := c.fetchGlobalModelsOnce(a)
+	_, infos, _ := c.fetchGlobalModelsOnce(a)
 	return infos
 }
 
-// fetchGlobalModelsOnce 单次探测决策（缓存命中/负缓存/触发探测），返回 (names, infos)。
+// FetchGlobalModelInfosWithErr 同 FetchGlobalModelInfos，并透出单次探测错误（特别是 ErrSessionDead），
+// 供调用方隔离失效账号并切换其他账号重试。
+func (c *Client) FetchGlobalModelInfosWithErr(a *auth.Auth) ([]ModelInfo, error) {
+	_, infos, err := c.fetchGlobalModelsOnce(a)
+	return infos, err
+}
+
+// fetchGlobalModelsOnce 单次探测决策（缓存命中/负缓存/触发探测），返回 (names, infos, err)。
 // 纯动态：成功 = 并集结果去重；一切失败 = nil（不回落静态）。
 // infos 仅对象形态成功探测时非 nil。
-func (c *Client) fetchGlobalModelsOnce(a *auth.Auth) (names []string, infos []ModelInfo) {
+func (c *Client) fetchGlobalModelsOnce(a *auth.Auth) (names []string, infos []ModelInfo, err error) {
 	if !c.globalOn(a) {
 		// 逃生门兜底：账号不路由 global 上游 → 不探测（零上游调用）。
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	c.globalModels.Lock()
 	if len(c.globalModels.names) > 0 && time.Since(c.globalModels.fetched) < globalModelsTTL {
 		names, infos := c.globalModels.names, c.globalModels.infos
 		c.globalModels.Unlock()
-		return names, infos
+		return names, infos, nil
 	}
 	if !c.globalModels.lastFail.IsZero() && time.Since(c.globalModels.lastFail) < globalModelsFailCooldown {
 		// 负缓存冷却期内：避免反复打上游，直接按失败处理（无静态回落）。
 		c.globalModels.Unlock()
-		return nil, nil
+		return nil, nil, fmt.Errorf("global models cooldown")
 	}
 	c.globalModels.Unlock()
 
 	names, infos, efforts, defaults, err := c.probeGlobalModels(a)
 	if err != nil || len(names) == 0 {
+		// 单号 12153 会话失效或代理线路不可达均属账号级故障，不是国际版上游不可用：
+		// 不写整域 5min 负缓存、也不清既有缓存，让调用方立即隔离或跳过该账号并切到其他健康账号补拉。
+		if isSessionDead(err) || IsRouteError(err) {
+			return nil, nil, err
+		}
 		// 探测失败：负缓存 + 返回 nil（effort 桶不写，prepareBody 走 globalEffortMap 静态兜底）。
 		// 面板只能显示「上游未返回可用模型」，原因记在运行日志里。
 		if err == nil {
@@ -124,7 +143,7 @@ func (c *Client) fetchGlobalModelsOnce(a *auth.Auth) (names []string, infos []Mo
 		c.globalModels.names = nil
 		c.globalModels.infos = nil
 		c.globalModels.Unlock()
-		return nil, nil
+		return nil, nil, err
 	}
 	// global 域 effort 能力：探测下发的 supportedEfforts/defaultEffort 权威写入 global 桶
 	// （raw remote，不并入静态表——静态兜底在 prepareBody 的 globalEffortMap 与
@@ -145,7 +164,7 @@ func (c *Client) fetchGlobalModelsOnce(a *auth.Auth) (names []string, infos []Mo
 	c.globalModels.fetched = time.Now()
 	c.globalModels.lastFail = time.Time{}
 	c.globalModels.Unlock()
-	return names, infos
+	return names, infos, nil
 }
 
 // probeGlobalModels 发起一次 global 模型目录探测：/v3/config（桌面端内置 CLI 的 UA）；企业号
@@ -199,7 +218,10 @@ func (c *Client) probeGlobalModels(a *auth.Auth) (names []string, infos []ModelI
 	}
 
 	if v3.err != nil && enterprise.err != nil {
-		// 两路全失败 → 负缓存语义（等价原家族端点全非 2xx）。
+		// 两路全失败 → 优先保留 12153 会话失效信号，避免被另一路的普通错误掩盖。
+		if !isSessionDead(v3.err) && isSessionDead(enterprise.err) {
+			return nil, nil, nil, nil, enterprise.err
+		}
 		return nil, nil, nil, nil, v3.err
 	}
 	if v3.err != nil {

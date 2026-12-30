@@ -884,15 +884,25 @@ func (s *Scheduler) runCheckinAt(ctx context.Context, planned, cutoff time.Time)
 			}); err != nil {
 				// "今天已签到"是幂等成功（上游对重复签到返回 code!=0），不再当失败打 error 行。
 				if upstream.IsAlreadyCheckin(err) {
+					s.cfg.Pool.ClearSessionDead(st.UID)
 					s.cfg.Pool.NoteCheckinDone(st.UID)
 					log.Printf("checkin %s: 今天已签到（幂等）", logfmt.Label(st.UID, st.Nickname))
 				} else {
 					log.Printf("checkin %s: %v", logfmt.Label(st.UID, st.Nickname), err)
+					if upstream.IsSessionDead(err) {
+						if !st.Disabled && s.cfg.Pool.NoteSessionDeadAuth(a) {
+							log.Printf("checkin %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(st.UID, st.Nickname), pool.SessionDeadThreshold())
+							s.probeSessionStatus(ctx, a, false)
+						}
+						// 会话已明确 12153 吊销：同轮不再继续查余额/跑连登，避免重复撞 401。
+						continue
+					}
 				}
 				// 其余业务错误也继续走余额查询
 			} else {
 				// 首次签到成功此前静默——排查「签到到底跑没跑」时无迹可循（幂等行只在
 				// 重复触发时出现），成功也落一行。
+				s.cfg.Pool.ClearSessionDead(st.UID)
 				s.cfg.Pool.NoteCheckinDone(st.UID)
 				log.Printf("checkin %s: 签到成功", logfmt.Label(st.UID, st.Nickname))
 			}
@@ -904,7 +914,14 @@ func (s *Scheduler) runCheckinAt(ctx context.Context, planned, cutoff time.Time)
 		remain, total, expiring, earliestAt, earliestRemaining, err := s.fetchUserResource(ctx, a, expiringSoon)
 		if err != nil {
 			log.Printf("user-resource %s: %v", logfmt.Label(st.UID, st.Nickname), err)
+			if upstream.IsSessionDead(err) && !st.Disabled {
+				if s.cfg.Pool.NoteSessionDeadAuth(a) {
+					log.Printf("user-resource %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(st.UID, st.Nickname), pool.SessionDeadThreshold())
+					s.probeSessionStatus(ctx, a, false)
+				}
+			}
 		} else {
+			s.cfg.Pool.ClearSessionDead(st.UID)
 			s.cfg.Pool.ReenableIfCredits(st.UID, remain, total)
 			s.cfg.Pool.SetCreditsDetailed(st.UID, remain, total, expiring, earliestAt, earliestRemaining)
 		}

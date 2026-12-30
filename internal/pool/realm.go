@@ -16,22 +16,40 @@ import (
 // 3:1 是温和偏好，不是固定比例：账号组成变化会自然改变最终占比。
 const expiringVirtualSlots = 3
 
-// CatalogUIDForRealm 拉该域目录用的账号：可用账号里按 UID 排序第一个个人号，没有个人号时
-// 才用企业号。域目录要的是个人号视角——企业号的名单因企业而异，由它们各自的目录单独记
-// （upstream.FetchAccountCatalog）。该域没有可用账号返回 ""。
-func (p *Pool) CatalogUIDForRealm(realm string) string {
+// CatalogUIDsForRealm 按目录拉取优先级返回该域全部可用账号：个人号在前（按 UID 排序），
+// 企业号在后（按 UID 排序）。域目录要的是个人号视角——企业号的名单因企业而异，由它们各自的
+// 目录单独记（upstream.FetchAccountCatalog）；单号失效或失败时调用方可按序轮换下一个候选号。
+func (p *Pool) CatalogUIDsForRealm(realm string) []string {
 	uids := p.AvailableUIDsForRealm(realm)
+	if len(uids) == 0 {
+		return nil
+	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	personal := make([]string, 0, len(uids))
+	enterprise := make([]string, 0, len(uids))
 	for _, uid := range uids {
-		if e := p.byUID[uid]; e != nil && !e.a.IsEnterprise() {
-			return uid
+		e := p.byUID[uid]
+		if e == nil {
+			continue
+		}
+		if !e.a.IsEnterprise() {
+			personal = append(personal, uid)
+		} else {
+			enterprise = append(enterprise, uid)
 		}
 	}
-	if len(uids) > 0 {
-		return uids[0]
+	return append(personal, enterprise...)
+}
+
+// CatalogUIDForRealm 拉该域目录用的首个候选账号：可用账号里按 UID 排序第一个个人号，没有个人号时
+// 才用企业号。该域没有可用账号返回 ""。
+func (p *Pool) CatalogUIDForRealm(realm string) string {
+	uids := p.CatalogUIDsForRealm(realm)
+	if len(uids) == 0 {
+		return ""
 	}
-	return ""
+	return uids[0]
 }
 
 // EnterpriseUIDs 该域没禁用的企业号（按 UID 排序），供定时刷新企业号各自的目录。

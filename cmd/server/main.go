@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -601,8 +602,8 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 			}
 		}
 	}()
-	go refreshModelCatalogs(ctx, up, p)
-	go refreshEnterpriseCatalogs(ctx, up, p)
+	go refreshModelCatalogsWithHook(ctx, up, p, sch.ProbeSessionStatusAsync)
+	go refreshEnterpriseCatalogsWithHook(ctx, up, p, sch.ProbeSessionStatusAsync)
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -720,10 +721,23 @@ var catalogTick = time.Minute
 
 const catalogMaxAge = 30 * time.Minute
 
+// catalogAccountCooldown 单个账号拉取模型目录失败（非 12153）后的退避时长：
+// 退避期内优先轮换池里其他未失败过的健康账号，避免单个故障号卡死整个域的模型目录刷新。
+var catalogAccountCooldown = 5 * time.Minute
+
+// catalogMaxAttemptsPerTick 单次周期触发对同一域最多轮换尝试的账号数上限，
+// 既能在个别号失效/线路不通时当轮立即切到健康号恢复目录，又避免上游整体异常时放大请求。
+const catalogMaxAttemptsPerTick = 3
+
 func refreshModelCatalogs(ctx context.Context, up *upstream.Client, p *pool.Pool) {
+	refreshModelCatalogsWithHook(ctx, up, p, nil)
+}
+
+func refreshModelCatalogsWithHook(ctx context.Context, up *upstream.Client, p *pool.Pool, onSessionDead func(*auth.Auth)) {
 	t := time.NewTicker(catalogTick)
 	defer t.Stop()
 	st := newCatalogRefresh()
+	st.onSessionDead = onSessionDead
 	for {
 		st.once(ctx, up, p, time.Now())
 		select {
@@ -735,40 +749,142 @@ func refreshModelCatalogs(ctx context.Context, up *upstream.Client, p *pool.Pool
 }
 
 // catalogRefresh 各域上次拉成功的时刻（没有 = 还没拉到过），以及上次是不是拉失败了：失败日志只在第一次
-// 失败、由好转坏时记，免得每分钟一条。
+// 失败、由好转坏时记，免得每分钟一条。acctFailUntil 记录单号拉取失败后的短退避截止时刻，
+// 用于在下次重试时优先轮换其他健康账号。
 type catalogRefresh struct {
-	last    map[string]time.Time
-	failing map[string]bool
+	last          map[string]time.Time
+	failing       map[string]bool
+	acctFailUntil map[string]time.Time
+	onSessionDead func(*auth.Auth)
 }
 
 func newCatalogRefresh() *catalogRefresh {
-	return &catalogRefresh{last: map[string]time.Time{}, failing: map[string]bool{}}
+	return &catalogRefresh{
+		last:          map[string]time.Time{},
+		failing:       map[string]bool{},
+		acctFailUntil: map[string]time.Time{},
+	}
+}
+
+// orderedCatalogUIDs 对候选账号重排：未在退避期内的保持原优先级（个人号优先、UID 升序）排前；
+// 仍在退避期内的排后并按最早到期排序（全池均在退避期时仍保留最先过期的账号用于探活）。
+func (st *catalogRefresh) orderedCatalogUIDs(uids []string, now time.Time) []string {
+	if len(uids) <= 1 || len(st.acctFailUntil) == 0 {
+		return uids
+	}
+	fresh := make([]string, 0, len(uids))
+	cooled := make([]string, 0)
+	for _, uid := range uids {
+		until, ok := st.acctFailUntil[uid]
+		if !ok || !now.Before(until) {
+			if ok {
+				delete(st.acctFailUntil, uid)
+			}
+			fresh = append(fresh, uid)
+			continue
+		}
+		cooled = append(cooled, uid)
+	}
+	if len(cooled) == 0 {
+		return fresh
+	}
+	sort.SliceStable(cooled, func(i, j int) bool {
+		return st.acctFailUntil[cooled[i]].Before(st.acctFailUntil[cooled[j]])
+	})
+	return append(fresh, cooled...)
+}
+
+// isCatalogPerAccountError 报告目录拉取错误是否明显归因于单个账号（而非上游整站故障），
+// 命中时允许当轮直接切到下一个候选账号重试。
+func isCatalogPerAccountError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if upstream.IsRouteError(err) {
+		return true
+	}
+	var ue *upstream.Error
+	if errors.As(err, &ue) {
+		return ue.Kind == upstream.ErrAccountFault || ue.Status == http.StatusUnauthorized || ue.Status == http.StatusForbidden
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "status 401") || strings.Contains(msg, "status 403")
+}
+
+func (st *catalogRefresh) handleSessionDead(realm string, p *pool.Pool, a *auth.Auth) {
+	if p.DisableAuth(a, "refresh session dead") {
+		log.Printf("WARN: [upstream] model catalog (%s) %s: 刷新返回 12153，已禁用账号并切换其他账号重试", realm, logfmt.Label(a.UID, a.Nickname))
+		if st.onSessionDead != nil {
+			st.onSessionDead(a)
+		}
+	}
+	delete(st.acctFailUntil, a.UID)
+}
+
+func (st *catalogRefresh) refreshRealm(ctx context.Context, p *pool.Pool, realm string, now time.Time, fetch func(*auth.Auth) error) {
+	uids := st.orderedCatalogUIDs(p.CatalogUIDsForRealm(realm), now)
+	if len(uids) == 0 {
+		return
+	}
+	var lastErr error
+	attempts := 0
+	for _, uid := range uids {
+		if ctx.Err() != nil || attempts >= catalogMaxAttemptsPerTick {
+			break
+		}
+		a := p.AuthByUID(uid)
+		if a == nil {
+			continue
+		}
+		attempts++
+		err := fetch(a)
+		if err == nil {
+			p.ClearSessionDead(uid)
+			delete(st.acctFailUntil, uid)
+			st.note(realm, now, nil)
+			return
+		}
+		lastErr = err
+		if upstream.IsSessionDead(err) {
+			st.handleSessionDead(realm, p, a)
+			continue
+		}
+		if catalogAccountCooldown > 0 {
+			st.acctFailUntil[uid] = now.Add(catalogAccountCooldown)
+		}
+		if isCatalogPerAccountError(err) {
+			continue
+		}
+		break
+	}
+	if attempts > 0 && lastErr != nil {
+		st.note(realm, now, lastErr)
+	}
 }
 
 // once 拉一遍到点的域。该域此刻没有可用的号时跳过，不算失败，下一轮再看。
 func (st *catalogRefresh) once(ctx context.Context, up *upstream.Client, p *pool.Pool, now time.Time) {
 	// 不得拖住进程退出：ctx 取消（SIGINT/SIGTERM）时立刻放弃剩余域。
 	if ctx.Err() == nil && st.due("cn", now) {
-		// CN：有可用 CN 账号才拉（与面板 models 同口径，避免无谓上游调用）；优先用个人号。
-		if uid := p.CatalogUIDForRealm("cn"); uid != "" {
-			if a := p.AuthByUID(uid); a != nil {
-				_, err := up.FetchModels(a)
-				st.note("cn", now, err)
-			}
-		}
+		// CN：有可用 CN 账号才拉（与面板 models 同口径，避免无谓上游调用）；优先用个人号，
+		// 单号 12153 时立即隔离并当轮切到其他正常账号完成目录刷新。
+		st.refreshRealm(ctx, p, "cn", now, func(a *auth.Auth) error {
+			_, err := up.FetchModels(a)
+			return err
+		})
 	}
 	// global：独立目录端点（workbuddy.ai），倍率按 "global" 域键存储；只在国际版开着时拉。
 	if up.GlobalEnabled && ctx.Err() == nil && st.due("global", now) {
-		if uids := p.AvailableUIDsForRealm("global"); len(uids) > 0 {
-			if a := p.AuthByUID(uids[0]); a != nil {
-				// FetchGlobalModelInfos 无错误返回（内部负缓存自行节流），仅按结果条数判断是否拿到目录。
-				var err error
-				if infos := up.FetchGlobalModelInfos(a); len(infos) == 0 {
-					err = errors.New("empty model list")
-				}
-				st.note("global", now, err)
+		st.refreshRealm(ctx, p, "global", now, func(a *auth.Auth) error {
+			infos, err := up.FetchGlobalModelInfosWithErr(a)
+			if err != nil {
+				return err
 			}
-		}
+			if len(infos) == 0 {
+				return errors.New("empty model list")
+			}
+			return nil
+		})
 	}
 }
 
@@ -802,12 +918,17 @@ var enterpriseCatalogTick = 5 * time.Minute
 const enterpriseCatalogMaxAge = 30 * time.Minute
 
 // refreshEnterpriseCatalogs 定时给国内版企业号各拉一份自己的模型目录（启动时先跑一轮），
-// 并清掉已移除、已禁用账号的目录。单号失败只记 WARN，保留它上次的目录；被代理池拦着的号不拉，也保留。
+// 并清掉已移除、已禁用账号的目录。单号遇 12153 时立即按 refresh session dead 隔离并清理目录；
+// 其他失败只记 WARN 保留它上次的目录；被代理池拦着的号不拉，也保留。
 func refreshEnterpriseCatalogs(ctx context.Context, up *upstream.Client, p *pool.Pool) {
+	refreshEnterpriseCatalogsWithHook(ctx, up, p, nil)
+}
+
+func refreshEnterpriseCatalogsWithHook(ctx context.Context, up *upstream.Client, p *pool.Pool, onSessionDead func(*auth.Auth)) {
 	t := time.NewTicker(enterpriseCatalogTick)
 	defer t.Stop()
 	for {
-		refreshEnterpriseCatalogsOnce(ctx, up, p, time.Now())
+		refreshEnterpriseCatalogsOnceWithHook(ctx, up, p, time.Now(), onSessionDead)
 		select {
 		case <-ctx.Done():
 			return
@@ -817,6 +938,10 @@ func refreshEnterpriseCatalogs(ctx context.Context, up *upstream.Client, p *pool
 }
 
 func refreshEnterpriseCatalogsOnce(ctx context.Context, up *upstream.Client, p *pool.Pool, now time.Time) {
+	refreshEnterpriseCatalogsOnceWithHook(ctx, up, p, now, nil)
+}
+
+func refreshEnterpriseCatalogsOnceWithHook(ctx context.Context, up *upstream.Client, p *pool.Pool, now time.Time, onSessionDead func(*auth.Auth)) {
 	uids := p.EnterpriseUIDs("cn")
 	keep := make(map[string]bool, len(uids))
 	for _, uid := range uids {
@@ -835,8 +960,19 @@ func refreshEnterpriseCatalogsOnce(ctx context.Context, up *upstream.Client, p *
 			continue // 代理池拦着（请求出不去）：留着上次的目录，放开后下一轮再拉
 		}
 		if infos, err := up.FetchAccountCatalog(a); err != nil {
+			if upstream.IsSessionDead(err) {
+				if p.DisableAuth(a, "refresh session dead") {
+					log.Printf("WARN: [upstream] enterprise catalog %s: 刷新返回 12153，已禁用账号", logfmt.Label(a.UID, a.Nickname))
+					if onSessionDead != nil {
+						onSessionDead(a)
+					}
+				}
+				delete(keep, uid)
+				continue
+			}
 			log.Printf("WARN: [upstream] enterprise catalog %s: %v", logfmt.Label(a.UID, a.Nickname), err)
 		} else {
+			p.ClearSessionDead(uid)
 			log.Printf("[upstream] enterprise catalog %s: %d models", logfmt.Label(a.UID, a.Nickname), len(infos))
 		}
 	}

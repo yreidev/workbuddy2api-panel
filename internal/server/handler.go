@@ -974,22 +974,70 @@ func mergeBareCapabilities(merged, e map[string]any) {
 // FetchGlobalModels 共享缓存，不会触发第二次上游探测）。
 // GlobalEnabled=false 时 modelList 已不进入本分支（逃生门在调用方 gate）。
 func (h *Handler) fetchGlobalModels() ([]string, *auth.Auth) {
-	acct := h.cfg.Pool.PickExcludingForRealm(nil, "", "global")
-	if acct == nil {
-		return nil, nil
+	const maxAttempts = 3
+	tried := map[string]bool{}
+	tryAcct := func(acct *auth.Auth) (names []string, done bool) {
+		if acct == nil {
+			return nil, false
+		}
+		tried[acct.UID] = true
+		names, err := h.cfg.Upstream.FetchGlobalModelsWithErr(acct)
+		if err == nil && len(names) > 0 {
+			h.cfg.Pool.ClearSessionDead(acct.UID)
+			return names, true
+		}
+		if upstream.IsSessionDead(err) {
+			if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+				log.Printf("WARN: [server] /v1/models: global 账号 %s 刷新返回 12153，已禁用并切换其他账号重试", logfmt.Label(acct.UID, acct.Nickname))
+				h.notifySessionDead(acct)
+			}
+			return nil, false
+		}
+		if upstream.IsRouteError(err) {
+			return nil, false
+		}
+		return nil, true
 	}
-	return h.cfg.Upstream.FetchGlobalModels(acct), acct
+	attempts := 0
+	for _, uid := range h.cfg.Pool.CatalogUIDsForRealm("global") {
+		if attempts >= maxAttempts {
+			break
+		}
+		acct := h.cfg.Pool.AuthByUID(uid)
+		if acct == nil {
+			continue
+		}
+		attempts++
+		if names, done := tryAcct(acct); done {
+			if len(names) > 0 {
+				return names, acct
+			}
+			return nil, nil
+		}
+	}
+	// 无健康 global 号时保留原 PickExcludingForRealm 全冷却兜底（禁用号永不参与）。
+	for attempts < maxAttempts {
+		acct := h.cfg.Pool.PickExcludingForRealm(tried, "", "global")
+		if acct == nil {
+			break
+		}
+		attempts++
+		if names, done := tryAcct(acct); done {
+			if len(names) > 0 {
+				return names, acct
+			}
+			return nil, nil
+		}
+	}
+	return nil, nil
 }
 
-// fetchDynamicModels 从第一个可用 CN 个人号（没有个人号才用企业号）拉模型列表
+// fetchDynamicModels 从可用 CN 个人号（没有个人号才用企业号）拉模型列表
 // （含 contextWindow/maxTokens），缓存 10min。
-// 选号与 /panel/api/models 完全同口径（CatalogUIDForRealm("cn") + AuthByUID），
+// 选号与 /panel/api/models 完全同口径（CatalogUIDsForRealm("cn") + AuthByUID），
 // 而非 Pool.Pick()：Pick 无 realm 过滤，混合池里可能选中 global 号去打 CN 端点，
 // 表现为偶发失败/面板与 /v1/models 两套目录（PR #38 报告并给出的选号修复）。
-// 缓存 + 5min 负缓存按既有语义**保留**（#38 原案整体删除缓存被拒）：公开端点逐请求
-// 实时拉取 = 每次 2 个上游探测，客户端周期性刷新模型列表会持续打上游；上游故障时
-// 无冷却窗口，客户端重试即放大请求量——负缓存正是为此设计（见 handler_test 吸收
-// 上游 9832283 的注释）；且 cachedModelsSnapshot（gateway_hint 判定）依赖缓存写入。
+// 单号遇 12153 时立即禁用并切换下一个可用账号；缓存 + 5min 负缓存按既有语义**保留**。
 func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 	dynamicModelsCache.RLock()
 	if len(dynamicModelsCache.ids) > 0 && time.Since(dynamicModelsCache.fetched) < dynamicModelsTTL {
@@ -1005,37 +1053,67 @@ func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 	dynamicModelsCache.RUnlock()
 
 	// 优先用个人号拉：域目录要个人号视角，企业号的名单各自单独记。
-	uid := h.cfg.Pool.CatalogUIDForRealm("cn")
-	if uid == "" {
+	uids := h.cfg.Pool.CatalogUIDsForRealm("cn")
+	if len(uids) == 0 {
 		return nil
 	}
-	acct := h.cfg.Pool.AuthByUID(uid)
-	if acct == nil {
-		return nil
-	}
-	infos, err := h.cfg.Upstream.FetchModels(acct)
-	if err != nil || len(infos) == 0 {
-		// 拉取失败只进负缓存（5min lastFail），不 NoteError：NoteError 喂的是 chat
-		// 熔断器，models 端点偶发 5xx 跨界惩罚 chat 通道健康的账号；
-		// models 拉取失败 ≠ 账号 chat 不可用。
-		// 只在真正打上游失败时记一行（负缓存期内前面已直接 return，不会刷屏）：
-		// 此前这里静默，CN 域不可达时 /v1/models 只剩 global 模型却毫无线索。
+	const maxAttempts = 3
+	attempts := 0
+	var lastErr error
+	allSessionDead := true
+	for _, uid := range uids {
+		if attempts >= maxAttempts {
+			break
+		}
+		acct := h.cfg.Pool.AuthByUID(uid)
+		if acct == nil {
+			continue
+		}
+		attempts++
+		infos, err := h.cfg.Upstream.FetchModels(acct)
+		if err == nil && len(infos) > 0 {
+			h.cfg.Pool.ClearSessionDead(uid)
+			dynamicModelsCache.Lock()
+			dynamicModelsCache.ids = infos
+			dynamicModelsCache.fetched = time.Now()
+			dynamicModelsCache.lastFail = time.Time{} // 成功则清空负缓存
+			dynamicModelsCache.Unlock()
+			return infos
+		}
 		if err == nil {
 			err = fmt.Errorf("models api returned empty list")
 		}
-		log.Printf("WARN: [server] /v1/models: CN 模型目录拉取失败（%s 内不再重试，cn: 模型暂不列出）: %v",
-			modelsFetchFailCooldown, err)
-		dynamicModelsCache.Lock()
-		dynamicModelsCache.lastFail = time.Now()
-		dynamicModelsCache.Unlock()
+		lastErr = err
+		if upstream.IsSessionDead(err) {
+			if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+				log.Printf("WARN: [server] /v1/models: CN 账号 %s 刷新返回 12153，已禁用并切换其他账号重试", logfmt.Label(acct.UID, acct.Nickname))
+				h.notifySessionDead(acct)
+			}
+			continue
+		}
+		allSessionDead = false
+		if upstream.IsRouteError(err) {
+			continue
+		}
+		break
+	}
+	if attempts == 0 {
 		return nil
 	}
+	// 若全池候选账号均因 12153 被隔离且已无可用 CN 号，不写 5min 负缓存（重登新号后可立即拉出目录）。
+	if allSessionDead && len(h.cfg.Pool.CatalogUIDsForRealm("cn")) == 0 {
+		log.Printf("WARN: [server] /v1/models: CN 模型目录拉取失败（可用账号均已因 12153 禁用）: %v", lastErr)
+		return nil
+	}
+	// 拉取失败只进负缓存（5min lastFail），不 NoteError：NoteError 喂的是 chat
+	// 熔断器，models 端点偶发 5xx 跨界惩罚 chat 通道健康的账号；
+	// models 拉取失败 ≠ 账号 chat 不可用。
+	log.Printf("WARN: [server] /v1/models: CN 模型目录拉取失败（%s 内不再重试，cn: 模型暂不列出）: %v",
+		modelsFetchFailCooldown, lastErr)
 	dynamicModelsCache.Lock()
-	dynamicModelsCache.ids = infos
-	dynamicModelsCache.fetched = time.Now()
-	dynamicModelsCache.lastFail = time.Time{} // 成功则清空负缓存
+	dynamicModelsCache.lastFail = time.Now()
 	dynamicModelsCache.Unlock()
-	return infos
+	return nil
 }
 
 // cachedModelsSnapshot 只读模型目录缓存（TTL 内快照）；缓存冷/空 → nil。

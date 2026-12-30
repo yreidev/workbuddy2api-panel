@@ -218,10 +218,15 @@ func TestCatalogUIDForRealm(t *testing.T) {
 		t.Fatalf("只有企业号时用企业号，got %q", got)
 	}
 	p.Add(&auth.Auth{UID: "b-per", Domain: "www.codebuddy.cn"})
+	p.Add(&auth.Auth{UID: "c-per", Domain: "www.codebuddy.cn"})
 	if got := p.CatalogUIDForRealm("cn"); got != "b-per" {
 		t.Fatalf("有个人号时优先个人号，got %q", got)
 	}
+	if got := p.CatalogUIDsForRealm("cn"); !reflect.DeepEqual(got, []string{"b-per", "c-per", "a-ent"}) {
+		t.Fatalf("CatalogUIDsForRealm 应个人号在前、企业号在后按 UID 排序，got %v", got)
+	}
 	p.Disable("b-per", "test")
+	p.Disable("c-per", "test")
 	if got := p.CatalogUIDForRealm("cn"); got != "a-ent" {
 		t.Fatalf("个人号不可用时退回企业号，got %q", got)
 	}
