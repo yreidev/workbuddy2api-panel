@@ -203,6 +203,10 @@ func TestRouteAllAccountMethods(t *testing.T) {
 		"FetchAccountCatalog":        func(c *Client) { _, _ = c.FetchAccountCatalog(e) },
 		"FetchAccountProfile":        func(c *Client) { _, _ = c.FetchAccountProfile(a) },
 		"FetchGlobalModelInfos":      func(c *Client) { _ = c.FetchGlobalModelInfos(g) },
+		"FetchGlobalModelInfosErr": func(c *Client) {
+			c.globalModels = fetchGlobalModelsCache{} // 上一个方法刚拉过，清掉缓存才会再发
+			_, _ = c.FetchGlobalModelInfosErr(g)
+		},
 		"FetchGlobalModels": func(c *Client) {
 			c.globalModels = fetchGlobalModelsCache{} // 上一个方法刚拉过，清掉缓存才会再发
 			_ = c.FetchGlobalModels(g)

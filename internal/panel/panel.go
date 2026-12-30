@@ -18,6 +18,7 @@ package panel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -495,6 +496,10 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 		if acct := p.cfg.Pool.AuthByUID(uid); acct != nil {
 			infos, err := p.cfg.Upstream.FetchModels(acct)
 			if err != nil {
+				var ue *upstream.Error
+				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
+					p.cfg.Pool.DisableAuth(acct, "refresh session dead")
+				}
 				fetchErrs = append(fetchErrs, "cn: "+err.Error())
 			} else {
 				for _, mi := range infos {

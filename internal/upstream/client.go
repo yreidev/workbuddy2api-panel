@@ -1217,16 +1217,18 @@ func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, a
 		} else {
 			delete(c.refresh401Guard, key)
 		}
-	} else if !retired && arm401Guard && refreshAfter401Cooldown > 0 && postRT != "" {
+	} else if !retired && arm401Guard && postRT != "" && (refreshAfter401Cooldown > 0 || isSessionDead(err)) {
 		// 释放单飞锁的同时原子写入失败冷却，消除并发 401 之间滑过单飞空窗重复打 /token/refresh 的竞态。
+		// 12153（ErrSessionDead）是 refresh token 已吊销的终态：按 RT 永久阻断自动刷新，
+		// 直到重新登录换发新 RT（rt 变了才放行），不再依赖 30s 短窗口到期后反复重试。
 		if c.refresh401Fail == nil {
 			c.refresh401Fail = make(map[string]refresh401FailEntry)
 		}
-		c.refresh401Fail[key] = refresh401FailEntry{
-			rt:    postRT,
-			until: time.Now().Add(refreshAfter401Cooldown),
-			err:   err,
+		e := refresh401FailEntry{rt: postRT, err: err, dead: isSessionDead(err)}
+		if !e.dead {
+			e.until = time.Now().Add(refreshAfter401Cooldown)
 		}
+		c.refresh401Fail[key] = e
 	}
 	// 持锁移除 in-flight 后再写结果并关 channel，避免被唤醒方或新请求抢先再次命中刚结束的旧票据。
 	f.err = err
@@ -1292,6 +1294,7 @@ type refresh401FailEntry struct {
 	rt    string
 	until time.Time
 	err   error
+	dead  bool // 12153（ErrSessionDead）：RT 已吊销，直到 RT 变化（重新登录）前不再自动刷新
 }
 
 type refresh401GuardEntry struct {
@@ -1395,7 +1398,7 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 		return true, nil
 	}
 	if fail, ok := c.refresh401Fail[key]; ok {
-		if fail.rt == rtBefore && now.Before(fail.until) {
+		if fail.rt == rtBefore && (fail.dead || now.Before(fail.until)) {
 			c.refreshMu.Unlock()
 			return false, fail.err
 		}
@@ -1409,7 +1412,7 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 		curRT := strings.TrimSpace(a.RefreshTokenValue())
 		if fail, ok := c.refresh401Fail[key]; ok &&
 			(fail.rt == rtBefore || (curRT != "" && fail.rt == curRT)) &&
-			time.Now().Before(fail.until) {
+			(fail.dead || time.Now().Before(fail.until)) {
 			cachedFailErr = fail.err
 			return false
 		}
@@ -2500,6 +2503,13 @@ func (c *Client) probeCatalog(a *auth.Auth) ([]ModelInfo, error) {
 	}()
 	enterprise := <-enterpriseCh
 	v3 := <-v3Ch
+	// 任一路明确 12153（ErrSessionDead）时优先透出：调用方据此禁用该号（与聊天路径一致）。
+	if isSessionDead(v3.err) {
+		return nil, v3.err
+	}
+	if isSessionDead(enterprise.err) {
+		return nil, enterprise.err
+	}
 	if enterprise.err != nil && v3.err != nil {
 		return nil, enterprise.err // 两路全失败：返回企业端点错误（既有调用方语义零漂移）
 	}
@@ -2597,6 +2607,8 @@ func (c *Client) fetchEnterpriseModels(a *auth.Auth) ([]ModelInfo, error) {
 			if IsRefreshable401(status, string(raw)) {
 				c.NoteRefresh401Rejected(a, retryToken, "enterprise_models")
 			}
+		} else if isSessionDead(rerr) {
+			return nil, rerr
 		} else if rerr != nil {
 			log.Printf("WARN: [upstream] enterprise_models refresh after 401 acct=%s: %v", logfmt.Label(a.UID, a.Nickname), rerr)
 		}
@@ -3110,6 +3122,8 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth) (map[string]ModelInfo, erro
 				c.NoteRefresh401Rejected(a, last.usedToken, "v3_config")
 			}
 			return out, err
+		} else if isSessionDead(rerr) {
+			return nil, rerr
 		} else if rerr != nil {
 			log.Printf("WARN: [upstream] v3_config refresh after 401 acct=%s: %v", logfmt.Label(a.UID, a.Nickname), rerr)
 		}

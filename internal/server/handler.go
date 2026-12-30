@@ -1014,6 +1014,12 @@ func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 		return nil
 	}
 	infos, err := h.cfg.Upstream.FetchModels(acct)
+	if err != nil {
+		var ue *upstream.Error
+		if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
+			h.cfg.Pool.DisableAuth(acct, "refresh session dead")
+		}
+	}
 	if err != nil || len(infos) == 0 {
 		// 拉取失败只进负缓存（5min lastFail），不 NoteError：NoteError 喂的是 chat
 		// 熔断器，models 端点偶发 5xx 跨界惩罚 chat 通道健康的账号；

@@ -745,29 +745,71 @@ func newCatalogRefresh() *catalogRefresh {
 	return &catalogRefresh{last: map[string]time.Time{}, failing: map[string]bool{}}
 }
 
+// catalogSessionDead 报告目录探测错误是否为 12153 会话失效（ErrSessionDead）。
+func catalogSessionDead(err error) bool {
+	var ue *upstream.Error
+	return errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead
+}
+
 // once 拉一遍到点的域。该域此刻没有可用的号时跳过，不算失败，下一轮再看。
 func (st *catalogRefresh) once(ctx context.Context, up *upstream.Client, p *pool.Pool, now time.Time) {
 	// 不得拖住进程退出：ctx 取消（SIGINT/SIGTERM）时立刻放弃剩余域。
 	if ctx.Err() == nil && st.due("cn", now) {
 		// CN：有可用 CN 账号才拉（与面板 models 同口径，避免无谓上游调用）；优先用个人号。
-		if uid := p.CatalogUIDForRealm("cn"); uid != "" {
-			if a := p.AuthByUID(uid); a != nil {
-				_, err := up.FetchModels(a)
-				st.note("cn", now, err)
+		// 目录探测遇 12153（ErrSessionDead）与聊天路径一致：立即禁用该号，同一轮换下一个可用号重试。
+		attempted := false
+		var err error
+		for i := 0; i < 3; i++ {
+			uid := p.CatalogUIDForRealm("cn")
+			if uid == "" {
+				break
 			}
+			a := p.AuthByUID(uid)
+			if a == nil {
+				break
+			}
+			attempted = true
+			if _, err = up.FetchModels(a); err == nil {
+				break
+			}
+			if catalogSessionDead(err) && p.DisableAuth(a, "refresh session dead") {
+				continue
+			}
+			break
+		}
+		if attempted {
+			st.note("cn", now, err)
 		}
 	}
 	// global：独立目录端点（workbuddy.ai），倍率按 "global" 域键存储；只在国际版开着时拉。
 	if up.GlobalEnabled && ctx.Err() == nil && st.due("global", now) {
-		if uids := p.AvailableUIDsForRealm("global"); len(uids) > 0 {
-			if a := p.AuthByUID(uids[0]); a != nil {
-				// FetchGlobalModelInfos 无错误返回（内部负缓存自行节流），仅按结果条数判断是否拿到目录。
-				var err error
-				if infos := up.FetchGlobalModelInfos(a); len(infos) == 0 {
-					err = errors.New("empty model list")
-				}
-				st.note("global", now, err)
+		attempted := false
+		var err error
+		for i := 0; i < 3; i++ {
+			uids := p.AvailableUIDsForRealm("global")
+			if len(uids) == 0 {
+				break
 			}
+			a := p.AuthByUID(uids[0])
+			if a == nil {
+				break
+			}
+			attempted = true
+			var infos []upstream.ModelInfo
+			infos, err = up.FetchGlobalModelInfosErr(a)
+			if err == nil && len(infos) == 0 {
+				err = errors.New("empty model list")
+			}
+			if err == nil {
+				break
+			}
+			if catalogSessionDead(err) && p.DisableAuth(a, "refresh session dead") {
+				continue
+			}
+			break
+		}
+		if attempted {
+			st.note("global", now, err)
 		}
 	}
 }
@@ -836,6 +878,9 @@ func refreshEnterpriseCatalogsOnce(ctx context.Context, up *upstream.Client, p *
 		}
 		if infos, err := up.FetchAccountCatalog(a); err != nil {
 			log.Printf("WARN: [upstream] enterprise catalog %s: %v", logfmt.Label(a.UID, a.Nickname), err)
+			if catalogSessionDead(err) {
+				p.DisableAuth(a, "refresh session dead")
+			}
 		} else {
 			log.Printf("[upstream] enterprise catalog %s: %d models", logfmt.Label(a.UID, a.Nickname), len(infos))
 		}
