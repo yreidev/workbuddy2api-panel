@@ -20,6 +20,7 @@
 package upstream
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -327,7 +328,7 @@ func credits(v float64) int64 { return int64(math.Round(v)) }
 // userResources 照官方查汇总与付费、免费两个逐包列表（国内版纯免费号不查付费包，见文件头）。逐包
 // 列表任一失败即报错（余额与到期分桶都要用到它们）；汇总失败时 summary 为 nil，调用方用逐包合计
 // 代替（生产实测两者一致；官方这时整次算失败，网关从宽）。
-func (c *Client) userResources(a *auth.Auth) ([]resourceAccount, *resourceSummary, error) {
+func (c *Client) userResources(ctx context.Context, a *auth.Auth) ([]resourceAccount, *resourceSummary, error) {
 	now := time.Now().In(softRateResetLoc) // 上游计费时间都按 UTC+8 墙钟
 	day := now.Format("2006-01-02")
 	global := a.IsGlobal()
@@ -342,7 +343,7 @@ func (c *Client) userResources(a *auth.Auth) ([]resourceAccount, *resourceSummar
 	go func() {
 		defer wg.Done()
 		defer close(summed)
-		summary = c.resourceSummary(a)
+		summary = c.resourceSummary(ctx, a)
 	}()
 	go func() {
 		defer wg.Done()
@@ -352,11 +353,11 @@ func (c *Client) userResources(a *auth.Auth) ([]resourceAccount, *resourceSummar
 				return
 			}
 		}
-		paid, paidErr = c.resourcePages(a, resourcePaidPath, paidPackageCodes, map[string]any{"NeedRenewInfo": true})
+		paid, paidErr = c.resourcePages(ctx, a, resourcePaidPath, paidPackageCodes, map[string]any{"NeedRenewInfo": true})
 	}()
 	go func() {
 		defer wg.Done()
-		free, freeErr = c.resourcePages(a, resourceFreePath, freePackageCodes, map[string]any{
+		free, freeErr = c.resourcePages(ctx, a, resourceFreePath, freePackageCodes, map[string]any{
 			"SlicePeriodStartTime": day + " 00:00:00",
 			"SlicePeriodEndTime":   day + " 23:59:59",
 		})
@@ -384,11 +385,11 @@ func (c *Client) userResources(a *auth.Auth) ([]resourceAccount, *resourceSummar
 }
 
 // resourceSummary 查汇总；失败返回 nil（官方同样只记一条告警，积分改用逐包数据）。
-func (c *Client) resourceSummary(a *auth.Auth) *resourceSummary {
+func (c *Client) resourceSummary(ctx context.Context, a *auth.Auth) *resourceSummary {
 	var data json.RawMessage
-	err := c.retryBillingTransient(func() error {
+	err := c.retryBillingTransient(ctx, func() error {
 		var e error
-		data, e = c.authServiceJSON(a, http.MethodPost, resourceSummaryPath, map[string]any{}, withBillingLanguage(a))
+		data, e = c.authServiceJSON(ctx, a, http.MethodPost, resourceSummaryPath, map[string]any{}, withBillingLanguage(a))
 		return e
 	})
 	if err != nil {
@@ -416,7 +417,7 @@ func (c *Client) resourceSummary(a *auth.Auth) *resourceSummary {
 }
 
 // resourcePages 逐页拉一个逐包列表（官方 fetchAllPages：每页 200、最多 10 页）。
-func (c *Client) resourcePages(a *auth.Auth, path string, codes []string, extra map[string]any) ([]resourceAccount, error) {
+func (c *Client) resourcePages(ctx context.Context, a *auth.Auth, path string, codes []string, extra map[string]any) ([]resourceAccount, error) {
 	var all []resourceAccount
 	for page := 1; page <= resourceMaxPages; page++ {
 		body := map[string]any{
@@ -429,9 +430,9 @@ func (c *Client) resourcePages(a *auth.Auth, path string, codes []string, extra 
 			body[k] = v
 		}
 		var data json.RawMessage
-		err := c.retryBillingTransient(func() error {
+		err := c.retryBillingTransient(ctx, func() error {
 			var e error
-			data, e = c.authServiceJSON(a, http.MethodPost, path, body, withBillingLanguage(a))
+			data, e = c.authServiceJSON(ctx, a, http.MethodPost, path, body, withBillingLanguage(a))
 			return e
 		})
 		if err != nil {
@@ -497,7 +498,7 @@ func (c *Client) AccountEdition(a *auth.Auth) (string, error) {
 	if a.IsEnterprise() {
 		return "ultimate", nil
 	}
-	packs, summary, err := c.userResources(a)
+	packs, summary, err := c.userResources(context.Background(), a)
 	if err != nil {
 		return "", err
 	}

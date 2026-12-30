@@ -736,7 +736,7 @@ func isTransientKeepaliveError(err error) bool {
 func (s *Scheduler) fetchUserResource(ctx context.Context, a *auth.Auth, soon time.Duration) (remain, total, expiring int64, earliestAt time.Time, earliestRemaining int64, err error) {
 	err = retryTask(ctx, 1, isSoftRateError, func() error {
 		var e error
-		remain, total, expiring, earliestAt, earliestRemaining, e = s.cfg.Upstream.UserResourceDetailedWithExpiry(a, soon)
+		remain, total, expiring, earliestAt, earliestRemaining, e = s.cfg.Upstream.UserResourceDetailedWithExpiryCtx(ctx, a, soon)
 		return e
 	})
 	return remain, total, expiring, earliestAt, earliestRemaining, err
@@ -905,8 +905,7 @@ func (s *Scheduler) runCheckinAt(ctx context.Context, planned, cutoff time.Time)
 		if err != nil {
 			log.Printf("user-resource %s: %v", logfmt.Label(st.UID, st.Nickname), err)
 		} else {
-			s.cfg.Pool.ReenableIfCredits(st.UID, remain, total)
-			s.cfg.Pool.SetCreditsDetailed(st.UID, remain, total, expiring, earliestAt, earliestRemaining)
+			s.cfg.Pool.ApplyBalance(st.UID, remain, total, expiring, earliestAt, earliestRemaining)
 		}
 		// 分散签到时连登管家跟着本号走，查余额失败也照常检查补偿；若失败则记入同日后续时点重试。
 		if spread && ctx.Err() == nil && !st.Disabled && canRunStreakBonus(a) {
@@ -1164,8 +1163,7 @@ func (s *Scheduler) RefreshBalanceAsync(uid string) {
 			log.Printf("balance low-refresh %s: %v", logfmt.Label(uid, a.Nickname), err)
 			return
 		}
-		s.cfg.Pool.ReenableIfCredits(uid, remain, total)
-		s.cfg.Pool.SetCreditsDetailed(uid, remain, total, expiring, earliestAt, earliestRemaining)
+		s.cfg.Pool.ApplyBalance(uid, remain, total, expiring, earliestAt, earliestRemaining)
 	}()
 }
 
@@ -1227,8 +1225,7 @@ func (s *Scheduler) runBalanceRefresh(ctx context.Context, paced bool) {
 				return
 			}
 			s.cfg.Pool.ClearSessionDead(uid)
-			s.cfg.Pool.ReenableIfCredits(uid, remain, total)
-			s.cfg.Pool.SetCreditsDetailed(uid, remain, total, expiring, earliestAt, earliestRemaining)
+			s.cfg.Pool.ApplyBalance(uid, remain, total, expiring, earliestAt, earliestRemaining)
 		}(a, st.UID, st.Disabled)
 	}
 	wg.Wait()

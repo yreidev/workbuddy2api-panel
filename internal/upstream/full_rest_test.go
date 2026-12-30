@@ -5,6 +5,7 @@
 package upstream
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -159,10 +160,10 @@ func TestFull7TravelAndBuddyErrors(t *testing.T) {
 
 func TestFull7BillingJSONErrors(t *testing.T) {
 	a := upAuth()
-	if _, err := (&Client{}).billingJSON(a, http.MethodPost, "/x", func() {}); err == nil {
+	if _, err := (&Client{}).billingJSON(context.Background(), a, http.MethodPost, "/x", func() {}); err == nil {
 		t.Fatal("不可序列化 body 应返回错误")
 	}
-	if _, err := (&Client{BillingBaseCN: "http://[::1"}).billingJSON(a, http.MethodGet, "/x", nil); err == nil {
+	if _, err := (&Client{BillingBaseCN: "http://[::1"}).billingJSON(context.Background(), a, http.MethodGet, "/x", nil); err == nil {
 		t.Fatal("非法 base 应返回错误")
 	}
 }

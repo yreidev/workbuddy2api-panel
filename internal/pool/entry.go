@@ -71,7 +71,8 @@ type Status struct {
 	CreditsTotal int64  `json:"credits_total,omitempty"` // 积分总额度（各套餐聚合）；0 = 未知（旧 state/查询失败）
 	// CreditsEstimated 本地实时估算的剩余积分（credits 减去本地累计的扣费零头）。
 	// 积分保底按它判定；没发生过本地扣费时等于 credits。
-	CreditsEstimated float64 `json:"credits_estimated,omitempty"`
+	// 不加 omitempty：估算舍入为 0 也要输出（消费方据此区分「估算为 0」与「没有估算」）。
+	CreditsEstimated float64 `json:"credits_estimated"`
 	// CreditsExpiring / CreditsEarliestExpiry / CreditsEarliestRemaining 描述当前积分中
 	// 的到期压力。CreditsExpiring 是配置窗口内的剩余积分；后两者是全部未来到期批次中
 	// 最早的一批及其剩余量，供 WorkDaddy 同口径的“最早到期优先”路由使用。
@@ -338,7 +339,13 @@ type entry struct {
 
 // creditsLeft 返回本地实时估算的剩余积分：最后一次余额查询的 credits 减去未结转的
 // 扣费零头。只会偏低不会偏高（向下取整），正是积分保底需要的保守方向。
-func (e *entry) creditsLeft() float64 { return float64(e.credits) - e.creditsFrac }
+func (e *entry) creditsLeft() float64 {
+	v := float64(e.credits) - e.creditsFrac
+	if v < 0 {
+		return 0
+	}
+	return v
+}
 
 // modelCostOf 返回该账号在指定 model 上的有效成本观测；无观测或观测过期返回 ok=false。
 func (e *entry) modelCostOf(model string, now time.Time) (modelCostEntry, bool) {

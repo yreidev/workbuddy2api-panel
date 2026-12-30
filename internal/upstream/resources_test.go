@@ -5,10 +5,12 @@
 package upstream
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -431,5 +433,41 @@ func TestDailyCheckinFallbackDailyBonusCredit(t *testing.T) {
 	}
 	if got.Credit != 75 || got.Source != EarnCheckin {
 		t.Fatalf("earning = %+v, want credit=75 source=%s", got, EarnCheckin)
+	}
+}
+
+// TestUserResourceDetailedWithExpiryCtxCancelsRequest ctx 取消必须真正终止余额查询的 HTTP 请求。
+func TestUserResourceDetailedWithExpiryCtxCancelsRequest(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+	}))
+	defer srv.Close()
+	defer close(release)
+	c := &Client{HTTP: srv.Client(), BillingBaseCN: srv.URL, GlobalEnabled: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, _, _, err := c.UserResourceDetailedWithExpiryCtx(ctx, upAuth(), 0)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("请求未发出")
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("ctx 到期后应返回错误")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("UserResourceDetailedWithExpiryCtx 没有在 ctx 到期后返回（ctx 未贯穿 HTTP 请求）")
 	}
 }

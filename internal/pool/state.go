@@ -472,7 +472,6 @@ func (p *Pool) NoteModelCost(uid, model string, credit float64, tokens int) {
 			e.creditsFrac -= float64(d)
 			if d > e.credits {
 				d = e.credits // 钳 0：扣穿（对账延迟/消费早于记账）不产生负余额
-				e.creditsFrac = 0
 			}
 			e.credits -= d
 			if e.creditsExpiring > 0 {
@@ -490,6 +489,11 @@ func (p *Pool) NoteModelCost(uid, model string, credit float64, tokens int) {
 					e.creditsEarliestRemaining -= d
 				}
 			}
+		}
+		// 余额扣到 0 后零头没有可扣的余额：清掉，避免 creditsLeft() 变负
+		// （credits=1 扣 1.3 → 整数结转后 credits=0 还留着 0.3 零头）。
+		if e.credits <= 0 {
+			e.creditsFrac = 0
 		}
 	}
 	if e.modelCost == nil {

@@ -3310,7 +3310,7 @@ type CreditPackage struct {
 //
 // 包来自官方的付费包、免费包两个逐包接口，单包额度按官方算法（见 resources.go）。
 func (c *Client) CreditPackages(a *auth.Auth) ([]CreditPackage, int64, int64, error) {
-	packs, _, err := c.userResources(a)
+	packs, _, err := c.userResources(context.Background(), a)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -3418,12 +3418,12 @@ const (
 // 分桶：企业配额按周期重置、未用完即作废，与个人「奖励积分到期作废」同性质，故把
 // cycleEndTime 作为唯一到期批次——周期末企业号会被 prefer_expiring 优先选中（期望行为）。
 // limitNum < 0（不限量）无作废语义，不参与分桶。
-func (c *Client) enterpriseResource(a *auth.Auth, soon time.Duration) (remain, total, expiring int64, earliestAt time.Time, earliestRemaining int64, err error) {
+func (c *Client) enterpriseResource(ctx context.Context, a *auth.Auth, soon time.Duration) (remain, total, expiring int64, earliestAt time.Time, earliestRemaining int64, err error) {
 	// 与个人口径一致：余额是签到后的紧邻调用，偶发 500 值得有界重试。
 	var data json.RawMessage
-	err = c.retryBillingTransient(func() error {
+	err = c.retryBillingTransient(ctx, func() error {
 		var e error
-		data, e = c.authServiceJSON(a, http.MethodPost, "/v2/billing/meter/get-enterprise-user-usage", map[string]any{})
+		data, e = c.authServiceJSON(ctx, a, http.MethodPost, "/v2/billing/meter/get-enterprise-user-usage", map[string]any{})
 		return e
 	})
 	if err != nil {
@@ -3484,12 +3484,18 @@ func (c *Client) enterpriseResource(a *auth.Auth, soon time.Duration) (remain, t
 // 的剩余量之和。到期时刻按包类型取（resourceAccount.expiry），和面板「检查」同一个口径。
 // 已过期、剩余为 0、缺少或无法解析到期时间的包都不会成为最早批次；无有效批次时返回零值。
 func (c *Client) UserResourceDetailedWithExpiry(a *auth.Auth, soon time.Duration) (remain, total, expiring int64, earliestAt time.Time, earliestRemaining int64, err error) {
+	return c.UserResourceDetailedWithExpiryCtx(context.Background(), a, soon)
+}
+
+// UserResourceDetailedWithExpiryCtx 同 UserResourceDetailedWithExpiry，但把 ctx 贯穿
+// 整个余额查询：HTTP 请求与瞬时错误重试的等待都会被取消（余额刷新超时可真正终止请求）。
+func (c *Client) UserResourceDetailedWithExpiryCtx(ctx context.Context, a *auth.Auth, soon time.Duration) (remain, total, expiring int64, earliestAt time.Time, earliestRemaining int64, err error) {
 	// 企业版额度不在「个人资源包」体系内：get-user-resource* 对 enterpriseId 非空账号
 	// 恒返回空 Accounts（实测 code 0 且 Accounts null），故分流到企业口径端点。
 	if a.IsEnterprise() {
-		return c.enterpriseResource(a, soon)
+		return c.enterpriseResource(ctx, a, soon)
 	}
-	packs, summary, err := c.userResources(a)
+	packs, summary, err := c.userResources(ctx, a)
 	if err != nil {
 		return 0, 0, 0, time.Time{}, 0, err
 	}
@@ -3539,9 +3545,9 @@ func (c *Client) UserResourceDetailedWithExpiry(a *auth.Auth, soon time.Duration
 // （见 retryBillingTransient）；「已签到」等业务错误不重试。
 func (c *Client) DailyCheckin(a *auth.Auth) error {
 	var data json.RawMessage
-	err := c.retryBillingTransient(func() error {
+	err := c.retryBillingTransient(context.Background(), func() error {
 		var e error
-		data, e = c.authServiceJSON(a, http.MethodPost, checkinStatusPath, map[string]any{})
+		data, e = c.authServiceJSON(context.Background(), a, http.MethodPost, checkinStatusPath, map[string]any{})
 		return e
 	})
 	var st struct {
@@ -3556,9 +3562,9 @@ func (c *Client) DailyCheckin(a *auth.Auth) error {
 			return &Error{Kind: ErrClient, Status: http.StatusOK, Code: 1001, Msg: "今天已签到（签到状态）"}
 		}
 	}
-	err = c.retryBillingTransient(func() error {
+	err = c.retryBillingTransient(context.Background(), func() error {
 		var e error
-		data, e = c.authServiceJSON(a, http.MethodPost, dailyCheckinPath, map[string]any{})
+		data, e = c.authServiceJSON(context.Background(), a, http.MethodPost, dailyCheckinPath, map[string]any{})
 		return e
 	})
 	if err != nil {

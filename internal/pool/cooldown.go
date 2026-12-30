@@ -75,34 +75,58 @@ func (p *Pool) SetCreditsDetailed(uid string, credits, total, expiring int64, ea
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.byUID[uid]; ok {
-		if credits < 0 {
-			credits = 0
-		}
-		if expiring < 0 {
-			expiring = 0
-		}
-		if expiring > credits {
-			expiring = credits
-		}
-		now := time.Now()
-		if earliestRemaining < 0 {
-			earliestRemaining = 0
-		}
-		if earliestRemaining > credits {
-			earliestRemaining = credits
-		}
-		if earliestAt.IsZero() || !earliestAt.After(now) || earliestRemaining == 0 {
-			earliestAt = time.Time{}
-			earliestRemaining = 0
-		}
-		e.credits = credits
-		e.creditsTotal = total
-		e.creditsFrac = 0
-		e.creditsExpiring = expiring
-		e.creditsEarliestExpiry = earliestAt
-		e.creditsEarliestRemaining = earliestRemaining
+		setCreditsDetailedLocked(e, credits, total, expiring, earliestAt, earliestRemaining)
 		p.dirty.Store(true)
 	}
+}
+
+// setCreditsDetailedLocked 是 SetCreditsDetailed 的持锁实现（也供 ApplyBalance 复用）。
+func setCreditsDetailedLocked(e *entry, credits, total, expiring int64, earliestAt time.Time, earliestRemaining int64) {
+	if credits < 0 {
+		credits = 0
+	}
+	if expiring < 0 {
+		expiring = 0
+	}
+	if expiring > credits {
+		expiring = credits
+	}
+	now := time.Now()
+	if earliestRemaining < 0 {
+		earliestRemaining = 0
+	}
+	if earliestRemaining > credits {
+		earliestRemaining = credits
+	}
+	if earliestAt.IsZero() || !earliestAt.After(now) || earliestRemaining == 0 {
+		earliestAt = time.Time{}
+		earliestRemaining = 0
+	}
+	e.credits = credits
+	e.creditsTotal = total
+	e.creditsFrac = 0
+	e.creditsExpiring = expiring
+	e.creditsEarliestExpiry = earliestAt
+	e.creditsEarliestRemaining = earliestRemaining
+}
+
+// ApplyBalance 一次持锁提交「余额查询结果」：解冻语义同 ReenableIfCredits（仅
+// remain>0 且未禁用的账号清 CoolHard，不动软限流/modelCooldowns/熔断），余额与
+// 到期明细同 SetCreditsDetailed。两个 setter 串行调用时各持一次锁，中间在途对话
+// 的 NoteModelCost 扣费会被第二次写入的权威余额覆盖（估算短暂虚高）；合并为一次
+// 提交后没有这段竞态。
+func (p *Pool) ApplyBalance(uid string, remain, total, expiring int64, earliestAt time.Time, earliestRemaining int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return
+	}
+	if remain > 0 && !e.disabled {
+		p.reviveCoolingLocked(e, remain, total)
+	}
+	setCreditsDetailedLocked(e, remain, total, expiring, earliestAt, earliestRemaining)
+	p.dirty.Store(true)
 }
 
 // ClearExpiringSnapshots 清空所有账号的快过期/最早到期缓存。配置窗口改变时调用，

@@ -9,6 +9,8 @@
 package pool
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -493,5 +495,64 @@ func TestCreditsEstimatedStatus(t *testing.T) {
 	st, _ = p.Status("u1")
 	if st.CreditsEstimated != 88 {
 		t.Errorf("SetCreditsDetailed 后 CreditsEstimated=%v want 88", st.CreditsEstimated)
+	}
+}
+
+// TestNoteModelCostZeroBalanceClearsFrac 余额扣到 0 后清掉小数零头：估算不能变负。
+func TestNoteModelCostZeroBalanceClearsFrac(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.SetCredits("u1", 1, 0)
+	p.NoteModelCost("u1", "m", 1.3, 1000) // 整数结转 1 → credits=0，还剩 0.3 零头必须清掉
+	st, _ := p.Status("u1")
+	if st.Credits != 0 || st.CreditsEstimated != 0 {
+		t.Fatalf("credits=%d estimated=%v want 0/0", st.Credits, st.CreditsEstimated)
+	}
+
+	p2 := New("")
+	p2.Add(&auth.Auth{UID: "u2"})
+	p2.SetCredits("u2", 0, 0)
+	p2.NoteModelCost("u2", "m", 0.3, 1000) // 余额已是 0 再扣 0.3，也不能变负
+	st2, _ := p2.Status("u2")
+	if st2.CreditsEstimated != 0 {
+		t.Fatalf("estimated=%v want 0", st2.CreditsEstimated)
+	}
+}
+
+// TestCreditsEstimatedJSONZeroIsPresent 估算舍入为 0 时 credits_estimated 仍要输出（不能 omitempty）。
+func TestCreditsEstimatedJSONZeroIsPresent(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.SetCredits("u1", 1, 0)
+	p.NoteModelCost("u1", "m", 0.999, 1000) // 估算 0.001 → 舍入 0
+	st, _ := p.Status("u1")
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"credits_estimated":0`) {
+		t.Fatalf("credits_estimated 为 0 时也应输出字段: %s", b)
+	}
+}
+
+// TestApplyBalanceAtomic 一次持锁提交解冻 + 余额 + 到期明细（替代 ReenableIfCredits + SetCreditsDetailed）。
+func TestApplyBalanceAtomic(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.Cooldown("u1", CoolHard, time.Hour, "余额不足")
+	at := time.Now().Add(2 * time.Hour)
+	p.ApplyBalance("u1", 500, 1000, 120, at, 120)
+	st, _ := p.Status("u1")
+	if st.Cooling {
+		t.Fatal("ApplyBalance 应清 CoolHard 解冻")
+	}
+	if st.Credits != 500 || st.CreditsTotal != 1000 || st.CreditsExpiring != 120 {
+		t.Fatalf("credits=%d total=%d expiring=%d want 500/1000/120", st.Credits, st.CreditsTotal, st.CreditsExpiring)
+	}
+	if st.CreditsEarliestRemaining != 120 || !st.CreditsEarliestExpiry.Equal(at) {
+		t.Fatalf("earliest=%v/%d want %v/120", st.CreditsEarliestExpiry, st.CreditsEarliestRemaining, at)
+	}
+	if p.Pick() == nil {
+		t.Fatal("ApplyBalance 后账号应可被选中")
 	}
 }

@@ -59,8 +59,7 @@ func (p *Panel) compensationItem(a *auth.Auth, claim bool) compensationAccountIt
 		it.BalanceError = err.Error()
 		return it
 	}
-	p.cfg.Pool.ReenableIfCredits(a.UID, remain, total)
-	p.cfg.Pool.SetCreditsDetailed(a.UID, remain, total, expiring, earliestAt, earliestRemaining)
+	p.cfg.Pool.ApplyBalance(a.UID, remain, total, expiring, earliestAt, earliestRemaining)
 	return it
 }
 
