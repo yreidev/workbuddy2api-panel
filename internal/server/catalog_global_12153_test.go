@@ -73,3 +73,58 @@ func TestFetchGlobalModelCatalogSingleProbe(t *testing.T) {
 		}
 	})
 }
+
+// TestFetchDynamicModelsSessionDeadSkipsNegativeCache 12153 已禁用该号时不能写 5min 共享负缓存，
+// 否则下一次 /v1/models 不会换下一个可用号（自检发现，与 global 的共享负缓存同型问题）。
+func TestFetchDynamicModelsSessionDeadSkipsNegativeCache(t *testing.T) {
+	dynamicModelsCache.Lock()
+	savedIDs, savedFetched, savedFail := dynamicModelsCache.ids, dynamicModelsCache.fetched, dynamicModelsCache.lastFail
+	dynamicModelsCache.ids, dynamicModelsCache.fetched, dynamicModelsCache.lastFail = nil, time.Time{}, time.Time{}
+	dynamicModelsCache.Unlock()
+	t.Cleanup(func() {
+		dynamicModelsCache.Lock()
+		dynamicModelsCache.ids, dynamicModelsCache.fetched, dynamicModelsCache.lastFail = savedIDs, savedFetched, savedFail
+		dynamicModelsCache.Unlock()
+	})
+
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/v3/config") {
+			http.NotFound(w, r)
+			return
+		}
+		calls.Add(1)
+		if r.Header.Get("Authorization") == "Bearer at-1" {
+			w.WriteHeader(401)
+			_, _ = io.WriteString(w, `{"code":12153,"msg":"12153:refresh token revoked"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"code":0,"data":{"models":[{"id":"glm-5.2"}],"agents":[{"name":"cli","models":["glm-5.2"]}]}}`)
+	}))
+	defer srv.Close()
+
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "cn1", AccessToken: "at-1", RefreshToken: "rt-1", ExpiresAt: 9999999999, Domain: "www.codebuddy.cn"})
+	p.Add(&auth.Auth{UID: "cn2", AccessToken: "at-2", RefreshToken: "rt-2", ExpiresAt: 9999999999, Domain: "www.codebuddy.cn"})
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	h := NewHandler(Config{Pool: p, Upstream: up})
+
+	if infos := h.fetchDynamicModels(); len(infos) != 0 {
+		t.Fatalf("first call should fail: %v", infos)
+	}
+	if st, _ := p.Status("cn1"); !st.Disabled || st.DisabledReason != "refresh session dead" {
+		t.Fatalf("cn1 应被禁用: %+v", st)
+	}
+	dynamicModelsCache.RLock()
+	lastFail := dynamicModelsCache.lastFail
+	dynamicModelsCache.RUnlock()
+	if !lastFail.IsZero() {
+		t.Fatal("session dead must not set dynamicModelsCache.lastFail")
+	}
+	if infos := h.fetchDynamicModels(); len(infos) != 1 || infos[0].ID != "glm-5.2" {
+		t.Fatalf("second call should switch to cn2: %v", infos)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("v3/config calls = %d, want 2", got)
+	}
+}

@@ -268,3 +268,30 @@ func TestIsRefreshTokenDeadAdoptsDiskAfterDead(t *testing.T) {
 		t.Fatalf("dead record hit should adopt disk token, got %q", got)
 	}
 }
+
+// TestRefreshAfter401StaleSnapshotKeepsNewRTDeadRecord 入口快照 rtBefore 过期时，不得按 key
+// 删掉已属于新 RT 的 dead 记录（CodeRabbit 四轮 Minor）。
+func TestRefreshAfter401StaleSnapshotKeepsNewRTDeadRecord(t *testing.T) {
+	origCooldown := refreshAfter401Cooldown
+	refreshAfter401Cooldown = 0
+	t.Cleanup(func() { refreshAfter401Cooldown = origCooldown })
+
+	f := newUpFake(t)
+	f.on(http.MethodPost, "/v2/plugin/auth/token/refresh", 500, `{"code":500,"msg":"boom"}`)
+	a := &auth.Auth{UID: "u-stale-snap", AccessToken: "at-old", RefreshToken: "rt-old", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	c := upClient(f)
+	c.refreshMu.Lock()
+	c.refresh401Fail = map[string]refresh401FailEntry{
+		"u-stale-snap": {rt: "rt-new", dead: true, err: &Error{Kind: ErrSessionDead, Status: 401, Msg: "12153"}},
+	}
+	c.refreshMu.Unlock()
+
+	_, _ = c.RefreshAfter401(a, "at-old")
+
+	c.refreshMu.Lock()
+	got, ok := c.refresh401Fail["u-stale-snap"]
+	c.refreshMu.Unlock()
+	if !ok || got.rt != "rt-new" || !got.dead {
+		t.Fatalf("stale snapshot must not delete new RT dead record: ok=%v entry=%+v", ok, got)
+	}
+}

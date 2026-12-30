@@ -965,10 +965,15 @@ func mergeBareCapabilities(merged, e map[string]any) {
 	}
 }
 
+// isSessionDeadError 报告 err 是否为 12153 会话失效（ErrSessionDead）。
+func isSessionDeadError(err error) bool {
+	var ue *upstream.Error
+	return errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead
+}
+
 // handleCatalogSessionDead 目录拉取遇 ErrSessionDead（12153）时与聊天路径一致：禁用该号并通知。
 func (h *Handler) handleCatalogSessionDead(acct *auth.Auth, err error) {
-	var ue *upstream.Error
-	if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
+	if isSessionDeadError(err) {
 		if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
 			h.notifySessionDead(acct)
 		}
@@ -1042,6 +1047,11 @@ func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 		// 此前这里静默，CN 域不可达时 /v1/models 只剩 global 模型却毫无线索。
 		if err == nil {
 			err = fmt.Errorf("models api returned empty list")
+		}
+		if isSessionDeadError(err) {
+			// 12153 已禁用该号：不写共享负缓存，下一次调用立刻换下一个可用号（同 global 的约束）。
+			log.Printf("WARN: [server] /v1/models: CN 模型目录拉取遇 12153 会话失效，已禁用该号: %v", err)
+			return nil
 		}
 		log.Printf("WARN: [server] /v1/models: CN 模型目录拉取失败（%s 内不再重试，cn: 模型暂不列出）: %v",
 			modelsFetchFailCooldown, err)

@@ -1444,7 +1444,11 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 				return false, fail.err
 			}
 		} else {
-			delete(c.refresh401Fail, key)
+			// 仅清掉同一 RT 的过期记录；fail.rt != rtBefore 说明这条记录属于别的 RT（入口快照已过期或并发写入），
+			// 不能按 key 直接删，否则会删掉新 RT 的 dead 记录。
+			if fail.rt == rtBefore {
+				delete(c.refresh401Fail, key)
+			}
 			c.refreshMu.Unlock()
 		}
 	} else {
