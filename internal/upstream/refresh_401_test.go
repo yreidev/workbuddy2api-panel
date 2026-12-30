@@ -6,6 +6,7 @@ package upstream
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -574,5 +575,76 @@ func TestRefreshAfter401RevokedPermanentAcrossCooldownAndCatalogs(t *testing.T) 
 	}
 	if got := refreshGlobalDeadCalls.Load(); got != 1 {
 		t.Fatalf("global dead refresh calls = %d, want 1", got)
+	}
+}
+
+// TestRefreshAfter401CtxWaiterCancel 等并发刷新时 ctx 取消要及时返回（不等到 f.done）。
+func TestRefreshAfter401CtxWaiterCancel(t *testing.T) {
+	c := &Client{}
+	a := &auth.Auth{UID: "u-ctx-wait", AccessToken: "at-0", RefreshToken: "rt-0"}
+	key := refreshKey(a)
+	f := &refreshFlight{done: make(chan struct{})}
+	c.refreshMu.Lock()
+	c.refreshInFlight = map[string]*refreshFlight{key: f}
+	c.refreshMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	ok, err := c.RefreshAfter401Ctx(ctx, a, "at-0")
+	if ok || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got ok=%v err=%v, want DeadlineExceeded", ok, err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("returned after %v, want prompt return", d)
+	}
+	close(f.done)
+}
+
+// TestRefreshAfter401CtxLeaderCancelKeepsRefresh 调用方 ctx 到期后及时返回；已启动的
+// refreshToken 轮换仍在后台跑完并写回新令牌（不因调用方取消而中断）。
+func TestRefreshAfter401CtxLeaderCancelKeepsRefresh(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	f := newUpFake(t)
+	f.onFunc(http.MethodPost, "/v2/plugin/auth/token/refresh", func(r *upReq) (*http.Response, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return jsonResp(200, `{"code":0,"data":{"accessToken":"new-at","refreshToken":"rt-2","expiresIn":3600}}`), nil
+	})
+	f.on(http.MethodGet, "/v2/plugin/account", 200, `{"code":0,"data":{"uid":"u-ctx-lead","nickname":"n"}}`)
+	c := upClient(f)
+	a := &auth.Auth{UID: "u-ctx-lead", AccessToken: "at-0", RefreshToken: "rt-0", ExpiresAt: time.Now().Add(24 * time.Hour).Unix()}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.RefreshAfter401Ctx(ctx, a, "at-0")
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh request never started")
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err=%v want DeadlineExceeded", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RefreshAfter401Ctx did not return after ctx deadline")
+	}
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for a.AccessTokenValue() != "new-at" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.AccessTokenValue() != "new-at" {
+		t.Fatalf("refresh did not finish in background: at=%q", a.AccessTokenValue())
 	}
 }

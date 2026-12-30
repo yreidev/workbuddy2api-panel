@@ -298,6 +298,8 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 			KeepaliveAccountDelay: cfg.KeepaliveAccountDelayDur,
 		},
 	})
+	// 本地积分估算跌破账号积分保底时，让调度器立刻向云端查一次真实余额。
+	p.SetCreditLowHook(sch.RefreshBalanceAsync)
 	switch {
 	case !cfg.Schedule.CheckinEnabled:
 		log.Printf("签到已禁用（schedule.checkin_enabled=false）")

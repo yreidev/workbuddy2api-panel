@@ -338,7 +338,7 @@ func TestFull7EnterpriseResourceBranches(t *testing.T) {
 		t.Helper()
 		f := newUpFake(t)
 		f.on(http.MethodPost, "/v2/billing/meter/get-enterprise-user-usage", status, body)
-		remain, total, _, _, _, err := upClient(f).enterpriseResource(ea, 0)
+		remain, total, _, _, _, err := upClient(f).enterpriseResource(context.Background(), ea, 0)
 		return remain, total, err
 	}
 	t.Run("计费请求失败", func(t *testing.T) {

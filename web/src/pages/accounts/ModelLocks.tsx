@@ -5,7 +5,7 @@
 // 模型锁池：被上游按模型限流的模型（哪些模型不能用、锁了几个号、还要锁多久）。
 // 账号表回答「哪个账号不能用」，这里回答「哪个模型不能用」。窄屏换成卡片。
 import { Chip, Surface, Table, useMediaQuery } from '@heroui/react'
-import { earliestUnlock, lockLeft, lockState, lockSummary } from '../../lib/modellocks'
+import { earliestUnlock, lockLeft, lockReset, lockState, lockSummary } from '../../lib/modellocks'
 import type { ModelLockRow } from '../../lib/types'
 import { Hint } from '../../components/Hint'
 import { Panel } from '../../components/Panel'
@@ -34,6 +34,7 @@ export function ModelLocks({ rows, now }: { rows: ModelLockRow[]; now: number })
                 <Table.Column className="whitespace-nowrap text-right">锁定账号</Table.Column>
                 <Table.Column className="whitespace-nowrap text-right">最早解锁</Table.Column>
                 <Table.Column className="whitespace-nowrap text-right">全池解锁</Table.Column>
+                <Table.Column className="whitespace-nowrap text-right">上游重置</Table.Column>
                 <Table.Column>原因</Table.Column>
               </Table.Header>
               <Table.Body>
@@ -48,6 +49,7 @@ export function ModelLocks({ rows, now }: { rows: ModelLockRow[]; now: number })
                       <Table.Cell className="text-right font-mono tabular-nums">{r.locked || 0}</Table.Cell>
                       <Table.Cell className="whitespace-nowrap text-right font-mono tabular-nums">{lockLeft(earliestUnlock(r), now)}</Table.Cell>
                       <Table.Cell className="whitespace-nowrap text-right font-mono tabular-nums">{lockLeft(r.fully_unlock_at, now)}</Table.Cell>
+                      <Table.Cell className="whitespace-nowrap text-right font-mono tabular-nums">{r.reset_at ? lockReset(r.reset_at, now) : '—'}</Table.Cell>
                       <Table.Cell>
                         {r.reason ? <Hint tip={r.reason} className="line-clamp-2 max-w-72 break-all text-xs text-muted">{r.reason}</Hint> : <span className="text-muted">—</span>}
                       </Table.Cell>
@@ -72,7 +74,8 @@ export function ModelLocks({ rows, now }: { rows: ModelLockRow[]; now: number })
                   {realmLabel(r.realm)} · 可选 {r.servable || 0} / {r.total || 0} · 锁定 {r.locked || 0} 个号
                 </div>
                 <div className="text-xs tabular-nums">
-                  最早 {lockLeft(earliestUnlock(r), now)} 后解锁 · 全池 {lockLeft(r.fully_unlock_at, now)} 后解锁
+                  {'最早 ' + lockLeft(earliestUnlock(r), now) + ' 后解锁 · 全池 ' + lockLeft(r.fully_unlock_at, now) + ' 后解锁'}
+                  {r.reset_at ? ' · ' + lockReset(r.reset_at, now) : ''}
                 </div>
                 {r.reason && <div className="break-all text-xs text-muted">{r.reason}</div>}
               </Surface>

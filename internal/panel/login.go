@@ -343,8 +343,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	if proxyView.Blocked == "" && sess.target == nil {
 		if rm, tt, expiring, earliestAt, earliestRemaining, err := p.cfg.Upstream.UserResourceDetailedWithExpiry(a, p.expiringSoonWindow()); err == nil {
 			remain, total = rm, tt
-			p.cfg.Pool.ReenableIfCredits(acct.UID, rm, tt)
-			p.cfg.Pool.SetCreditsDetailed(acct.UID, rm, tt, expiring, earliestAt, earliestRemaining)
+			p.cfg.Pool.ApplyBalance(acct.UID, rm, tt, expiring, earliestAt, earliestRemaining)
 		}
 	}
 

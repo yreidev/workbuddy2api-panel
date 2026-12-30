@@ -69,6 +69,10 @@ type Status struct {
 	Note         string `json:"note,omitempty"`
 	Credits      int64  `json:"credits"`
 	CreditsTotal int64  `json:"credits_total,omitempty"` // 积分总额度（各套餐聚合）；0 = 未知（旧 state/查询失败）
+	// CreditsEstimated 本地实时估算的剩余积分（credits 减去本地累计的扣费零头）。
+	// 积分保底按它判定；没发生过本地扣费时等于 credits。
+	// 不加 omitempty：估算舍入为 0 也要输出（消费方据此区分「估算为 0」与「没有估算」）。
+	CreditsEstimated float64 `json:"credits_estimated"`
 	// CreditsExpiring / CreditsEarliestExpiry / CreditsEarliestRemaining 描述当前积分中
 	// 的到期压力。CreditsExpiring 是配置窗口内的剩余积分；后两者是全部未来到期批次中
 	// 最早的一批及其剩余量，供 WorkDaddy 同口径的“最早到期优先”路由使用。
@@ -179,11 +183,10 @@ type RateLimitedModel struct {
 	Model string `json:"model"`
 	// Kind 区分限流与模型不可用：6000–6008 按模型限额与 14003 模型繁忙是 rate_limit，11102 是 model_unavailable。
 	Kind string `json:"kind"`
-	// Until 冷却到期时刻 = 该模型的独立冷却截止（modelCooldowns[m].Until，截断后），
-	// 多模型限流时不再等于 Status.Until（账号级）。
+	// Until 冷却到期时刻 = 该模型的独立冷却截止（modelCooldowns[m].Until）。
+	// 6004 已直接采用上游重置墙钟（Until==ResetAt），多模型限流时不再等于 Status.Until（账号级）。
 	Until time.Time `json:"until,omitempty"`
-	// ResetAt 上游「将在 … 重置」的原始墙钟（未经 soft_rate_max 截断）；
-	// 截断后 Until==ResetAt 时省略 ResetAt 让台账自然减少一列。
+	// ResetAt 上游「将在 … 重置」的原始墙钟；6004 的 Until 已直接等于它。
 	ResetAt time.Time `json:"reset_at,omitempty"`
 	// Reason 触发原因（运维可读文案）。
 	Reason string `json:"reason,omitempty"`
@@ -195,10 +198,9 @@ type RateLimitedModel struct {
 //   - 11102 该后端无此模型：Until 为指数退避 TTL（6h 起、封顶 24h）；Hits 记录
 //     累计命中次数驱动退避（6004 无 hits 概念，Hits 恒 0）。
 type modelCooldown struct {
-	// Until 该模型的冷却截止（6004：now+min(resetAt-now, soft_rate_max)；11102：now+退避 TTL）。
+	// Until 该模型的冷却截止（6004：上游重置墙钟 resetAt，不封顶；11102：now+退避 TTL）。
 	Until time.Time
-	// ResetAt 上游「将在 … 重置」的原始墙钟（未经 soft_rate_max 截断）。
-	// 与 Until 的区别同：Until 可能截断，ResetAt 是上游权威恢复时刻。
+	// ResetAt 上游「将在 … 重置」的原始墙钟（6004 与 Until 相同）。
 	// 11102 无重置文案，ResetAt 恒零值。
 	ResetAt time.Time
 	// Reason 触发原因（透出运维可读文案，同 Status.Reason）。
@@ -225,6 +227,13 @@ type entry struct {
 	a            *auth.Auth
 	credits      int64
 	creditsTotal int64 // 积分总额度（UserResource 聚合；0 = 未知）
+	// creditsFrac 本地扣费零头（0 ≤ x < 1）：与 credits 一起表示实时估算剩余积分
+	// credits - creditsFrac。usage.credit 常是 0.05~0.9 的小数，旧 NoteModelCost 用
+	// int64(credit+0.5) 四舍五入成 0 永远扣不动 → 积分保底要等 30 分钟一次的余额
+	// 刷新才生效。零头累计满 1 再扣 credits；保底判定用 creditsLeft() 实时化。
+	creditsFrac float64
+	// creditRefreshAt 上次因本地估算跌破积分保底而触发云端余额刷新的时刻（节流）。
+	creditRefreshAt time.Time
 	// creditsExpiring 配置窗口内即将过期的可用积分子集，是 credits 的一部分。
 	// creditsEarliestExpiry / creditsEarliestRemaining 是全部未来到期批次中的最早一批；
 	// 两者均由签到/余额刷新更新，供 earliest-expiry 路由和状态观测使用。
@@ -326,6 +335,16 @@ type entry struct {
 	rpm rpmCounter
 	// tpm 最近 60 秒累计消耗的 token 样本（每号每分钟 Token 上限，见 tpm.go），运行态，不持久化。
 	tpm tpmCounter
+}
+
+// creditsLeft 返回本地实时估算的剩余积分：最后一次余额查询的 credits 减去未结转的
+// 扣费零头。只会偏低不会偏高（向下取整），正是积分保底需要的保守方向。
+func (e *entry) creditsLeft() float64 {
+	v := float64(e.credits) - e.creditsFrac
+	if v < 0 {
+		return 0
+	}
+	return v
 }
 
 // modelCostOf 返回该账号在指定 model 上的有效成本观测；无观测或观测过期返回 ok=false。
@@ -497,13 +516,15 @@ func (e *entry) fallbackKind(now time.Time) string {
 
 // stateAccount 单个账号的持久化状态（JSON tag 全小写下划线，向后兼容：缺字段零值）。
 type stateAccount struct {
-	Credits      int64     `json:"credits"`
-	CreditsTotal int64     `json:"credits_total,omitempty"`
-	Disabled     bool      `json:"disabled"`
-	Paused       bool      `json:"paused,omitempty"`
-	Note         string    `json:"note,omitempty"`
-	Reason       string    `json:"reason,omitempty"`
-	Until        time.Time `json:"until,omitempty"`
+	Credits      int64 `json:"credits"`
+	CreditsTotal int64 `json:"credits_total,omitempty"`
+	// CreditsFrac 本地扣费零头（0 ≤ x < 1），与 credits 合成实时估算余额；持久化保精度。
+	CreditsFrac float64   `json:"credits_frac,omitempty"`
+	Disabled    bool      `json:"disabled"`
+	Paused      bool      `json:"paused,omitempty"`
+	Note        string    `json:"note,omitempty"`
+	Reason      string    `json:"reason,omitempty"`
+	Until       time.Time `json:"until,omitempty"`
 	// Liveness 最近一次测活的结果（entry.liveness 同源）。
 	Liveness *LivenessResult `json:"liveness,omitempty"`
 	// LastSessionReportAt / LastSessionHeartbeatAt / SessionRevoked 桌面端会话生命周期持久化记录。

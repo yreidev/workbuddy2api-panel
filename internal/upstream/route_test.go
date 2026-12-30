@@ -239,6 +239,11 @@ func TestRouteAllAccountMethods(t *testing.T) {
 			c.refresh401Guard = nil
 			_, _ = c.RefreshAfter401(a, a.AccessTokenValue())
 		},
+		"RefreshAfter401Ctx": func(c *Client) {
+			c.refresh401Fail = nil
+			c.refresh401Guard = nil
+			_, _ = c.RefreshAfter401Ctx(ctx, a, a.AccessTokenValue())
+		},
 		"RefreshToken": func(c *Client) { _ = c.RefreshToken(a) },
 		"RefreshTokenIfNeeded": func(c *Client) {
 			a.ExpiresAt = 1
@@ -262,6 +267,9 @@ func TestRouteAllAccountMethods(t *testing.T) {
 		"UserResourceDetailed":    func(c *Client) { _, _, _, _ = c.UserResourceDetailed(a, time.Hour) },
 		"UserResourceDetailedWithExpiry": func(c *Client) {
 			_, _, _, _, _, _ = c.UserResourceDetailedWithExpiry(a, time.Hour)
+		},
+		"UserResourceDetailedWithExpiryCtx": func(c *Client) {
+			_, _, _, _, _, _ = c.UserResourceDetailedWithExpiryCtx(ctx, a, time.Hour)
 		},
 	}
 

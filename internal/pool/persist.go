@@ -172,6 +172,7 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 			a:                        &auth.Auth{UID: uid}, // placeholder，Add 时会换成完整凭证
 			credits:                  s.Credits,
 			creditsTotal:             s.CreditsTotal,
+			creditsFrac:              s.CreditsFrac,
 			creditsExpiring:          s.CreditsExpiring,
 			creditsEarliestExpiry:    s.CreditsEarliestExpiry,
 			creditsEarliestRemaining: s.CreditsEarliestRemaining,
@@ -199,6 +200,9 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 			softStreak:               s.SoftStreak,
 			sessionDeadFails:         s.SessionDeadFails,
 			consecutiveFails:         s.ConsecutiveFails,
+		}
+		if e.creditsFrac < 0 || e.creditsFrac >= 1 {
+			e.creditsFrac = 0
 		}
 		// 到期快照按当前时刻惰性清洗：已过期、零剩余或超出总余额的脏数据不恢复。
 		if e.creditsExpiring < 0 {
@@ -338,6 +342,7 @@ func (p *Pool) stateOverviewLocked() stateFile {
 		s := stateAccount{
 			Credits:                  e.credits,
 			CreditsTotal:             e.creditsTotal,
+			CreditsFrac:              e.creditsFrac,
 			Disabled:                 e.disabled,
 			Paused:                   e.paused,
 			Note:                     e.note,

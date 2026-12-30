@@ -95,13 +95,13 @@ func TestCooldownSoftForModelDoesNotClobberUntil(t *testing.T) {
 	}
 }
 
-// TestCooldownSoftForModelCapsUntilKeepsResetAt 6004 写 modelCooldowns：
-// until 截断到 soft_rate_max，reset_at 保留上游原始墙钟（issue #36 台账语义迁移）。
-func TestCooldownSoftForModelCapsUntilKeepsResetAt(t *testing.T) {
+// TestCooldownSoftForModelUsesResetUncapped 6004 写 modelCooldowns：Until 直接等于
+// 上游重置墙钟，不再按 soft_rate_max 截断（截断会提前放行再撞 6004）。
+func TestCooldownSoftForModelUsesResetUncapped(t *testing.T) {
 	p := New("")
 	p.Add(&auth.Auth{UID: "u1"})
 	p.SetSoftRateMax(10 * time.Minute)
-	reset := time.Now().Add(2 * time.Hour) // 远超封顶 → until 截断到 10m，reset_at 保留 2h
+	reset := time.Now().Add(2 * time.Hour) // 远超 soft_rate_max 10m，仍应直接用 2h
 	p.CooldownSoftForModel("u1", 600*time.Second, reset, "glm-5.3", "6004 model rate limit")
 	p.mu.RLock()
 	mc, ok := p.byUID["u1"].modelCooldowns["glm-5.3"]
@@ -109,8 +109,8 @@ func TestCooldownSoftForModelCapsUntilKeepsResetAt(t *testing.T) {
 	if !ok {
 		t.Fatal("modelCooldowns 缺少 glm-5.3")
 	}
-	if rem := time.Until(mc.Until); rem <= 0 || rem > 10*time.Minute+time.Second {
-		t.Errorf("Until 应在 (0,10m] 区间，实际剩余 %v", rem)
+	if d := mc.Until.Sub(reset); d < -time.Second || d > time.Second {
+		t.Errorf("Until=%v want ~reset=%v（不按 soft_rate_max 截断）", mc.Until, reset)
 	}
 	if d := mc.ResetAt.Sub(reset); d < -time.Second || d > time.Second {
 		t.Errorf("ResetAt=%v want ~2h 后=%v", mc.ResetAt, reset)
@@ -668,5 +668,31 @@ func TestCooldownModel(t *testing.T) {
 	p.mu.RUnlock()
 	if has {
 		t.Error("参数不全时不该写冷却")
+	}
+}
+
+// TestCooldownSoftForModelCapsExtremeResetAt 验证 6004 正常远期 resetAt（如 3 天）不被 soft_rate_max 截断，
+// 但超过 maxModelResetWait（7 天）的极端异常时间戳仍受安全护栏兜底，防永久锁模型。
+func TestCooldownSoftForModelCapsExtremeResetAt(t *testing.T) {
+	p := New("")
+	p.SetSoftRateMax(2 * time.Hour)
+	p.Add(&auth.Auth{UID: "u1"})
+
+	threeDays := time.Now().Add(3 * 24 * time.Hour)
+	p.CooldownSoftForModel("u1", 600*time.Second, threeDays, "m-3d", "6004 model rate limit")
+	p.mu.RLock()
+	mc3d := p.byUID["u1"].modelCooldowns["m-3d"]
+	p.mu.RUnlock()
+	if mc3d.Until.Sub(threeDays).Abs() > time.Second {
+		t.Fatalf("3 天正常重置时间不应被截断：got=%v want≈%v", mc3d.Until, threeDays)
+	}
+
+	extreme := time.Now().Add(30 * 24 * time.Hour)
+	p.CooldownSoftForModel("u1", 600*time.Second, extreme, "m-30d", "6004 model rate limit")
+	p.mu.RLock()
+	mc30d := p.byUID["u1"].modelCooldowns["m-30d"]
+	p.mu.RUnlock()
+	if rem := time.Until(mc30d.Until); rem > maxModelResetWait+time.Second || rem < maxModelResetWait-time.Minute {
+		t.Fatalf("超过 7 天的极端重置时间应受护栏兜底到 %v，实际剩余 %v", maxModelResetWait, rem)
 	}
 }

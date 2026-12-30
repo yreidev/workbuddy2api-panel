@@ -78,8 +78,7 @@ func (s *Scheduler) streakBonusAccount(a *auth.Auth) bool {
 		if balanceErr != nil {
 			log.Printf("streak-bonus %s: 补偿已领取，余额刷新失败: %v", logfmt.Label(a.UID, a.Nickname), balanceErr)
 		} else {
-			s.cfg.Pool.ReenableIfCredits(a.UID, remain, total)
-			s.cfg.Pool.SetCreditsDetailed(a.UID, remain, total, expiring, earliestAt, earliestRemaining)
+			s.cfg.Pool.ApplyBalance(a.UID, remain, total, expiring, earliestAt, earliestRemaining)
 		}
 	}
 

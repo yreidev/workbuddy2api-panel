@@ -118,6 +118,8 @@ type Scheduler struct {
 	sessionCtx               context.Context
 	statusProbeMu            sync.Mutex
 	statusProbeAt            map[string]time.Time
+	lowRefreshMu             sync.Mutex
+	lowRefreshInFlight       map[string]bool
 
 	// 测活（liveness.go）：livenessFn 由 main 在 server 建好后接上；livenessInterval 定时测活间隔
 	// （纳秒，0=暂停），rearmLiveness 是它的重算通知；livenessRunning 保证全部测活和定时测活同时只跑一批。
@@ -736,7 +738,7 @@ func isTransientKeepaliveError(err error) bool {
 func (s *Scheduler) fetchUserResource(ctx context.Context, a *auth.Auth, soon time.Duration) (remain, total, expiring int64, earliestAt time.Time, earliestRemaining int64, err error) {
 	err = retryTask(ctx, 1, isSoftRateError, func() error {
 		var e error
-		remain, total, expiring, earliestAt, earliestRemaining, e = s.cfg.Upstream.UserResourceDetailedWithExpiry(a, soon)
+		remain, total, expiring, earliestAt, earliestRemaining, e = s.cfg.Upstream.UserResourceDetailedWithExpiryCtx(ctx, a, soon)
 		return e
 	})
 	return remain, total, expiring, earliestAt, earliestRemaining, err
@@ -922,8 +924,7 @@ func (s *Scheduler) runCheckinAt(ctx context.Context, planned, cutoff time.Time)
 			}
 		} else {
 			s.cfg.Pool.ClearSessionDead(st.UID)
-			s.cfg.Pool.ReenableIfCredits(st.UID, remain, total)
-			s.cfg.Pool.SetCreditsDetailed(st.UID, remain, total, expiring, earliestAt, earliestRemaining)
+			s.cfg.Pool.ApplyBalance(st.UID, remain, total, expiring, earliestAt, earliestRemaining)
 		}
 		// 分散签到时连登管家跟着本号走，查余额失败也照常检查补偿；若失败则记入同日后续时点重试。
 		if spread && ctx.Err() == nil && !st.Disabled && canRunStreakBonus(a) {
@@ -1162,6 +1163,62 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 	s.runBalanceRefresh(context.Background(), false)
 }
 
+// RefreshBalanceAsync 后台刷新单个账号的余额（本地积分估算跌破保底时由 Pool 的
+// credit-low 回调触发）：与周期余额刷新同一套 fetchUserResource + ApplyBalance 口径；
+// 跳过已禁用或被代理拦截的账号，同账号在途去重避免叠发；遇 12153 与周期余额刷新同口径计次。
+func (s *Scheduler) RefreshBalanceAsync(uid string) {
+	if uid == "" || s.cfg.Pool == nil || s.cfg.Upstream == nil {
+		return
+	}
+	st, ok := s.cfg.Pool.Status(uid)
+	if !ok || st.Disabled || st.ProxyBlocked != "" {
+		return
+	}
+	a := s.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		return
+	}
+	s.lowRefreshMu.Lock()
+	if s.lowRefreshInFlight == nil {
+		s.lowRefreshInFlight = make(map[string]bool)
+	}
+	if s.lowRefreshInFlight[uid] {
+		s.lowRefreshMu.Unlock()
+		return
+	}
+	s.lowRefreshInFlight[uid] = true
+	s.lowRefreshMu.Unlock()
+
+	s.sessionCtxMu.Lock()
+	parent := s.sessionCtx
+	s.sessionCtxMu.Unlock()
+	if parent == nil {
+		parent = context.Background()
+	}
+	go func() {
+		defer func() {
+			s.lowRefreshMu.Lock()
+			delete(s.lowRefreshInFlight, uid)
+			s.lowRefreshMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+		defer cancel()
+		remain, total, expiring, earliestAt, earliestRemaining, err := s.fetchUserResource(ctx, a, s.ExpiringSoonWindow())
+		if err != nil {
+			log.Printf("balance low-refresh %s: %v", logfmt.Label(uid, a.Nickname), err)
+			if upstream.IsSessionDead(err) && !st.Disabled {
+				if s.cfg.Pool.NoteSessionDeadAuth(a) {
+					log.Printf("balance low-refresh %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(uid, a.Nickname), pool.SessionDeadThreshold())
+					s.probeSessionStatus(ctx, a, false)
+				}
+			}
+			return
+		}
+		s.cfg.Pool.ClearSessionDead(uid)
+		s.cfg.Pool.ApplyBalance(uid, remain, total, expiring, earliestAt, earliestRemaining)
+	}()
+}
+
 // runBalanceRefresh 限制并发数（balanceRefreshConcurrency）查询余额；
 // 调度层补 1 次 429 重试（5xx/网络/DNS 重试由 upstream.retryBillingTransient 负责），随 ctx 取消停止新派发。
 // paced=true（后台周期刷新）时在账号派发间叠加节流与随机抖动，避免多号瞬间突发打向上游；
@@ -1220,8 +1277,7 @@ func (s *Scheduler) runBalanceRefresh(ctx context.Context, paced bool) {
 				return
 			}
 			s.cfg.Pool.ClearSessionDead(uid)
-			s.cfg.Pool.ReenableIfCredits(uid, remain, total)
-			s.cfg.Pool.SetCreditsDetailed(uid, remain, total, expiring, earliestAt, earliestRemaining)
+			s.cfg.Pool.ApplyBalance(uid, remain, total, expiring, earliestAt, earliestRemaining)
 		}(a, st.UID, st.Disabled)
 	}
 	wg.Wait()

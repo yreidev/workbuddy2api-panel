@@ -46,6 +46,8 @@ export interface Account {
   note?: string
   credits: number | null
   credits_total?: number
+  /** 本地实时估算的剩余积分（最近余额查询的 credits 减去本地逐笔 usage.credit 零头） */
+  credits_estimated?: number
   credits_expiring?: number
   credits_earliest_expiry?: string
   credits_earliest_remaining?: number
@@ -336,6 +338,8 @@ export interface ModelLockRow {
   unlock_at: string
   /** 最后一个被锁账号恢复的时刻 */
   fully_unlock_at: string
+  /** 上游「将在 … 重置」的重置时刻（6004 才有，最早的一个）；显示「xx:xx 重置 · 剩余 xh xm」 */
+  reset_at?: string
   reason?: string
 }
 

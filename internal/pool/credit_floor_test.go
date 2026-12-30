@@ -9,6 +9,8 @@
 package pool
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -430,5 +432,127 @@ func TestCreditFloorCrossRealmUsesAccountRealmRate(t *testing.T) {
 				t.Fatalf("got %v want %s", a, tc.want)
 			}
 		})
+	}
+}
+
+// TestCreditFloorFractionalCreditRealtime 小数 usage.credit 逐笔累计：旧 int64(credit+0.5)
+// 把 0.3 四舍五入成 0，积分保底永远等不到触发；现在累计满 1 即扣，估算 101→99.8 时立即拦。
+func TestCreditFloorFractionalCreditRealtime(t *testing.T) {
+	withNoPickGap(t)
+	p := New("")
+	p.SetCostExploreInterval(0)
+	p.SetCreditFloor(100)
+	p.SetRandomSource(func(n int64) int64 { return 0 })
+	p.Add(&auth.Auth{UID: "edge"})
+	p.SetCredits("edge", 101, 0)
+	for i := 0; i < 3; i++ {
+		p.NoteModelCost("edge", "paid-model", 0.3, 1000)
+	}
+	if a := p.PickExcludingForRealm(nil, "paid-model", ""); a == nil || a.UID != "edge" {
+		t.Fatalf("3×0.3 后估算 100.1 仍应放行，got %v", a)
+	}
+	p.NoteModelCost("edge", "paid-model", 0.3, 1000) // 估算 99.8 < 100
+	if a := p.PickExcludingForRealm(nil, "paid-model", ""); a != nil {
+		t.Fatalf("第 4 笔后估算 99.8 < floor 应立即拦住，got %v", a.UID)
+	}
+}
+
+// TestCreditLowHookFiresOnFloorCross 本地估算跌破积分保底 → 触发云端余额刷新回调（节流）。
+func TestCreditLowHookFiresOnFloorCross(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.SetCreditFloor(100)
+	p.SetCredits("u1", 101, 0)
+	var got []string
+	p.SetCreditLowHook(func(uid string) { got = append(got, uid) })
+	for i := 0; i < 3; i++ {
+		p.NoteModelCost("u1", "m", 0.3, 1000)
+	}
+	if len(got) != 0 {
+		t.Fatalf("估算 100.1 未跌破 floor 不应触发: %v", got)
+	}
+	p.NoteModelCost("u1", "m", 0.3, 1000)
+	if len(got) != 1 || got[0] != "u1" {
+		t.Fatalf("跌破 floor 应触发一次云端余额刷新回调: %v", got)
+	}
+	p.NoteModelCost("u1", "m", 0.3, 1000)
+	if len(got) != 1 {
+		t.Fatalf("同一账号 30s 内应节流，got %v", got)
+	}
+}
+
+// TestCreditsEstimatedStatus 本地估算值经 Status 透出；SetCreditsDetailed 重置零头。
+func TestCreditsEstimatedStatus(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.SetCredits("u1", 100, 0)
+	p.NoteModelCost("u1", "m", 0.3, 1000)
+	st, _ := p.Status("u1")
+	if st.CreditsEstimated < 99.69 || st.CreditsEstimated > 99.71 {
+		t.Errorf("CreditsEstimated=%v want ~99.7", st.CreditsEstimated)
+	}
+	p.SetCreditsDetailed("u1", 88, 100, 0, time.Time{}, 0)
+	st, _ = p.Status("u1")
+	if st.CreditsEstimated != 88 {
+		t.Errorf("SetCreditsDetailed 后 CreditsEstimated=%v want 88", st.CreditsEstimated)
+	}
+}
+
+// TestNoteModelCostZeroBalanceClearsFrac 余额扣到 0 后清掉小数零头：估算不能变负。
+func TestNoteModelCostZeroBalanceClearsFrac(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.SetCredits("u1", 1, 0)
+	p.NoteModelCost("u1", "m", 1.3, 1000) // 整数结转 1 → credits=0，还剩 0.3 零头必须清掉
+	st, _ := p.Status("u1")
+	if st.Credits != 0 || st.CreditsEstimated != 0 {
+		t.Fatalf("credits=%d estimated=%v want 0/0", st.Credits, st.CreditsEstimated)
+	}
+
+	p2 := New("")
+	p2.Add(&auth.Auth{UID: "u2"})
+	p2.SetCredits("u2", 0, 0)
+	p2.NoteModelCost("u2", "m", 0.3, 1000) // 余额已是 0 再扣 0.3，也不能变负
+	st2, _ := p2.Status("u2")
+	if st2.CreditsEstimated != 0 {
+		t.Fatalf("estimated=%v want 0", st2.CreditsEstimated)
+	}
+}
+
+// TestCreditsEstimatedJSONZeroIsPresent 估算舍入为 0 时 credits_estimated 仍要输出（不能 omitempty）。
+func TestCreditsEstimatedJSONZeroIsPresent(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.SetCredits("u1", 1, 0)
+	p.NoteModelCost("u1", "m", 0.999, 1000) // 估算 0.001 → 舍入 0
+	st, _ := p.Status("u1")
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"credits_estimated":0`) {
+		t.Fatalf("credits_estimated 为 0 时也应输出字段: %s", b)
+	}
+}
+
+// TestApplyBalanceAtomic 一次持锁提交解冻 + 余额 + 到期明细（替代 ReenableIfCredits + SetCreditsDetailed）。
+func TestApplyBalanceAtomic(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.Cooldown("u1", CoolHard, time.Hour, "余额不足")
+	at := time.Now().Add(2 * time.Hour)
+	p.ApplyBalance("u1", 500, 1000, 120, at, 120)
+	st, _ := p.Status("u1")
+	if st.Cooling {
+		t.Fatal("ApplyBalance 应清 CoolHard 解冻")
+	}
+	if st.Credits != 500 || st.CreditsTotal != 1000 || st.CreditsExpiring != 120 {
+		t.Fatalf("credits=%d total=%d expiring=%d want 500/1000/120", st.Credits, st.CreditsTotal, st.CreditsExpiring)
+	}
+	if st.CreditsEarliestRemaining != 120 || !st.CreditsEarliestExpiry.Equal(at) {
+		t.Fatalf("earliest=%v/%d want %v/120", st.CreditsEarliestExpiry, st.CreditsEarliestRemaining, at)
+	}
+	if p.Pick() == nil {
+		t.Fatal("ApplyBalance 后账号应可被选中")
 	}
 }

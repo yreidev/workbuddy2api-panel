@@ -25,6 +25,20 @@ export function lockLeft(iso: string | undefined, now: number): string {
 /** 最早解锁：第一个被锁账号恢复的时刻，没有就用全池解锁时刻 */
 export const earliestUnlock = (r: ModelLockRow) => (timeMs(r.unlock_at) != null ? r.unlock_at : r.fully_unlock_at)
 
+/** 重置时刻的本地钟点（HH:mm）；没有时间（含 Go 零值）返回空串 */
+export function resetClock(iso: string | undefined): string {
+  const t = timeMs(iso)
+  if (t == null) return ''
+  const d = new Date(t)
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
+}
+
+/** 「16:07 重置 · 剩余 2时47分」：有上游重置时刻用钟点，没有就退回原来的倒计时 */
+export function lockReset(iso: string | undefined, now: number): string {
+  const clock = resetClock(iso)
+  return clock ? clock + ' 重置 · 剩余 ' + lockLeft(iso, now) : lockLeft(iso, now)
+}
+
 /** 标题旁的一句话：整池不可用（含没号可用）优先，否则说几个模型部分限流 */
 export function lockSummary(rows: ModelLockRow[]): { text: string; bad: boolean } {
   if (!rows.length) return { text: '', bad: false }

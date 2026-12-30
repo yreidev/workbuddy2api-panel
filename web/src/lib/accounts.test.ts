@@ -24,7 +24,7 @@ describe('checkinNotice', () => {
     expect(checkinNotice({ checkin_done: false, credits: 25, checkin_message: '活动未开启' }))
       .toEqual({ level: 'danger', text: '签到失败：活动未开启' })
     expect(checkinNotice({ checkin_done: true, credits: 0, credits_total: 200 }))
-      .toEqual({ level: 'success', text: '签到成功，积分 0 / 200' })
+      .toEqual({ level: 'success', text: '签到成功，积分 0.00 / 200.00' })
     expect(checkinNotice({ checkin_done: true, checkin_message: '已签' }))
       .toEqual({ level: 'success', text: '今日已签到' })
     expect(checkinNotice({ checkin_done: true, balance_error: '超时' }))
@@ -90,8 +90,8 @@ describe('账号表辅助', () => {
     const unlimited = { ...base, uid: 'ent', enterprise: true, credits: 2 ** 40, credits_total: -1 }
     expect(creditPercent(unlimited, 50)).toBe(100)
     expect(creditsText(unlimited.credits, unlimited.credits_total)).toBe('不限')
-    expect(creditsText(120, 500)).toBe('120 / 500')
-    expect(creditsText(120, 0)).toBe('120')
+    expect(creditsText(120, 500)).toBe('120.00 / 500.00')
+    expect(creditsText(120, 0)).toBe('120.00')
     expect(creditsText(null, undefined)).toBe('—')
     const pool = poolCredits([{ ...base, credits: 30, credits_total: 100 }, { ...base, credits: 80 }, unlimited])
     expect(pool).toEqual({ remain: 110, total: 100, unlimited: 1, max: 80 })
@@ -224,8 +224,8 @@ describe('rateLimitInfo', () => {
   })
   it('只有上游重置时间', () => {
     const r = rateLimitInfo({ model: 'glm-5.3', kind: 'rate_limit', reset_at: new Date(t(16)).toISOString() }, at)
-    expect(r.detail).toBe('预计 2026-09-28 16:00 解封（剩余 2时00分）')
-    expect(r.short).toBe('2时00分后解封')
+    expect(r.detail).toBe('2026-09-28 16:00 重置 · 剩余 2时00分')
+    expect(r.short).toBe('16:00 重置 · 剩余 2时00分')
   })
   it('模型不可用', () => {
     const r = rateLimitInfo({ model: 'missing', kind: 'model_unavailable', until: new Date(t(15)).toISOString() }, at)

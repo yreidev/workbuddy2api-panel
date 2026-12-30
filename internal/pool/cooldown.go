@@ -19,6 +19,7 @@ func (p *Pool) SetCredits(uid string, credits, total int64) {
 	if e, ok := p.byUID[uid]; ok {
 		e.credits = credits
 		e.creditsTotal = total
+		e.creditsFrac = 0
 		p.dirty.Store(true)
 	}
 }
@@ -74,33 +75,58 @@ func (p *Pool) SetCreditsDetailed(uid string, credits, total, expiring int64, ea
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.byUID[uid]; ok {
-		if credits < 0 {
-			credits = 0
-		}
-		if expiring < 0 {
-			expiring = 0
-		}
-		if expiring > credits {
-			expiring = credits
-		}
-		now := time.Now()
-		if earliestRemaining < 0 {
-			earliestRemaining = 0
-		}
-		if earliestRemaining > credits {
-			earliestRemaining = credits
-		}
-		if earliestAt.IsZero() || !earliestAt.After(now) || earliestRemaining == 0 {
-			earliestAt = time.Time{}
-			earliestRemaining = 0
-		}
-		e.credits = credits
-		e.creditsTotal = total
-		e.creditsExpiring = expiring
-		e.creditsEarliestExpiry = earliestAt
-		e.creditsEarliestRemaining = earliestRemaining
+		setCreditsDetailedLocked(e, credits, total, expiring, earliestAt, earliestRemaining)
 		p.dirty.Store(true)
 	}
+}
+
+// setCreditsDetailedLocked 是 SetCreditsDetailed 的持锁实现（也供 ApplyBalance 复用）。
+func setCreditsDetailedLocked(e *entry, credits, total, expiring int64, earliestAt time.Time, earliestRemaining int64) {
+	if credits < 0 {
+		credits = 0
+	}
+	if expiring < 0 {
+		expiring = 0
+	}
+	if expiring > credits {
+		expiring = credits
+	}
+	now := time.Now()
+	if earliestRemaining < 0 {
+		earliestRemaining = 0
+	}
+	if earliestRemaining > credits {
+		earliestRemaining = credits
+	}
+	if earliestAt.IsZero() || !earliestAt.After(now) || earliestRemaining == 0 {
+		earliestAt = time.Time{}
+		earliestRemaining = 0
+	}
+	e.credits = credits
+	e.creditsTotal = total
+	e.creditsFrac = 0
+	e.creditsExpiring = expiring
+	e.creditsEarliestExpiry = earliestAt
+	e.creditsEarliestRemaining = earliestRemaining
+}
+
+// ApplyBalance 一次持锁提交「余额查询结果」：解冻语义同 ReenableIfCredits（仅
+// remain>0 且未禁用的账号清 CoolHard，不动软限流/modelCooldowns/熔断），余额与
+// 到期明细同 SetCreditsDetailed。两个 setter 串行调用时各持一次锁，中间在途对话
+// 的 NoteModelCost 扣费会被第二次写入的权威余额覆盖（估算短暂虚高）；合并为一次
+// 提交后没有这段竞态。
+func (p *Pool) ApplyBalance(uid string, remain, total, expiring int64, earliestAt time.Time, earliestRemaining int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return
+	}
+	if remain > 0 && !e.disabled {
+		p.reviveCoolingLocked(e, remain, total)
+	}
+	setCreditsDetailedLocked(e, remain, total, expiring, earliestAt, earliestRemaining)
+	p.dirty.Store(true)
 }
 
 // ClearExpiringSnapshots 清空所有账号的快过期/最早到期缓存。配置窗口改变时调用，
@@ -145,27 +171,40 @@ func (p *Pool) Cooldown(uid string, kind CoolKind, d time.Duration, reason strin
 // CooldownSoftForModel 429 的**模型级**软冷却入口（issue #31）：把该模型的冷却截止
 // 精确对齐到上游重置墙钟（不做指数堆加、不做 softStreak 计数）。
 //
-//   - resetAt 非零（带解析时间）→ modelCooldowns[model].Until = min(resetAt,
-//     now+softRateMax)，ResetAt 记录上游原始墙钟（台账 ResetAt）。不写 until
-//     （全账号级冷却不受模型级限流污染），切模型即可用（模型豁免）。
+//   - resetAt 非零（带解析时间）→ modelCooldowns[model].Until = resetAt（上游权威
+//     重置墙钟，不按 softRateMax 截断——截断会在真正重置前提前放行，再撞 6004
+//     反复多打）；ResetAt 同记原值。不写 until（全账号级冷却不受模型级限流污染），
+//     切模型即可用（模型豁免）。resetAt 已过期（时钟偏移/文案过期）→ now+1ms。
 //   - resetAt 零值（无时间文案）→ 有界退避：base 起按 softStreak 翻倍、封顶
 //     softRateMax，且**在软冷却中**（until 未到期）时不推进/不延长（兜底探测不再把
 //     冷却越堆越厚）。不记录模型（不豁免）。
 //
 // 与旧实现的差异：有上游重置时间时绝对不做指数堆加；无重置时间时，「冷却中兜底
 // 探测再 429」不再 softStreak++ 翻倍——这正是用户「全池被推到 2h 封顶」的元凶。
+// maxModelResetWait 模型级限流采用上游 resetAt 时的异常远期保护上限（7 天）：
+// 小时/日/周级限额完整保留不被 soft_rate_max 截断，仅防上游时钟错误或解析异常返回极远日期永久锁模型。
+const maxModelResetWait = 7 * 24 * time.Hour
+
 func (p *Pool) CooldownSoftForModel(uid string, base time.Duration, resetAt time.Time, model, reason string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.byUID[uid]; ok {
 		now := time.Now()
 		if !resetAt.IsZero() {
-			// 有上游重置时间：冷却截止 = min(resetAt, now+softRateMax)，不做指数放大。
+			// 有上游重置时间：模型级限流直接采信上游重置墙钟，不按 soft_rate_max 截断
+			// （截断会在真正重置前提前放行 → 再撞 6004 → 再截，白白多打上游）；
+			// 仅对超过 7 天的极端异常时间兜底封顶，防永久锁死。
+			until := resetAt
+			if !until.After(now) {
+				until = now.Add(time.Millisecond) // 已过期（时钟偏移/文案过期）→ 立即恢复
+			} else if maxUntil := now.Add(maxModelResetWait); until.After(maxUntil) {
+				until = maxUntil
+			}
 			if e.modelCooldowns == nil {
 				e.modelCooldowns = map[string]modelCooldown{}
 			}
 			e.modelCooldowns[model] = modelCooldown{
-				Until:   p.cappedSoftUntilLocked(now, resetAt),
+				Until:   until,
 				ResetAt: resetAt,
 				Reason:  reason,
 			}
