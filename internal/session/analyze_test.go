@@ -5,6 +5,7 @@
 package session
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -61,5 +62,24 @@ func TestAnalyzeRequestMatchesLegacy(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("case %d body=%s\n got=%+v\nwant=%+v", i, b, got, want)
 		}
+	}
+}
+
+func TestJSONStringValueInvalidUTF8Fallback(t *testing.T) {
+	raw := json.RawMessage([]byte{'"', 'a', 0xff, '"'})
+	if _, ok := jsonStringValue(raw); ok {
+		t.Fatal("invalid UTF-8 不应走快路径")
+	}
+	if got, want := contentSignature(raw), "a�"; got != want {
+		t.Fatalf("contentSignature=%q, want %q (json.Unmarshal 的 U+FFFD 语义)", got, want)
+	}
+	body := []byte(`{"messages":[{"role":"user","content":"a` + "ÿ" + `"}]}`)
+	got := AnalyzeRequest(body)
+	want := RequestAnalysis{
+		Key: ExtractKey(body), ConversationID: ResolveConversationID(body), PromptCacheKey: extractPromptCacheKey(body),
+		Conv: ParseConversation(body), Turn: ParseTurn(body), HasImage: HasImagePart(body),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("invalid UTF-8 body AnalyzeRequest 与老函数不一致: %+v vs %+v", got, want)
 	}
 }

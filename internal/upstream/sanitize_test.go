@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 )
@@ -662,5 +663,17 @@ func TestContainsFoldASCIIFirstByteCase(t *testing.T) {
 	}
 	if containsFoldASCII("harness", "harnessx") {
 		t.Fatal("needle 长于 s 不应命中")
+	}
+}
+
+func TestContainsFoldASCIILinearWorstCase(t *testing.T) {
+	// 大量小写 a、没有大写 A：旧 IndexByte 双搜索写法会 O(n²)（1MB 约 14s）。
+	text := strings.Repeat("a", 1<<20)
+	start := time.Now()
+	if containsFoldASCII(text, "anthropic") {
+		t.Fatal("unexpected match")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("containsFoldASCII 最坏输入过慢: %s", elapsed)
 	}
 }

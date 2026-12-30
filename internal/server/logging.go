@@ -274,11 +274,51 @@ func rewriteModel(body []byte, bare string) []byte {
 	if len(body) == 0 || bare == "" {
 		return body
 	}
+	if hasDuplicateModelKey(body) {
+		// 重复 model 键：gjson 取首个、sjson 只改首个，而后续 json.Unmarshal 是后值
+		// 覆盖——出站模型会与路由选定的 bare 不一致。回退旧的对象改写路径（map 后值
+		// 覆盖 + 整体 marshal 只留一个 model）。
+		return rewriteModelObjectPath(body, bare)
+	}
 	r := gjson.GetBytes(body, "model")
 	if r.Type != gjson.String || r.String() == bare {
 		return body
 	}
 	out, err := sjson.SetBytes(body, "model", bare)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// hasDuplicateModelKey 报告顶层对象是否出现不止一个 model 键（gjson ForEach 只遍历
+// 顶层成员）。普通请求只有一次，不触发慢路径。
+func hasDuplicateModelKey(body []byte) bool {
+	n := 0
+	gjson.ParseBytes(body).ForEach(func(k, _ gjson.Result) bool {
+		if k.String() == "model" {
+			n++
+			if n > 1 {
+				return false
+			}
+		}
+		return true
+	})
+	return n > 1
+}
+
+// rewriteModelObjectPath 是改写前的旧实现（整包 map 往返），只给重复 model 键的
+// 畸形输入兜底。
+func rewriteModelObjectPath(body []byte, bare string) []byte {
+	var obj map[string]any
+	if err := json.Unmarshal(body, &obj); err != nil {
+		return body
+	}
+	if cur, ok := obj["model"].(string); !ok || cur == bare {
+		return body
+	}
+	obj["model"] = bare
+	out, err := json.Marshal(obj)
 	if err != nil {
 		return body
 	}

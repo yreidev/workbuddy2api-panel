@@ -5,6 +5,7 @@
 package server
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -568,5 +569,17 @@ func TestHealthzDoesNotLogTableRow(t *testing.T) {
 	})
 	if strings.Contains(out, "| #") {
 		t.Errorf("healthz/models/status must not emit table rows:\n%s", out)
+	}
+}
+
+func TestRewriteModelDuplicateModelKeyFallsBack(t *testing.T) {
+	in := []byte(`{"model":"alias","model":"alias","messages":[]}`)
+	got := rewriteModel(in, "bare")
+	var m map[string]any
+	if err := json.Unmarshal(got, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["model"] != "bare" {
+		t.Fatalf("duplicate model 应回退旧路径得到 bare，got=%s", got)
 	}
 }

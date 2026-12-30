@@ -129,8 +129,7 @@ var sanitizeIdentityVerbs = []string{
 }
 
 // containsFoldASCII 不分配内存的大小写不敏感子串判断，needle 须是小写 ASCII。
-// 用 IndexByte 先找首字节（小写与大写两种形态），避免对每个字节做一次比较；
-// 长文本（几十万字节的 prompt 内容）上是 O(n) 的字节循环 → SIMD 搜索。
+// 单趟逐字节扫描，首字节大小写两态命中才 EqualFold（O(n)）。
 func containsFoldASCII(s, needle string) bool {
 	n := len(needle)
 	if n == 0 {
@@ -147,17 +146,31 @@ func containsFoldASCII(s, needle string) bool {
 	if first >= 'a' && first <= 'z' {
 		upper = first - ('a' - 'A')
 	}
+	// 单趟扫描：只对「另一种大小写首字节」缓存下一个位置，不能每轮都对 s[i:] 调
+	// IndexByte 找它——文本有大量小写首字节、没有大写对应（如 strings.Repeat("a",
+	// 1<<20)）时会退化成 O(n²)（实测 1MB 13.9s）。nextUpper: -1 未查，-2 之后没有。
+	nextUpper := -1
 	for i := 0; i+n <= len(s); {
 		j := strings.IndexByte(s[i:], first)
-		if upper != 0 && upper != first {
-			if k := strings.IndexByte(s[i:], upper); k >= 0 && (j < 0 || k < j) {
-				j = k
+		if j >= 0 {
+			j += i
+		}
+		if upper != 0 {
+			if nextUpper == -1 || (nextUpper >= 0 && nextUpper < i) {
+				if k := strings.IndexByte(s[i:], upper); k >= 0 {
+					nextUpper = i + k
+				} else {
+					nextUpper = -2
+				}
+			}
+			if nextUpper >= 0 && (j < 0 || nextUpper < j) {
+				j = nextUpper
 			}
 		}
 		if j < 0 {
 			return false
 		}
-		i += j
+		i = j
 		if i+n > len(s) {
 			return false
 		}

@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"unicode/utf8"
 )
 
 // jsonStringValue 尝试把 JSON 字符串 raw 直接解出文本，不经过 json.Unmarshal 的
@@ -26,8 +27,13 @@ import (
 // 去掉两端引号即可。含反斜杠的字符串回退到 json.Unmarshal（转义语义完全一致）。
 func jsonStringValue(raw json.RawMessage) (string, bool) {
 	b := bytes.TrimSpace(raw)
-	if len(b) >= 2 && b[0] == '"' && b[len(b)-1] == '"' && bytes.IndexByte(b[1:len(b)-1], '\\') < 0 {
-		return string(b[1 : len(b)-1]), true
+	if len(b) >= 2 && b[0] == '"' && b[len(b)-1] == '"' {
+		inner := b[1 : len(b)-1]
+		// json.Unmarshal 会把无效 UTF-8 替换成 U+FFFD；直接切片会保留原字节，
+		// 必须先确认 inner 是有效 UTF-8，否则回退 json.Unmarshal。
+		if bytes.IndexByte(inner, '\\') < 0 && utf8.Valid(inner) {
+			return string(inner), true
+		}
 	}
 	return "", false
 }
