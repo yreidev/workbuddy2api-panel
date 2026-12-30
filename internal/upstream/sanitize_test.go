@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 )
@@ -654,4 +655,38 @@ func TestContainsFoldASCII(t *testing.T) {
 func newTestUpstream(t *testing.T, h http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(h)
+}
+
+func TestContainsFoldASCIIFirstByteCase(t *testing.T) {
+	if !containsFoldASCII("xx HARNESS", "harness") || !containsFoldASCII("XX Harness", "harness") {
+		t.Fatal("首字母大小写形态应命中")
+	}
+	if !containsFoldASCII("prefix x-AnThRoPiC-BiLlInG-HeAdEr", "x-anthropic-billing-header") {
+		t.Fatal("混合大小写裸头应命中")
+	}
+	if !containsFoldASCII("aaabbb-tag", "-tag") {
+		t.Fatal("非字母首字节应命中")
+	}
+	if !containsFoldASCII("anything", "") {
+		t.Fatal("空 needle 应命中")
+	}
+	if containsFoldASCII("harness", "harnessx") {
+		t.Fatal("needle 长于 s 不应命中")
+	}
+	// 大文本只有单一大小写首字节、完全没有另一种大小写首字节时必须保持线性复杂度，不能退化为 O(n²)。
+	// 旧实现在 1 MiB 全 'a'/'A' 或全 'x'/'X' 上单次可慢到十余秒，这里应当在毫秒级返回。
+	start := time.Now()
+	for _, big := range []string{strings.Repeat("a", 1<<20), strings.Repeat("A", 1<<20)} {
+		if hasFingerprint(big) {
+			t.Fatal("纯 'a'/'A' 文本不应命中指纹")
+		}
+	}
+	for _, big := range []string{strings.Repeat("x", 1<<20), strings.Repeat("X", 1<<20)} {
+		if containsFoldASCII(big, "x-anthropic-billing-header") {
+			t.Fatal("纯 'x'/'X' 文本不应命中裸头")
+		}
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("1 MiB 退化样本耗时过长：%v（疑似 O(n²) 回归）", d)
+	}
 }

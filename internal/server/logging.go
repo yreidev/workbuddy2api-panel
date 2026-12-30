@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tidwall/gjson"
+
 	"github.com/yreidev/workbuddy2api-panel/internal/logfmt"
 	"github.com/yreidev/workbuddy2api-panel/internal/pool"
 	"github.com/yreidev/workbuddy2api-panel/internal/reqlog"
@@ -263,10 +265,60 @@ func (s *chatStatsReader) Read(p []byte) (int, error) {
 
 // rewriteModel 把 outbound chat body 的 model 字段替换为 bare（保留其余字段原样）。
 // 仅当 bare != 原 model 时由 chatCompletions 调用；body 不可解析时原样返回（不二次错误化）。
+//
+// 旧实现每次整包 json.Unmarshal 成 map[string]any 再 json.Marshal（1.3MB body 约 8ms
+// + 5.6MB 分配）。这里在顶层为唯一普通 "model" 键且为合法 JSON 对象时直接按字节偏移
+// 原位拼接替换（零 map 分配）；遇到重复 "model" 键或转义键名（如 "\u006dodel"）时回退
+// 到 map[string]any 改写，避免只改首键导致下游按末键还原旧模型。
 func rewriteModel(body []byte, bare string) []byte {
 	if len(body) == 0 || bare == "" {
 		return body
 	}
+	if !gjson.ValidBytes(body) {
+		return body
+	}
+	root := gjson.ParseBytes(body)
+	if !root.IsObject() {
+		return body
+	}
+	modelCount := 0
+	var modelKeyRaw string
+	var modelVal gjson.Result
+	root.ForEach(func(k, v gjson.Result) bool {
+		if k.String() == "model" {
+			modelCount++
+			modelKeyRaw = k.Raw
+			modelVal = v
+			if modelCount > 1 {
+				return false
+			}
+		}
+		return true
+	})
+	if modelCount == 0 {
+		return body
+	}
+	if modelCount > 1 || modelKeyRaw != `"model"` {
+		return rewriteModelFallback(body, bare)
+	}
+	if modelVal.Type != gjson.String || modelVal.String() == bare {
+		return body
+	}
+	if modelVal.Index <= 0 || modelVal.Index+len(modelVal.Raw) > len(body) {
+		return rewriteModelFallback(body, bare)
+	}
+	quoted, err := json.Marshal(bare)
+	if err != nil {
+		return body
+	}
+	out := make([]byte, 0, len(body)-len(modelVal.Raw)+len(quoted))
+	out = append(out, body[:modelVal.Index]...)
+	out = append(out, quoted...)
+	out = append(out, body[modelVal.Index+len(modelVal.Raw):]...)
+	return out
+}
+
+func rewriteModelFallback(body []byte, bare string) []byte {
 	var obj map[string]any
 	if err := json.Unmarshal(body, &obj); err != nil {
 		return body

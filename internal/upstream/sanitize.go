@@ -128,17 +128,58 @@ var sanitizeIdentityVerbs = []string{
 	"powered by", "built on", "built by", "created by", "developed by", "made by", "trained by",
 }
 
-// containsFoldASCII 不分配内存的大小写不敏感子串判断，needle 须是小写 ASCII。
+// containsFoldASCII 不分配内存的大小写不敏感子串判断，needle 须是 ASCII。
+// 分别缓存小写与大写首字节的下一次出现位置，并用 SIMD strings.IndexByte 跳搜：
+// 即使某一种大小写形态在全文完全缺失，也不会反复重扫后缀，严格保证 O(n)。
 func containsFoldASCII(s, needle string) bool {
 	n := len(needle)
-	for i := 0; i+n <= len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
+	if n == 0 {
+		return true
+	}
+	if n > len(s) {
+		return false
+	}
+	first := needle[0]
+	if first >= 'A' && first <= 'Z' {
+		first += 'a' - 'A'
+	}
+	upper := byte(0)
+	if first >= 'a' && first <= 'z' {
+		upper = first - ('a' - 'A')
+	}
+	limit := len(s) - n
+	// -2 表示尚未搜索，-1 表示后缀中已无该字节。
+	nextLo := -2
+	nextHi := -1
+	if upper != 0 && upper != first {
+		nextHi = -2
+	}
+	for i := 0; i <= limit; {
+		if nextLo == -2 || (nextLo >= 0 && nextLo < i) {
+			if j := strings.IndexByte(s[i:limit+1], first); j >= 0 {
+				nextLo = i + j
+			} else {
+				nextLo = -1
+			}
 		}
-		if c == needle[0] && strings.EqualFold(s[i:i+n], needle) {
+		if nextHi == -2 || (nextHi >= 0 && nextHi < i) {
+			if k := strings.IndexByte(s[i:limit+1], upper); k >= 0 {
+				nextHi = i + k
+			} else {
+				nextHi = -1
+			}
+		}
+		pos := nextLo
+		if nextHi >= 0 && (pos < 0 || nextHi < pos) {
+			pos = nextHi
+		}
+		if pos < 0 {
+			return false
+		}
+		if strings.EqualFold(s[pos:pos+n], needle) {
 			return true
 		}
+		i = pos + 1
 	}
 	return false
 }
@@ -253,7 +294,13 @@ func hasFingerprint(text string) bool {
 			return true
 		}
 	}
-	return sanitizeBareHdrRe.MatchString(text) || hasChannelFingerprint(text)
+	// sanitizeBareHdrRe 是 (?i) 字面量正则，但 Go regexp 在长文本上很慢（1.25MB 文本
+	// 一次 MatchString 约 36ms）。直接用不分配内存的 containsFoldASCII 按更稀有的首字母
+	// x/X 做同字面量预检，未命中直接跳过正则；命中（极少）再跑正则确认，语义不变。
+	if containsFoldASCII(text, "x-anthropic-billing-header") && sanitizeBareHdrRe.MatchString(text) {
+		return true
+	}
+	return hasChannelFingerprint(text)
 }
 
 // sanitizeContent 兼容字符串与多模态数组；只动 text part，image 等 part 不动。

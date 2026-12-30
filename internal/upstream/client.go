@@ -2020,7 +2020,7 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 		meta.MessageID = session.NewUUIDv7Hex()
 	}
 	prepStart := time.Now()
-	prepared := c.prepareBodyWithOpts(body, a.Realm(), OfficialBodyOpts{
+	prepOpts := OfficialBodyOpts{
 		CliVersion:            c.cliVersion(a),
 		CacheRetention:        defaultCacheRetention,
 		HarnessStep:           meta.HarnessStep,
@@ -2028,11 +2028,10 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 		ConversationID:        meta.ConversationID,
 		ConversationRequestID: meta.ConversationRequestID,
 		PromptCacheKey:        meta.PromptCacheKey,
-	})
-	prepDone := time.Now()
-	if c.globalOn(a) {
-		prepared = ensureConsoleSystem(prepared)
+		EnsureConsoleSystem:   c.globalOn(a),
 	}
+	prepared := c.prepareBodyWithOpts(body, a.Realm(), prepOpts)
+	prepDone := time.Now()
 	base := c.chatBase(a)
 	// 出站对话正文 gzip 压缩（对齐官方 5.13.2 / 5.13.4 内置 CLI 的 GzipRequestProcessor）：
 	// 两域 productFeatures.RequestBodyGzip 均为 true 且无最小字节阈值；仅面向官方 WorkBuddy 入口

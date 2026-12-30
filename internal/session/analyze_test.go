@@ -63,3 +63,43 @@ func TestAnalyzeRequestMatchesLegacy(t *testing.T) {
 		}
 	}
 }
+
+// TestAnalyzeRequestInvalidUTF8Consistency 非法 UTF-8 原始字节（0xff）能通过父级 json.Unmarshal
+// 保留在 RawMessage 中；jsonStringValue 快路径必须拒绝非法 UTF-8 并回退 json.Unmarshal
+// （替换为 U+FFFD），确保纯字符串形态与等价文本数组形态产出完全一致的粘性键与会话签名。
+func TestAnalyzeRequestInvalidUTF8Consistency(t *testing.T) {
+	strBody := append([]byte(`{"messages":[{"role":"system","content":"s`), 0xff)
+	strBody = append(strBody, []byte(`"},{"role":"user","content":"a`)...)
+	strBody = append(strBody, 0xff)
+	strBody = append(strBody, []byte(`"}]}`)...)
+
+	arrBody := append([]byte(`{"messages":[{"role":"system","content":[{"type":"text","text":"s`), 0xff)
+	arrBody = append(arrBody, []byte(`"}]},{"role":"user","content":[{"type":"text","text":"a`)...)
+	arrBody = append(arrBody, 0xff)
+	arrBody = append(arrBody, []byte(`"}]}]}`)...)
+
+	gotStr := AnalyzeRequest(strBody)
+	wantStr := RequestAnalysis{
+		Key:            ExtractKey(strBody),
+		ConversationID: ResolveConversationID(strBody),
+		PromptCacheKey: extractPromptCacheKey(strBody),
+		Conv:           ParseConversation(strBody),
+		Turn:           ParseTurn(strBody),
+		HasImage:       HasImagePart(strBody),
+	}
+	if !reflect.DeepEqual(gotStr, wantStr) {
+		t.Fatalf("非法 UTF-8 字符串形态与老实现不一致:\n got=%+v\nwant=%+v", gotStr, wantStr)
+	}
+
+	gotArr := AnalyzeRequest(arrBody)
+	if gotStr.Key != gotArr.Key || gotStr.Conv.Opener != gotArr.Conv.Opener || gotStr.Turn.Key != gotArr.Turn.Key {
+		t.Fatalf("非法 UTF-8 字符串与等价文本数组签名不一致:\nstr=%+v\narr=%+v", gotStr, gotArr)
+	}
+
+	if _, ok := jsonStringValue([]byte{'"', 'a', 0xff, '"'}); ok {
+		t.Fatal("jsonStringValue 不应对非法 UTF-8 走快路径")
+	}
+	if _, ok := jsonStringValue([]byte(`"a"b"`)); ok {
+		t.Fatal("jsonStringValue 不应对含未转义引号的串走快路径")
+	}
+}

@@ -66,3 +66,20 @@ func TestPrepareChatBodyNoEscapeHTML(t *testing.T) {
 		t.Fatalf("ensureConsoleSystem 后应保留原始 < > & 字符，实际：%s", outGlobal)
 	}
 }
+
+// TestPrepareChatBodyEnsureConsoleSystem 验证 EnsureConsoleSystem 选项与 prepare 后再
+// ensureConsoleSystem 等价：非 system 首条时前置兜底 system，首条已 system 时不重复注入。
+func TestPrepareChatBodyEnsureConsoleSystem(t *testing.T) {
+	src := []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`)
+	base := prepareChatBody(src, false, nil, nil, OfficialBodyOpts{CliVersion: "2.185.0"})
+	want := ensureConsoleSystem(base)
+	got := prepareChatBody(src, false, nil, nil, OfficialBodyOpts{CliVersion: "2.185.0", EnsureConsoleSystem: true})
+	if !bytes.Equal(got, want) {
+		t.Fatalf("EnsureConsoleSystem 结果不一致:\n got=%s\nwant=%s", got, want)
+	}
+	sys := []byte(`{"model":"m","messages":[{"role":"system","content":"s"},{"role":"user","content":"hi"}]}`)
+	got2 := prepareChatBody(sys, false, nil, nil, OfficialBodyOpts{CliVersion: "2.185.0", EnsureConsoleSystem: true})
+	if bytes.Count(got2, []byte(`"role":"system"`)) != 1 {
+		t.Fatalf("首条已 system 不应重复注入: %s", got2)
+	}
+}

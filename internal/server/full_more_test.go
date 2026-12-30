@@ -566,14 +566,37 @@ func TestFull8LoggingEdges(t *testing.T) {
 		{"", "x", ""},
 		{`{"model":"m"}`, "", `{"model":"m"}`},
 		{`{bad`, "x", `{bad`},
+		{`{"model":"m", bad`, "x", `{"model":"m", bad`},
 		{`{"model":5}`, "x", `{"model":5}`},
 		{`{"model":"m"}`, "m", `{"model":"m"}`},
 		{`{"model":"m"}`, "x", `{"model":"x"}`},
+		{"  \n{\"model\":\"m\",\"messages\":[]} ", "x", "  \n{\"model\":\"x\",\"messages\":[]} "},
+		{`{"messages":[{"model":"inner"}],"model":"m"}`, "x", `{"messages":[{"model":"inner"}],"model":"x"}`},
 	}
 	for _, tc := range cases {
 		if got := string(rewriteModel([]byte(tc.body), tc.bare)); got != tc.want {
 			t.Errorf("rewriteModel(%q,%q) = %q，应为 %q", tc.body, tc.bare, got, tc.want)
 		}
+	}
+	// 重复 "model" 键与转义键名回退到对象改写：保证最终 JSON 解出的 model 唯一等于 bare，
+	// 不会被尾部的旧 "model" 键覆盖。
+	for _, dup := range []string{
+		`{"model":"alias","model":"alias","messages":[]}`,
+		`{"model":"x","model":"alias","messages":[]}`,
+		`{"\u006dodel":"alias","messages":[]}`,
+	} {
+		got := rewriteModel([]byte(dup), "x")
+		var obj map[string]any
+		if err := json.Unmarshal(got, &obj); err != nil {
+			t.Fatalf("rewriteModel(%q) 产出非法 JSON: %v (%s)", dup, err, got)
+		}
+		if obj["model"] != "x" {
+			t.Fatalf("rewriteModel(%q) 解出 model=%v，应为 x (%s)", dup, obj["model"], got)
+		}
+	}
+	// 重复键中末键已是目标值时不应破坏输入。
+	if got := string(rewriteModel([]byte(`{"model":"alias","model":"x"}`), "x")); got != `{"model":"alias","model":"x"}` {
+		t.Fatalf("末键已是目标值应原样返回: %s", got)
 	}
 
 	delta := usageDeltaFromResponse(map[string]any{"usage": map[string]any{
