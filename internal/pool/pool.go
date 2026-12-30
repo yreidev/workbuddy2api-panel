@@ -56,6 +56,9 @@ type Pool struct {
 	// 收费与否的判据见 floorBlockedForRealmModel：本地实测台账优先，缺失时用上游目录
 	// 倍率（modelRateOf 注入）兜底，避免「无观测的高价新模型」绕过保底。
 	creditFloor int64
+	// creditLowHook 本地估算跌破积分保底时的回调（SetCreditLowHook 注入；main 用
+	// scheduler.RefreshBalanceAsync 装配，向云端查真实余额）。p.mu 解锁后才调用。
+	creditLowHook func(uid string)
 	// stickyLimitOverrides 当前配置了单账号粘性会话上限覆盖（maxStickySessions != nil）的账号数；
 	// 供 session.Router 快路径 O(1) 判断是否存在单号覆盖，避免全池未配置上限时每请求拿锁。
 	stickyLimitOverrides atomic.Int32
@@ -257,6 +260,14 @@ func (p *Pool) CreditFloor() int64 {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.creditFloor
+}
+
+// SetCreditLowHook 注入「本地积分估算跌破积分保底」的回调（main 用 scheduler.RefreshBalanceAsync 装配）。
+// 回调在 p.mu 解锁后调用，不得阻塞（可自行起 goroutine）；nil = 关闭。
+func (p *Pool) SetCreditLowHook(fn func(uid string)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.creditLowHook = fn
 }
 
 // SetCreditFloor 注入积分保底线（main 从 config 解析后调用）。

@@ -1145,6 +1145,30 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 	s.runBalanceRefresh(context.Background(), false)
 }
 
+// RefreshBalanceAsync 后台刷新单个账号的余额（本地积分估算跌破保底时由 Pool 的
+// credit-low 回调触发）：与周期余额刷新同一套 fetchUserResource + SetCreditsDetailed
+// 口径；失败只记日志，不冷却/不罚号。
+func (s *Scheduler) RefreshBalanceAsync(uid string) {
+	if uid == "" {
+		return
+	}
+	a := s.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		remain, total, expiring, earliestAt, earliestRemaining, err := s.fetchUserResource(ctx, a, s.ExpiringSoonWindow())
+		if err != nil {
+			log.Printf("balance low-refresh %s: %v", logfmt.Label(uid, a.Nickname), err)
+			return
+		}
+		s.cfg.Pool.ReenableIfCredits(uid, remain, total)
+		s.cfg.Pool.SetCreditsDetailed(uid, remain, total, expiring, earliestAt, earliestRemaining)
+	}()
+}
+
 // runBalanceRefresh 限制并发数（balanceRefreshConcurrency）查询余额；
 // 调度层补 1 次 429 重试（5xx/网络/DNS 重试由 upstream.retryBillingTransient 负责），随 ctx 取消停止新派发。
 // paced=true（后台周期刷新）时在账号派发间叠加节流与随机抖动，避免多号瞬间突发打向上游；

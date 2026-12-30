@@ -147,11 +147,19 @@ export function CreditsCell({ a, poolMax, now }: { a: Account; poolMax: number; 
   const unlimited = isUnlimited(a)
   if (a.credits == null && !unlimited) return <span className="text-muted">—</span>
   const pct = creditPercent(a, poolMax)
-  const tip = unlimited ? '企业版不限量' : a.enterprise ? '企业版：剩余额度 / 分配额度（按周期重置）' : undefined
+  const est = a.credits_estimated
+  const shown = !unlimited && est != null && Math.abs(est - (a.credits ?? 0)) >= 0.005 ? Math.round(est * 100) / 100 : a.credits
+  const tip = unlimited
+    ? '企业版不限量'
+    : a.enterprise
+      ? '企业版：剩余额度 / 分配额度（按周期重置）'
+      : est != null && Math.abs(est - (a.credits ?? 0)) >= 0.005
+        ? '本地实时估算（最近余额查询 ' + a.credits + '）'
+        : undefined
   return (
     <Hint tip={tip} className="flex min-w-28 flex-col gap-1">
       <span className="font-mono text-sm font-medium tabular-nums">
-        {unlimited ? '不限' : a.credits}
+        {unlimited ? '不限' : shown}
         {!unlimited && !!a.credits_total && <span className="text-xs font-normal text-muted">/{a.credits_total}</span>}
       </span>
       <ProgressBar aria-label={unlimited ? '不限量' : a.credits_total ? `剩余 ${pct}%` : '积分（相对池内最高）'} value={pct} size="sm" className="max-w-28">

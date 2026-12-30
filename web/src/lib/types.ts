@@ -46,6 +46,8 @@ export interface Account {
   note?: string
   credits: number | null
   credits_total?: number
+  /** 本地实时估算的剩余积分（最近余额查询的 credits 减去本地逐笔 usage.credit 零头） */
+  credits_estimated?: number
   credits_expiring?: number
   credits_earliest_expiry?: string
   credits_earliest_remaining?: number
