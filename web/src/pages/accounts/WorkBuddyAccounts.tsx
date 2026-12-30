@@ -191,7 +191,7 @@ export function WorkBuddyAccounts({ filterKey, data, fetchedAt, status: controll
   if (proxiesInUse || summaryCounts.blocked) {
     tiles.push({ id: 'blocked', label: '因代理暂停', value: summaryCounts.blocked, color: summaryCounts.blocked > 0 ? 'text-warning' : 'text-muted' })
   }
-  const creditSum = pool.total > 0 ? `${pool.remain} / ${pool.total}` : pool.remain
+  const creditSum = pool.total > 0 ? `${pool.remain.toFixed(2)} / ${pool.total.toFixed(2)}` : pool.remain.toFixed(2)
   const creditNotes = [
     pool.unlimited > 0 ? `+${pool.unlimited} 企业不限` : '',
     disabledCount > 0 ? '不含已禁用' : '',

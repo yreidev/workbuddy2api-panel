@@ -123,11 +123,17 @@ export function rateLimitInfo(row: RateLimitedModel, now: number): RateLimitInfo
  */
 export const isUnlimited = (a: Pick<Account, 'credits_total'>) => a.credits_total === -1
 
-/** 积分的文字口径（toast、详情）：「120 / 500」「120」「不限」 */
+/** 积分显示固定两位小数（实时估算会有小数） */
+export function fmtCredits2(n: number | null | undefined): string {
+  if (n == null) return '—'
+  return Number(n).toFixed(2)
+}
+
+/** 积分的文字口径（toast、详情）：「120.00 / 500.00」「120.00」「不限」 */
 export function creditsText(credits: number | null | undefined, total: number | null | undefined): string {
   if (total === -1) return '不限'
   if (credits == null) return '—'
-  return total && total > 0 ? credits + ' / ' + total : String(credits)
+  return total && total > 0 ? fmtCredits2(credits) + ' / ' + fmtCredits2(total) : fmtCredits2(credits)
 }
 
 export interface CheckinResp {
@@ -159,7 +165,7 @@ export function poolCredits(list: readonly Account[]) {
   for (const a of list) {
     if (a.disabled) continue
     if (isUnlimited(a)) { unlimited++; continue }
-    const c = Number.isFinite(a.credits) ? Math.max(0, Number(a.credits)) : 0
+    const c = Number.isFinite(a.credits_estimated) ? Math.max(0, Number(a.credits_estimated)) : (Number.isFinite(a.credits) ? Math.max(0, Number(a.credits)) : 0)
     const t = Number.isFinite(a.credits_total) ? Math.max(0, Number(a.credits_total)) : 0
     remain += c
     total += t
@@ -232,7 +238,7 @@ export function summarizeWorkBuddyByRealm(list: readonly Account[], fetchedAt: n
 /** 积分进度百分比：不限量为满；有总额按 剩余/总额；旧数据没有总额时按池内最高 = 100% */
 export function creditPercent(a: Account, poolMax: number): number {
   if (isUnlimited(a)) return 100
-  const c = Number.isFinite(a.credits) ? Math.max(0, Number(a.credits)) : 0
+  const c = Number.isFinite(a.credits_estimated) ? Math.max(0, Number(a.credits_estimated)) : (Number.isFinite(a.credits) ? Math.max(0, Number(a.credits)) : 0)
   if (a.credits_total && a.credits_total > 0) return Math.min(100, Math.round((c / a.credits_total) * 100))
   return Math.min(100, Math.round((c / Math.max(1, poolMax)) * 100))
 }
