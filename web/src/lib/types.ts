@@ -338,6 +338,8 @@ export interface ModelLockRow {
   unlock_at: string
   /** 最后一个被锁账号恢复的时刻 */
   fully_unlock_at: string
+  /** 上游「将在 … 重置」的重置时刻（6004 才有，最早的一个）；显示「xx:xx 重置 · 剩余 xh xm」 */
+  reset_at?: string
   reason?: string
 }
 

@@ -74,9 +74,9 @@ export function activeRateLimits(a: Account) {
 export interface RateLimitInfo {
   model: string
   unavailable: boolean
-  /** 完整说明：「预计 2026-09-28 16:00 解封（剩余 2时00分）」「网关 2026-09-28 15:00 起重试（剩余 1时00分） · 上游称 2026-09-28 16:00 恢复」 */
+  /** 完整说明：「2026-09-28 16:00 重置 · 剩余 2时00分」「网关 2026-09-28 15:00 起重试（剩余 1时00分） · 上游称 2026-09-28 16:00 恢复」 */
   detail: string
-  /** 表格里的短说明：「2时00分后解封」「1时00分后重试」「不可用 · 1时00分后重试」 */
+  /** 表格里的短说明：「16:00 重置 · 剩余 2时00分」「1时00分后重试」「不可用 · 1时00分后重试」 */
   short: string
   /** 上游重置时刻优先，没有就用网关最早重试时刻 */
   deadline: number | null
@@ -84,8 +84,8 @@ export interface RateLimitInfo {
 
 /**
  * 限流 / 模型不可用的展示文案（口径与上游旧面板 rateLimitMeta 一致，见 accounts.test.ts）：
- * 上游给了重置时间（reset_at）就按它说「几点解封」；网关更早重试（until 早于 reset_at，网关把重试
- * 封顶在软冷却上限内）时两个时刻都写出来，倒计时跟着 until——这一行在 until 到了就消失，按 reset_at
+ * 上游给了重置时间（reset_at）就按它说「xx:xx 重置 · 剩余 xh xm」；网关更早重试（until 早于
+ * reset_at，旧数据）时两个时刻都写出来，倒计时跟着 until——这一行在 until 到了就消失，按 reset_at
  * 倒数会和实际恢复对不上（上游 20c3997）。只有 until 就按它说「几点恢复」；都没有就是「时间未知」。
  * 模型不可用只说多久后重试。
  */
@@ -112,9 +112,12 @@ export function rateLimitInfo(row: RateLimitedModel, now: number): RateLimitInfo
     }
   }
   const detail = resetAt != null
-    ? '预计 ' + fmtLocalDateTime(resetAt) + ' 解封' + (remaining ? '（剩余 ' + dur(remaining) + '）' : '')
+    ? fmtLocalDateTime(resetAt) + ' 重置' + (remaining ? ' · 剩余 ' + dur(remaining) : '')
     : until != null ? '预计 ' + fmtLocalDateTime(until) + ' 恢复（剩余 ' + dur(remaining) + '）' : '预计解封时间未知'
-  return { model, unavailable: false, deadline, detail, short: remaining ? dur(remaining) + '后解封' : '解封时间未知' }
+  const short = resetAt != null
+    ? (remaining ? fmtLocalDateTime(resetAt).slice(11) + ' 重置 · 剩余 ' + dur(remaining) : '等待重置')
+    : (remaining ? dur(remaining) + '后解封' : '解封时间未知')
+  return { model, unavailable: false, deadline, detail, short }
 }
 
 /**

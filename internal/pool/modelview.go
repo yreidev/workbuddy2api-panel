@@ -42,6 +42,9 @@ type ModelLockRow struct {
 	FullyUnlockAt time.Time `json:"fully_unlock_at"`
 	// Reason 该模型被锁的原因（取最早解锁账号的上游原文）。
 	Reason string `json:"reason,omitempty"`
+	// ResetAt 上游「将在 … 重置」的原始重置时刻（6004 才有；取被锁账号里最早的一个）。
+	// 6004 的 UnlockAt 已直接等于上游重置墙钟，这里单列供面板显示「xx:xx 重置」。
+	ResetAt time.Time `json:"reset_at,omitzero"`
 }
 
 // ModelLockView 汇总当前所有「有未过期模型级限流」的 (域, 模型)，按不可用优先排序。
@@ -68,6 +71,7 @@ func (p *Pool) ModelLockView() []ModelLockRow {
 		locked   int
 		unlockAt time.Time
 		fullyAt  time.Time
+		resetAt  time.Time
 		reason   string
 	}
 	rows := make(map[string]*agg)
@@ -97,6 +101,9 @@ func (p *Pool) ModelLockView() []ModelLockRow {
 			if a.fullyAt.IsZero() || mc.Until.After(a.fullyAt) {
 				a.fullyAt = mc.Until
 			}
+			if !mc.ResetAt.IsZero() && (a.resetAt.IsZero() || mc.ResetAt.Before(a.resetAt)) {
+				a.resetAt = mc.ResetAt
+			}
 		}
 	}
 	if len(rows) == 0 {
@@ -115,6 +122,7 @@ func (p *Pool) ModelLockView() []ModelLockRow {
 			UnlockAt:      a.unlockAt,
 			FullyUnlockAt: a.fullyAt,
 			Reason:        a.reason,
+			ResetAt:       a.resetAt,
 		}
 		for _, e := range p.byUID {
 			if e.a.Realm() != realm {

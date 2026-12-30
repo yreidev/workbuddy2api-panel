@@ -75,6 +75,28 @@ func TestModelLockViewPartial(t *testing.T) {
 	}
 }
 
+// TestModelLockViewResetAt 6004 的 reset_at 透出：取被锁账号里最早的 ResetAt。
+func TestModelLockViewResetAt(t *testing.T) {
+	p := lockViewPool(t)
+	base := time.Now()
+	p.mu.Lock()
+	p.byUID["u1"].modelCooldowns = map[string]modelCooldown{
+		"glm-5.3": {Until: base.Add(2 * time.Hour), ResetAt: base.Add(2 * time.Hour), Reason: "6004 model rate limit"},
+	}
+	p.byUID["u2"].modelCooldowns = map[string]modelCooldown{
+		"glm-5.3": {Until: base.Add(time.Hour), ResetAt: base.Add(time.Hour), Reason: "6004 model rate limit"},
+	}
+	p.mu.Unlock()
+
+	rows := p.ModelLockView()
+	if len(rows) != 1 {
+		t.Fatalf("want 1 row, got %+v", rows)
+	}
+	if d := rows[0].ResetAt.Sub(base.Add(time.Hour)); d < -time.Second || d > time.Second {
+		t.Errorf("ResetAt=%v want ~1h 后（最早重置）", rows[0].ResetAt)
+	}
+}
+
 // TestModelLockViewLocked 全部参与选号的号都被该模型挡住 → locked（与 ModelBlocked 同义），
 // 最早解锁取最小 Until、全池解锁取最大 Until，原因取最早解锁账号的。
 func TestModelLockViewLocked(t *testing.T) {

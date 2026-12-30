@@ -3,7 +3,7 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 import { describe, expect, it } from 'vitest'
-import { earliestUnlock, lockLeft, lockState, lockSummary } from './modellocks'
+import { earliestUnlock, lockLeft, lockReset, lockState, lockSummary, resetClock } from './modellocks'
 import type { ModelLockRow } from './types'
 
 const now = Date.parse('2026-10-06T12:00:00Z')
@@ -24,6 +24,12 @@ describe('模型锁池', () => {
     expect(lockLeft(iso(now + 90_000), now)).toBe('1分30秒')
     expect(lockLeft('0001-01-01T00:00:00Z', now)).toBe('—')
     expect(lockLeft(iso(now - 5000), now)).toBe('0秒')
+  })
+  it('重置时刻显示钟点与剩余时间', () => {
+    expect(resetClock(iso(now + 90_000))).toMatch(/^\d{2}:\d{2}$/)
+    expect(lockReset(iso(now + 90_000), now)).toMatch(/^\d{2}:\d{2} 重置 · 剩余 1分30秒$/)
+    expect(lockReset('0001-01-01T00:00:00Z', now)).toBe('—')
+    expect(lockReset(undefined, now)).toBe('—')
   })
   it('最早解锁缺失时退回全池解锁', () => {
     expect(earliestUnlock(row('locked', { unlock_at: '0001-01-01T00:00:00Z' }))).toBe(iso(now + 3_600_000))

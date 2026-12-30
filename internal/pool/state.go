@@ -985,8 +985,8 @@ func (p *Pool) rateLimitedModelsLocked(e *entry, now time.Time) []RateLimitedMod
 				Until:  mc.Until,
 				Reason: mc.Reason,
 			}
-			// 上游原始重置墙钟：截断后 until==resetAt 时省略（omitempty），台账只显示真实恢复时刻。
-			if !mc.ResetAt.IsZero() && !mc.ResetAt.Equal(mc.Until) {
+			// 上游原始重置墙钟：6004 的 Until 已直接等于它，仍照常带上供前端显示「xx:xx 重置」。
+			if !mc.ResetAt.IsZero() {
 				row.ResetAt = mc.ResetAt
 			}
 			rows = append(rows, row)

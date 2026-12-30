@@ -224,8 +224,8 @@ describe('rateLimitInfo', () => {
   })
   it('只有上游重置时间', () => {
     const r = rateLimitInfo({ model: 'glm-5.3', kind: 'rate_limit', reset_at: new Date(t(16)).toISOString() }, at)
-    expect(r.detail).toBe('预计 2026-09-28 16:00 解封（剩余 2时00分）')
-    expect(r.short).toBe('2时00分后解封')
+    expect(r.detail).toBe('2026-09-28 16:00 重置 · 剩余 2时00分')
+    expect(r.short).toBe('16:00 重置 · 剩余 2时00分')
   })
   it('模型不可用', () => {
     const r = rateLimitInfo({ model: 'missing', kind: 'model_unavailable', until: new Date(t(15)).toISOString() }, at)
