@@ -667,13 +667,15 @@ func TestContainsFoldASCIIFirstByteCase(t *testing.T) {
 }
 
 func TestContainsFoldASCIILinearWorstCase(t *testing.T) {
-	// 大量小写 a、没有大写 A：旧 IndexByte 双搜索写法会 O(n²)（1MB 约 14s）。
-	text := strings.Repeat("a", 1<<20)
-	start := time.Now()
-	if containsFoldASCII(text, "anthropic") {
-		t.Fatal("unexpected match")
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("containsFoldASCII 最坏输入过慢: %s", elapsed)
+	// 大量小写 a、没有大写 A，以及大写对称（大量 A、没有 a）：只缓存一种首字节的
+	// IndexByte 写法会 O(n²)（1MB 约 14s），两种形态都要覆盖。
+	for _, text := range []string{strings.Repeat("a", 1<<20), strings.Repeat("A", 1<<20)} {
+		start := time.Now()
+		if containsFoldASCII(text, "anthropic") {
+			t.Fatal("unexpected match")
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("containsFoldASCII 最坏输入过慢: %s", elapsed)
+		}
 	}
 }
