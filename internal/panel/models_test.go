@@ -91,3 +91,33 @@ func TestPanelModelsEnterpriseOnly(t *testing.T) {
 		t.Errorf("域目录应用个人号拉，got %v", tokens)
 	}
 }
+
+// TestPanelModels12153Disables 面板模型页的 CN/global 目录探测遇 12153 时禁用该号（同聊天路径）。
+func TestPanelModels12153Disables(t *testing.T) {
+	t.Run("CN", func(t *testing.T) {
+		p, up := newPanelFor(t, Config{Pool: pool.New("")})
+		p.cfg.Pool.Add(taskTestAuth("u1", "一号"))
+		up.on(http.MethodGet, autoChatHost, "/v3/config", "", autoFail(401, `{"code":12153,"msg":"12153:refresh token revoked"}`))
+		rec := get(p, http.MethodGet, "/panel/api/models")
+		autoWantCode(t, rec, http.StatusBadGateway)
+		if st, _ := p.cfg.Pool.Status("u1"); !st.Disabled || st.DisabledReason != "refresh session dead" {
+			t.Fatalf("CN 12153 应禁用: %+v", st)
+		}
+	})
+	t.Run("global", func(t *testing.T) {
+		g := taskTestAuth("g1", "国际号")
+		if _, err := auth.BackfillRealmFor(g, "global"); err != nil {
+			t.Fatal(err)
+		}
+		p, up := newPanelFor(t, Config{Pool: pool.New("")})
+		p.cfg.Pool.Add(g)
+		p.cfg.Upstream.GlobalEnabled = true
+		p.cfg.Upstream.ChatBaseGlobal = "https://" + loginGlobalHost
+		up.on(http.MethodGet, loginGlobalHost, "/v3/config", "", autoFail(401, `{"code":12153,"msg":"12153:refresh token revoked"}`))
+		rec := get(p, http.MethodGet, "/panel/api/models")
+		autoWantCode(t, rec, http.StatusBadGateway)
+		if st, _ := p.cfg.Pool.Status("g1"); !st.Disabled || st.DisabledReason != "refresh session dead" {
+			t.Fatalf("global 12153 应禁用: %+v", st)
+		}
+	})
+}

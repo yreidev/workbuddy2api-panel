@@ -479,6 +479,16 @@ func (p *Panel) requestLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"entries": rows, "limit": limit})
 }
 
+// handleCatalogSessionDead 面板目录探测遇 ErrSessionDead（12153）时禁用该号并异步探测会话状态。
+func (p *Panel) handleCatalogSessionDead(acct *auth.Auth, err error) {
+	var ue *upstream.Error
+	if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
+		if p.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+			p.cfg.Scheduler.ProbeSessionStatusAsync(acct)
+		}
+	}
+}
+
 // models 实时查询上游模型列表与 reasoning 实际档位（直连上游，不读路由层 1h 缓存）：
 // 回答"该模型到底支持哪几档思考"。顺带刷新 client 的 effort 降级能力缓存。
 // 与 /v1/models 同口径的双域输出：CN 域模型加 "cn:" 前缀、global 域加 "global:" 前缀
@@ -496,10 +506,7 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 		if acct := p.cfg.Pool.AuthByUID(uid); acct != nil {
 			infos, err := p.cfg.Upstream.FetchModels(acct)
 			if err != nil {
-				var ue *upstream.Error
-				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-					p.cfg.Pool.DisableAuth(acct, "refresh session dead")
-				}
+				p.handleCatalogSessionDead(acct, err)
 				fetchErrs = append(fetchErrs, "cn: "+err.Error())
 			} else {
 				for _, mi := range infos {
@@ -521,8 +528,11 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Upstream.GlobalEnabled {
 		if uids := p.cfg.Pool.AvailableUIDsForRealm("global"); len(uids) > 0 {
 			if acct := p.cfg.Pool.AuthByUID(uids[0]); acct != nil {
-				infos := p.cfg.Upstream.FetchGlobalModelInfos(acct)
-				if len(infos) == 0 {
+				_, infos, err := p.cfg.Upstream.FetchGlobalModelCatalog(acct)
+				if err != nil {
+					p.handleCatalogSessionDead(acct, err)
+					fetchErrs = append(fetchErrs, "global: 上游未返回可用模型")
+				} else if len(infos) == 0 {
 					fetchErrs = append(fetchErrs, "global: 上游未返回可用模型")
 				} else {
 					efforts, defaults := p.cfg.Upstream.GlobalEffortSnapshot()
