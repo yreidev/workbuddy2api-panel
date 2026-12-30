@@ -231,6 +231,11 @@ func TestRouteAllAccountMethods(t *testing.T) {
 			c.refresh401Guard = nil
 			_, _ = c.RefreshAfter401(a, a.AccessTokenValue())
 		},
+		"RefreshAfter401Ctx": func(c *Client) {
+			c.refresh401Fail = nil
+			c.refresh401Guard = nil
+			_, _ = c.RefreshAfter401Ctx(ctx, a, a.AccessTokenValue())
+		},
 		"RefreshToken": func(c *Client) { _ = c.RefreshToken(a) },
 		"RefreshTokenIfNeeded": func(c *Client) {
 			a.ExpiresAt = 1

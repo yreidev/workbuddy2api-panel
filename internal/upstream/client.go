@@ -1155,6 +1155,16 @@ func (c *Client) RefreshTokenIfNeeded(a *auth.Auth, within time.Duration) (bool,
 }
 
 func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, arm401Guard bool) (bool, bool, error) {
+	return c.refreshTokenSingleFlightCtx(context.Background(), a, shouldRun, arm401Guard)
+}
+
+// refreshTokenSingleFlightCtx 同 refreshTokenSingleFlight，但等待期间也监听 ctx：调用方
+// 取消时及时返回。已启动的 refreshToken 轮换在独立 goroutine 里跑完并落盘，不因调用方
+// 取消而中断（一次性 RT 不能中途放弃）。
+func (c *Client) refreshTokenSingleFlightCtx(ctx context.Context, a *auth.Auth, shouldRun func() bool, arm401Guard bool) (bool, bool, error) {
+	if ctx.Err() != nil {
+		return false, false, ctx.Err()
+	}
 	if a.IsRetired() {
 		return false, false, errors.New("refresh skipped: auth retired")
 	}
@@ -1165,8 +1175,12 @@ func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, a
 	}
 	if f, ok := c.refreshInFlight[key]; ok {
 		c.refreshMu.Unlock()
-		<-f.done
-		return true, false, f.err
+		select {
+		case <-f.done:
+			return true, false, f.err
+		case <-ctx.Done():
+			return false, false, ctx.Err()
+		}
 	}
 	if shouldRun != nil && !shouldRun() {
 		c.refreshMu.Unlock()
@@ -1176,63 +1190,71 @@ func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, a
 	c.refreshInFlight[key] = f
 	c.refreshMu.Unlock()
 
-	err := c.refreshTokenOnce(a)
-	if err != nil && isSessionDead(err) && !a.IsRetired() && adoptNewerTokensFromDisk(a) {
-		// 跨进程竞态：磁盘 RT 已被别的进程 rotate 过，用新 RT 再试一次。
-		// 已退役对象禁止采纳磁盘新凭证，防止把并发重新登录写盘的新会话令牌读回来消费。
-		err = c.refreshTokenOnce(a)
-	}
-
-	retired := a.IsRetired()
-	var postAT, postRT string
-	if !retired {
-		if err == nil {
-			postAT = strings.TrimSpace(a.AccessTokenValue())
-			postRT = strings.TrimSpace(a.RefreshTokenValue())
-		} else if arm401Guard {
-			postRT = strings.TrimSpace(a.RefreshTokenValue())
+	go func() {
+		err := c.refreshTokenOnce(a)
+		if err != nil && isSessionDead(err) && !a.IsRetired() && adoptNewerTokensFromDisk(a) {
+			// 跨进程竞态：磁盘 RT 已被别的进程 rotate 过，用新 RT 再试一次。
+			// 已退役对象禁止采纳磁盘新凭证，防止把并发重新登录写盘的新会话令牌读回来消费。
+			err = c.refreshTokenOnce(a)
 		}
-	}
 
-	c.refreshMu.Lock()
-	delete(c.refreshInFlight, key)
-	if !retired && err == nil {
-		delete(c.refresh401Fail, key)
-		if arm401Guard && refreshAfter401RejectCooldown > 0 && postAT != "" {
-			if c.refresh401Guard == nil {
-				c.refresh401Guard = make(map[string]refresh401GuardEntry)
+		retired := a.IsRetired()
+		var postAT, postRT string
+		if !retired {
+			if err == nil {
+				postAT = strings.TrimSpace(a.AccessTokenValue())
+				postRT = strings.TrimSpace(a.RefreshTokenValue())
+			} else if arm401Guard {
+				postRT = strings.TrimSpace(a.RefreshTokenValue())
 			}
-			// 释放单飞锁的同时原子挂上新令牌防抖守卫（初始 rejected=false）：
-			//   - 仍拿着旧令牌的并发请求（used != postAT）可不刷新原位重发一次；
-			//   - 已经拿着该新令牌发出却仍撞 401 的请求（used == postAT）在先发重试回包前即被拦下，
-			//     消除释放单飞到 NoteRefresh401Rejected 之间的并发空窗，避免连续轮换一次性 RT。
-			// 若并发请求在第二步写回新令牌后、第三步同步账号期间已先确认 rejected=true，保留既有条目不回退。
-			if prev, ok := c.refresh401Guard[key]; !ok || prev.at != postAT || prev.rt != postRT || !time.Now().Before(prev.until) {
-				c.refresh401Guard[key] = refresh401GuardEntry{
-					at:    postAT,
-					rt:    postRT,
-					until: time.Now().Add(refreshAfter401RejectCooldown),
+		}
+
+		c.refreshMu.Lock()
+		delete(c.refreshInFlight, key)
+		if !retired && err == nil {
+			delete(c.refresh401Fail, key)
+			if arm401Guard && refreshAfter401RejectCooldown > 0 && postAT != "" {
+				if c.refresh401Guard == nil {
+					c.refresh401Guard = make(map[string]refresh401GuardEntry)
 				}
+				// 释放单飞锁的同时原子挂上新令牌防抖守卫（初始 rejected=false）：
+				//   - 仍拿着旧令牌的并发请求（used != postAT）可不刷新原位重发一次；
+				//   - 已经拿着该新令牌发出却仍撞 401 的请求（used == postAT）在先发重试回包前即被拦下，
+				//     消除释放单飞到 NoteRefresh401Rejected 之间的并发空窗，避免连续轮换一次性 RT。
+				// 若并发请求在第二步写回新令牌后、第三步同步账号期间已先确认 rejected=true，保留既有条目不回退。
+				if prev, ok := c.refresh401Guard[key]; !ok || prev.at != postAT || prev.rt != postRT || !time.Now().Before(prev.until) {
+					c.refresh401Guard[key] = refresh401GuardEntry{
+						at:    postAT,
+						rt:    postRT,
+						until: time.Now().Add(refreshAfter401RejectCooldown),
+					}
+				}
+			} else {
+				delete(c.refresh401Guard, key)
 			}
-		} else {
-			delete(c.refresh401Guard, key)
+		} else if !retired && arm401Guard && refreshAfter401Cooldown > 0 && postRT != "" {
+			// 释放单飞锁的同时原子写入失败冷却，消除并发 401 之间滑过单飞空窗重复打 /token/refresh 的竞态。
+			if c.refresh401Fail == nil {
+				c.refresh401Fail = make(map[string]refresh401FailEntry)
+			}
+			c.refresh401Fail[key] = refresh401FailEntry{
+				rt:    postRT,
+				until: time.Now().Add(refreshAfter401Cooldown),
+				err:   err,
+			}
 		}
-	} else if !retired && arm401Guard && refreshAfter401Cooldown > 0 && postRT != "" {
-		// 释放单飞锁的同时原子写入失败冷却，消除并发 401 之间滑过单飞空窗重复打 /token/refresh 的竞态。
-		if c.refresh401Fail == nil {
-			c.refresh401Fail = make(map[string]refresh401FailEntry)
-		}
-		c.refresh401Fail[key] = refresh401FailEntry{
-			rt:    postRT,
-			until: time.Now().Add(refreshAfter401Cooldown),
-			err:   err,
-		}
+		// 持锁移除 in-flight 后再写结果并关 channel，避免被唤醒方或新请求抢先再次命中刚结束的旧票据。
+		f.err = err
+		close(f.done)
+		c.refreshMu.Unlock()
+	}()
+
+	select {
+	case <-f.done:
+		return true, true, f.err
+	case <-ctx.Done():
+		return false, false, ctx.Err()
 	}
-	// 持锁移除 in-flight 后再写结果并关 channel，避免被唤醒方或新请求抢先再次命中刚结束的旧票据。
-	f.err = err
-	close(f.done)
-	c.refreshMu.Unlock()
-	return true, true, err
 }
 
 func (c *Client) markRefreshSaved(key, accessToken string) {
@@ -1357,6 +1379,12 @@ func bearerToken(req *http.Request) string {
 //   - 同一 RefreshToken 刚在 refreshAfter401Cooldown 内按需刷新失败过时，直接复用上次错误；
 //   - 刷新成功且设了 FilePath 时原子落盘（同新 token 多路并发唤醒只落盘一次），返回 (true, nil)。
 func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
+	return c.RefreshAfter401Ctx(context.Background(), a, usedToken)
+}
+
+// RefreshAfter401Ctx 同 RefreshAfter401，但等待并发刷新时也监听 ctx：调用方取消可及时
+// 返回；已启动的 refreshToken 轮换在后台继续跑完并保存结果。
+func (c *Client) RefreshAfter401Ctx(ctx context.Context, a *auth.Auth, usedToken string) (bool, error) {
 	if a == nil {
 		return false, nil
 	}
@@ -1405,7 +1433,7 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 
 	expBefore := authExpiresAt(a)
 	var cachedFailErr error
-	ran, leader, err := c.refreshTokenSingleFlight(a, func() bool {
+	ran, leader, err := c.refreshTokenSingleFlightCtx(ctx, a, func() bool {
 		curRT := strings.TrimSpace(a.RefreshTokenValue())
 		if fail, ok := c.refresh401Fail[key]; ok &&
 			(fail.rt == rtBefore || (curRT != "" && fail.rt == curRT)) &&

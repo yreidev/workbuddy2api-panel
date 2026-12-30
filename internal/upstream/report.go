@@ -67,7 +67,7 @@ func (c *Client) billingDo(ctx context.Context, a *auth.Auth, method, path strin
 	}
 	data, usedToken, err := doOnce()
 	if IsRefreshableError(err) {
-		if ok, rerr := c.RefreshAfter401(a, usedToken); ok {
+		if ok, rerr := c.RefreshAfter401Ctx(ctx, a, usedToken); ok {
 			var retryToken string
 			data, retryToken, err = doOnce()
 			if IsRefreshableError(err) {
