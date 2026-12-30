@@ -73,7 +73,7 @@ func TestJSONStringValueInvalidUTF8Fallback(t *testing.T) {
 	if got, want := contentSignature(raw), "a�"; got != want {
 		t.Fatalf("contentSignature=%q, want %q (json.Unmarshal 的 U+FFFD 语义)", got, want)
 	}
-	body := []byte(`{"messages":[{"role":"user","content":"a` + "ÿ" + `"}]}`)
+	body := []byte(`{"messages":[{"role":"user","content":"a` + "\xff" + `"}]}`)
 	got := AnalyzeRequest(body)
 	want := RequestAnalysis{
 		Key: ExtractKey(body), ConversationID: ResolveConversationID(body), PromptCacheKey: extractPromptCacheKey(body),
