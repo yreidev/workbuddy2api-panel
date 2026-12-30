@@ -1156,21 +1156,28 @@ func (c *Client) RefreshTokenIfNeeded(a *auth.Auth, within time.Duration) (bool,
 
 // IsRefreshTokenDead 报告 a 的当前 RefreshToken 是否已有 12153（ErrSessionDead）终态记录。
 // 定时保活（force=false）据此跳过已吊销 RT；手动保活 / CLI 等人工入口不要用它，仍可尝试刷新。
-// 检查前先采纳磁盘上另一进程写入的新凭证（有则不算 dead）。
+// 只有当前 RT 命中 dead 记录时才尝试采纳磁盘上另一进程写入的新凭证（采纳前不持 refreshMu），
+// 采纳后用新 RT 重新判断；无 dead 记录的普通账号不读磁盘，避免把写盘失败遗留的旧凭证装回内存。
 func (c *Client) IsRefreshTokenDead(a *auth.Auth) bool {
 	if c == nil || a == nil {
 		return false
 	}
-	adoptNewerTokensFromDisk(a)
-	rt := strings.TrimSpace(a.RefreshTokenValue())
-	if rt == "" {
+	key := refreshKey(a)
+	isDead := func() bool {
+		rt := strings.TrimSpace(a.RefreshTokenValue())
+		if rt == "" {
+			return false
+		}
+		c.refreshMu.Lock()
+		defer c.refreshMu.Unlock()
+		fail, ok := c.refresh401Fail[key]
+		return ok && fail.dead && fail.rt == rt
+	}
+	if !isDead() {
 		return false
 	}
-	key := refreshKey(a)
-	c.refreshMu.Lock()
-	defer c.refreshMu.Unlock()
-	fail, ok := c.refresh401Fail[key]
-	return ok && fail.dead && fail.rt == rt
+	adoptNewerTokensFromDisk(a)
+	return isDead()
 }
 
 func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, arm401Guard bool) (bool, bool, error) {
@@ -1424,6 +1431,11 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 				c.refreshMu.Lock()
 				delete(c.refresh401Fail, key)
 				c.refreshMu.Unlock()
+			} else if fail.dead && strings.TrimSpace(a.RefreshTokenValue()) != fail.rt {
+				// 并发调用已采纳新 RT（adopt 因磁盘与内存已相同而返回 false）：旧 dead 记录不再适用于当前 RT。
+				c.refreshMu.Lock()
+				delete(c.refresh401Fail, key)
+				c.refreshMu.Unlock()
 			} else {
 				return false, fail.err
 			}
@@ -1444,6 +1456,9 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 			(fail.dead || time.Now().Before(fail.until)) {
 			if fail.dead && adoptNewerTokensFromDisk(a) {
 				// 磁盘上已有另一进程轮换的新 RT：清掉 dead 记录，按新凭证继续走刷新流程。
+				delete(c.refresh401Fail, key)
+			} else if fail.dead && strings.TrimSpace(a.RefreshTokenValue()) != fail.rt {
+				// 并发调用已采纳新 RT：旧 dead 记录不再适用于当前 RT，忽略并继续。
 				delete(c.refresh401Fail, key)
 			} else {
 				cachedFailErr = fail.err

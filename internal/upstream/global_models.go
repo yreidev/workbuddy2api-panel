@@ -97,6 +97,12 @@ func (c *Client) FetchGlobalModelInfosErr(a *auth.Auth) ([]ModelInfo, error) {
 	return infos, err
 }
 
+// FetchGlobalModelCatalog 一次探测同时返回 global 模型名单与全字段条目（并返回错误）。
+// 供 /v1/models 的名单与详情复用同一次探测结果，并让调用方识别 ErrSessionDead。
+func (c *Client) FetchGlobalModelCatalog(a *auth.Auth) (names []string, infos []ModelInfo, err error) {
+	return c.fetchGlobalModelsOnce(a)
+}
+
 // fetchGlobalModelsOnce 单次探测决策（缓存命中/负缓存/触发探测），返回 (names, infos, err)。
 // 纯动态：成功 = 并集结果去重；一切失败 = nil（不回落静态）。
 // infos 仅对象形态成功探测时非 nil。

@@ -841,13 +841,11 @@ func (h *Handler) modelListWithHints() ([]map[string]any, map[string]modelMetaHi
 	// 名单 = 纯动态探测结果（fetchGlobalModels，失败/无号 → 空）。
 	if h.cfg.GlobalEnabled {
 		// global 域 effort 能力三级查找：探测下发桶（权威）→ 静态兜底表 → 省略。
-		// 先 fetchGlobalModels（内部探测并落 effort 桶），再按 id 取快照。
-		globalIDs, globalAccount := h.fetchGlobalModels()
-		// 探测对象形态的全字段条目（与 fetchGlobalModels 共享同一次探测缓存）：
+		// 名单与全字段条目复用同一次探测结果（FetchGlobalModelCatalog），不再探测两次。
+		globalIDs, globalInfoList := h.fetchGlobalModelCatalog()
 		// 命中 id 才透出富字段；窄表/失败 → nil，按裸 ID 条目输出（不编造字段）。
-		// globalAccount 为 nil（无 global 号）时返回 nil，跳过富字段映射。
 		globalInfos := map[string]upstream.ModelInfo{}
-		for _, mi := range h.cfg.Upstream.FetchGlobalModelInfos(globalAccount) {
+		for _, mi := range globalInfoList {
 			globalInfos[mi.ID] = mi
 		}
 		globalEfforts, globalDefaults := h.cfg.Upstream.GlobalEffortSnapshot()
@@ -967,18 +965,39 @@ func mergeBareCapabilities(merged, e map[string]any) {
 	}
 }
 
+// handleCatalogSessionDead 目录拉取遇 ErrSessionDead（12153）时与聊天路径一致：禁用该号并通知。
+func (h *Handler) handleCatalogSessionDead(acct *auth.Auth, err error) {
+	var ue *upstream.Error
+	if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
+		if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+			h.notifySessionDead(acct)
+		}
+	}
+}
+
+// fetchGlobalModelCatalog 一次探测返回 global 模型名单与全字段条目（同一次结果，不重复探测）。
+func (h *Handler) fetchGlobalModelCatalog() ([]string, []upstream.ModelInfo) {
+	acct := h.cfg.Pool.PickExcludingForRealm(nil, "", "global")
+	if acct == nil {
+		return nil, nil
+	}
+	names, infos, err := h.cfg.Upstream.FetchGlobalModelCatalog(acct)
+	h.handleCatalogSessionDead(acct, err)
+	return names, infos
+}
+
 // fetchGlobalModels 返回 global 模型名单（纯动态探测结果）及被探测账号。
-// 缓存/失败回落封在 upstream.FetchGlobalModels（内部 1h + 5min 负缓存）。
+// 缓存/失败回落封在 upstream.fetchGlobalModelsOnce（内部 1h + 5min 负缓存）。
 // 本方法只负责"何时探测"：池中无 global 账号 → 空名单 + nil 账号（零上游调用）。
-// 返回的 acct 供调用方在同一账号上取富 ModelInfo（FetchGlobalModelInfos 与
-// FetchGlobalModels 共享缓存，不会触发第二次上游探测）。
 // GlobalEnabled=false 时 modelList 已不进入本分支（逃生门在调用方 gate）。
 func (h *Handler) fetchGlobalModels() ([]string, *auth.Auth) {
 	acct := h.cfg.Pool.PickExcludingForRealm(nil, "", "global")
 	if acct == nil {
 		return nil, nil
 	}
-	return h.cfg.Upstream.FetchGlobalModels(acct), acct
+	names, _, err := h.cfg.Upstream.FetchGlobalModelCatalog(acct)
+	h.handleCatalogSessionDead(acct, err)
+	return names, acct
 }
 
 // fetchDynamicModels 从第一个可用 CN 个人号（没有个人号才用企业号）拉模型列表
@@ -1014,14 +1033,7 @@ func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 		return nil
 	}
 	infos, err := h.cfg.Upstream.FetchModels(acct)
-	if err != nil {
-		var ue *upstream.Error
-		if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-			if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
-				h.notifySessionDead(acct)
-			}
-		}
-	}
+	h.handleCatalogSessionDead(acct, err)
 	if err != nil || len(infos) == 0 {
 		// 拉取失败只进负缓存（5min lastFail），不 NoteError：NoteError 喂的是 chat
 		// 熔断器，models 端点偶发 5xx 跨界惩罚 chat 通道健康的账号；

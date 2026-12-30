@@ -220,3 +220,51 @@ func TestRefreshAfter401DeadCacheAdoptsDiskTokens(t *testing.T) {
 		t.Fatalf("disk tokens not adopted: rt=%q at=%q", a.RefreshTokenValue(), a.AccessTokenValue())
 	}
 }
+
+// TestIsRefreshTokenDeadNoDeadDoesNotAdoptDisk 无 dead 记录的普通账号不得读盘采纳
+// （写盘失败遗留的旧 RT 会被装回内存，见 CodeRabbit 复审意见）。
+func TestIsRefreshTokenDeadNoDeadDoesNotAdoptDisk(t *testing.T) {
+	fp := filepath.Join(t.TempDir(), "u-nodead.json")
+	if err := (&auth.Auth{UID: "u-nodead", AccessToken: "at-old", RefreshToken: "rt-old", FilePath: fp}).SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
+	a := &auth.Auth{UID: "u-nodead", AccessToken: "at-new", RefreshToken: "rt-new", FilePath: fp}
+	c := upClient(newUpFake(t))
+	if c.IsRefreshTokenDead(a) {
+		t.Fatal("no dead record: should be false")
+	}
+	if got := a.RefreshTokenValue(); got != "rt-new" {
+		t.Fatalf("no dead record must not adopt disk token, got %q", got)
+	}
+}
+
+// TestIsRefreshTokenDeadAdoptsDiskAfterDead 命中 dead 记录时才采纳磁盘新 RT，并用新 RT 重新判断。
+func TestIsRefreshTokenDeadAdoptsDiskAfterDead(t *testing.T) {
+	orig := refreshAfter401Cooldown
+	refreshAfter401Cooldown = time.Nanosecond
+	t.Cleanup(func() { refreshAfter401Cooldown = orig })
+
+	f := newUpFake(t)
+	f.onFunc(http.MethodPost, "/v2/plugin/auth/token/refresh", func(*upReq) (*http.Response, error) {
+		return jsonResp(401, `{"code":12153,"msg":"12153:refresh token revoked"}`), nil
+	})
+	fp := filepath.Join(t.TempDir(), "u-dead-adopt.json")
+	a := &auth.Auth{UID: "u-dead-adopt", AccessToken: "at-old", RefreshToken: "rt-old", ExpiresAt: time.Now().Add(time.Hour).Unix(), FilePath: fp}
+	if err := a.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
+	c := upClient(f)
+	if ok, err := c.RefreshAfter401(a, "at-old"); ok || err == nil {
+		t.Fatalf("RefreshAfter401: ok=%v err=%v", ok, err)
+	}
+	disk := &auth.Auth{UID: a.UID, AccessToken: "at-disk", RefreshToken: "rt-disk", ExpiresAt: a.ExpiresAt + 60, FilePath: fp}
+	if err := disk.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
+	if c.IsRefreshTokenDead(a) {
+		t.Fatal("after adopting disk new RT: should not be dead")
+	}
+	if got := a.RefreshTokenValue(); got != "rt-disk" {
+		t.Fatalf("dead record hit should adopt disk token, got %q", got)
+	}
+}
