@@ -1154,6 +1154,25 @@ func (c *Client) RefreshTokenIfNeeded(a *auth.Auth, within time.Duration) (bool,
 	return ran, err
 }
 
+// IsRefreshTokenDead 报告 a 的当前 RefreshToken 是否已有 12153（ErrSessionDead）终态记录。
+// 定时保活（force=false）据此跳过已吊销 RT；手动保活 / CLI 等人工入口不要用它，仍可尝试刷新。
+// 检查前先采纳磁盘上另一进程写入的新凭证（有则不算 dead）。
+func (c *Client) IsRefreshTokenDead(a *auth.Auth) bool {
+	if c == nil || a == nil {
+		return false
+	}
+	adoptNewerTokensFromDisk(a)
+	rt := strings.TrimSpace(a.RefreshTokenValue())
+	if rt == "" {
+		return false
+	}
+	key := refreshKey(a)
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	fail, ok := c.refresh401Fail[key]
+	return ok && fail.dead && fail.rt == rt
+}
+
 func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, arm401Guard bool) (bool, bool, error) {
 	if a.IsRetired() {
 		return false, false, errors.New("refresh skipped: auth retired")
@@ -1400,11 +1419,21 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 	if fail, ok := c.refresh401Fail[key]; ok {
 		if fail.rt == rtBefore && (fail.dead || now.Before(fail.until)) {
 			c.refreshMu.Unlock()
-			return false, fail.err
+			if fail.dead && adoptNewerTokensFromDisk(a) {
+				// 另一进程已把新 RT 写入磁盘：dead 记录不再适用，清掉后继续正常刷新流程。
+				c.refreshMu.Lock()
+				delete(c.refresh401Fail, key)
+				c.refreshMu.Unlock()
+			} else {
+				return false, fail.err
+			}
+		} else {
+			delete(c.refresh401Fail, key)
+			c.refreshMu.Unlock()
 		}
-		delete(c.refresh401Fail, key)
+	} else {
+		c.refreshMu.Unlock()
 	}
-	c.refreshMu.Unlock()
 
 	expBefore := authExpiresAt(a)
 	var cachedFailErr error
@@ -1413,8 +1442,13 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 		if fail, ok := c.refresh401Fail[key]; ok &&
 			(fail.rt == rtBefore || (curRT != "" && fail.rt == curRT)) &&
 			(fail.dead || time.Now().Before(fail.until)) {
-			cachedFailErr = fail.err
-			return false
+			if fail.dead && adoptNewerTokensFromDisk(a) {
+				// 磁盘上已有另一进程轮换的新 RT：清掉 dead 记录，按新凭证继续走刷新流程。
+				delete(c.refresh401Fail, key)
+			} else {
+				cachedFailErr = fail.err
+				return false
+			}
 		}
 		cur := strings.TrimSpace(a.AccessTokenValue())
 		return cur == "" || used == "" || cur == used
@@ -2614,6 +2648,9 @@ func (c *Client) fetchEnterpriseModels(a *auth.Auth) ([]ModelInfo, error) {
 		}
 	}
 	if status != http.StatusOK {
+		if Classify(status, string(raw)) == ErrSessionDead {
+			return nil, &Error{Kind: ErrSessionDead, Status: status, Msg: truncate(string(raw), 200)}
+		}
 		return nil, fmt.Errorf("models api status %d: %s", status, truncate(string(raw), 120))
 	}
 	var env struct {
@@ -3028,6 +3065,9 @@ func (c *Client) configFetchOnce(a *auth.Auth, base string, rt http.RoundTripper
 	if resp.StatusCode != http.StatusOK {
 		at := configAttempt{status: resp.StatusCode, raw: raw, usedToken: usedToken,
 			err: fmt.Errorf("v3/config status %d: %s", resp.StatusCode, truncate(string(raw), 120))}
+		if Classify(resp.StatusCode, string(raw)) == ErrSessionDead {
+			at.err = &Error{Kind: ErrSessionDead, Status: resp.StatusCode, Msg: truncate(string(raw), 200)}
+		}
 		// 只有 408/502/503 可以换（504 不换）。
 		at.retryable = failoverRetryIPStatus(resp.StatusCode)
 		at.timeout = resp.StatusCode == http.StatusRequestTimeout

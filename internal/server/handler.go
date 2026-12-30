@@ -1017,7 +1017,9 @@ func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 	if err != nil {
 		var ue *upstream.Error
 		if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-			h.cfg.Pool.DisableAuth(acct, "refresh session dead")
+			if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+				h.notifySessionDead(acct)
+			}
 		}
 	}
 	if err != nil || len(infos) == 0 {

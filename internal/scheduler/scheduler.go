@@ -1080,6 +1080,9 @@ func (s *Scheduler) runKeepalive(ctx context.Context, force bool) {
 		if a == nil || a.RefreshTokenValue() == "" {
 			continue
 		}
+		if !force && s.cfg.Upstream.IsRefreshTokenDead(a) {
+			continue // 12153 已判死的 RT：定时保活不再重发（force=true 的手动保活仍可尝试）；内部会先采纳磁盘新凭证
+		}
 		if !force && renewBefore > 0 && !a.NeedsRefresh(renewBefore) {
 			skipped++
 			continue

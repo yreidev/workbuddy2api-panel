@@ -85,17 +85,26 @@ func TestRefreshEnterpriseCatalogsOnce12153Disables(t *testing.T) {
 	}
 }
 
-// TestCatalogRefreshGlobal12153Disables 国际版目录探测遇 12153 同样禁用该号。
+// TestCatalogRefreshGlobal12153Disables 国际版目录探测遇 12153 只禁用产生该错误的账号，
+// 同轮下一账号仍能真正探测成功（不能被 Client 级共享负缓存误伤）。
 func TestCatalogRefreshGlobal12153Disables(t *testing.T) {
-	g := &auth.Auth{UID: "g1", AccessToken: "at-1", RefreshToken: "rt-1", ExpiresAt: 9999999999}
-	if _, err := auth.BackfillRealmFor(g, "global"); err != nil {
-		t.Fatal(err)
+	g1 := &auth.Auth{UID: "g1", AccessToken: "at-1", RefreshToken: "rt-1", ExpiresAt: 9999999999}
+	g2 := &auth.Auth{UID: "g2", AccessToken: "at-2", RefreshToken: "rt-2", ExpiresAt: 9999999999}
+	for _, g := range []*auth.Auth{g1, g2} {
+		if _, err := auth.BackfillRealmFor(g, "global"); err != nil {
+			t.Fatal(err)
+		}
 	}
+	var v3Calls atomic.Int32
 	up := &upstream.Client{
 		HTTP: &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 			switch {
 			case strings.HasSuffix(r.URL.Path, "/v3/config"):
-				return fakeResp(401, "<html><title>401 Authorization Required</title></html>"), nil
+				v3Calls.Add(1)
+				if r.Header.Get("Authorization") == "Bearer at-1" {
+					return fakeResp(401, "<html><title>401 Authorization Required</title></html>"), nil
+				}
+				return fakeResp(200, `{"code":0,"data":{"models":[{"id":"gpt-5.5"}],"agents":[{"name":"cli","models":["gpt-5.5"]}]}}`), nil
 			case strings.HasSuffix(r.URL.Path, "/v2/plugin/auth/token/refresh"):
 				return fakeResp(401, `{"code":12153,"msg":"12153:refresh token revoked"}`), nil
 			}
@@ -107,11 +116,21 @@ func TestCatalogRefreshGlobal12153Disables(t *testing.T) {
 		GlobalEnabled:  true,
 	}
 	p := pool.New("")
-	p.Add(g)
+	p.Add(g1)
+	p.Add(g2)
 
 	newCatalogRefresh().once(context.Background(), up, p, time.Now())
 
 	if st, _ := p.Status("g1"); !st.Disabled || st.DisabledReason != "refresh session dead" {
 		t.Fatalf("g1 应被禁用（refresh session dead）: %+v", st)
+	}
+	if st, _ := p.Status("g2"); st.Disabled {
+		t.Fatal("g2 不应被 g1 的 12153 误伤禁用")
+	}
+	if got := v3Calls.Load(); got != 2 {
+		t.Fatalf("v3/config calls = %d, want 2（g1 12153 后同一轮应换 g2 真正探测）", got)
+	}
+	if !up.RealmHasModel("global", "gpt-5.5") {
+		t.Fatal("换号后应拉到 global 目录")
 	}
 }

@@ -127,6 +127,18 @@ func (c *Client) fetchGlobalModelsOnce(a *auth.Auth) (names []string, infos []Mo
 		if perr == nil {
 			perr = fmt.Errorf("目录是空的")
 		}
+		if isSessionDead(perr) {
+			// ErrSessionDead 是账号级终态，不写入 Client 级共享负缓存：否则同轮下一账号会命中
+			// 缓存拿到别人的错误，被误 DisableAuth。清掉旧负缓存让下一账号真正发起探测。
+			log.Printf("WARN: [upstream] global models: 拉国际版模型目录失败（12153 会话失效）: %v", perr)
+			c.globalModels.Lock()
+			c.globalModels.lastFail = time.Time{}
+			c.globalModels.lastErr = nil
+			c.globalModels.names = nil
+			c.globalModels.infos = nil
+			c.globalModels.Unlock()
+			return nil, nil, perr
+		}
 		log.Printf("WARN: [upstream] global models: 拉国际版模型目录失败，%v 内不再重试：%v", globalModelsFailCooldown, perr)
 		c.globalModels.Lock()
 		c.globalModels.lastFail = time.Now()
@@ -209,6 +221,13 @@ func (c *Client) probeGlobalModels(a *auth.Auth) (names []string, infos []ModelI
 		return names, infos, efforts, defaults, nil
 	}
 
+	// 任一路明确 12153（ErrSessionDead）时优先透出（与 CN probeCatalog 一致）：调用方据此禁用该号。
+	if isSessionDead(v3.err) {
+		return nil, nil, nil, nil, v3.err
+	}
+	if isSessionDead(enterprise.err) {
+		return nil, nil, nil, nil, enterprise.err
+	}
 	if v3.err != nil && enterprise.err != nil {
 		// 两路全失败 → 负缓存语义（等价原家族端点全非 2xx）。
 		return nil, nil, nil, nil, v3.err

@@ -7,6 +7,7 @@ package upstream
 import (
 	"errors"
 	"net/http"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,6 +57,37 @@ func TestCatalogRefresh12153PropagatesSessionDead(t *testing.T) {
 			t.Fatalf("fetchEnterpriseModels want ErrSessionDead, got %v", err)
 		}
 	})
+
+	t.Run("v3/config direct 12153", func(t *testing.T) {
+		f := newUpFake(t)
+		f.on(http.MethodGet, "/v3/config", 401, `{"code":12153,"msg":"12153:refresh token revoked"}`)
+		var refreshCalls atomic.Int32
+		f.onFunc(http.MethodPost, "/v2/plugin/auth/token/refresh", func(*upReq) (*http.Response, error) {
+			refreshCalls.Add(1)
+			return jsonResp(200, `{}`), nil
+		})
+		a := &auth.Auth{UID: "u-v3-direct", AccessToken: "at", RefreshToken: "rt", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+		_, err := upClient(f).fetchV3ConfigModelMap(a)
+		var ue *Error
+		if !errors.As(err, &ue) || ue.Kind != ErrSessionDead {
+			t.Fatalf("direct 12153 want ErrSessionDead, got %v", err)
+		}
+		if refreshCalls.Load() != 0 {
+			t.Fatal("direct 12153 must not try token refresh")
+		}
+	})
+
+	t.Run("enterprise_models direct 12153", func(t *testing.T) {
+		f := newUpFake(t)
+		f.on(http.MethodGet, entModelsPath("ent-1"), 401, `{"code":12153,"msg":"12153:refresh token revoked"}`)
+		a := fullEntAuth()
+		a.AccessToken, a.RefreshToken, a.ExpiresAt = "at", "rt", time.Now().Add(time.Hour).Unix()
+		_, err := upClient(f).fetchEnterpriseModels(a)
+		var ue *Error
+		if !errors.As(err, &ue) || ue.Kind != ErrSessionDead {
+			t.Fatalf("direct 12153 want ErrSessionDead, got %v", err)
+		}
+	})
 }
 
 // TestRefreshAfter401SessionDeadBlocksUntilRTChanges 验证 12153 的负缓存按 RT 永久阻断：
@@ -99,5 +131,92 @@ func TestRefreshAfter401SessionDeadBlocksUntilRTChanges(t *testing.T) {
 	}
 	if got := refreshCalls.Load(); got != 2 {
 		t.Fatalf("refreshCalls after new RT = %d, want 2", got)
+	}
+}
+
+// TestProbeGlobalModelsPrefersSessionDead 国际版企业号双路探测中任一路明确 12153 时，
+// 要在普通错误合并/降级成功前优先返回 ErrSessionDead（与 CN probeCatalog 一致）。
+func TestProbeGlobalModelsPrefersSessionDead(t *testing.T) {
+	t.Run("v3 普通错 + 企业 12153", func(t *testing.T) {
+		f := newUpFake(t)
+		f.on(http.MethodGet, gmV3Path, 500, `{"code":500,"msg":"v3 boom"}`)
+		f.on(http.MethodGet, gmEntPath, 401, `{"code":12153,"msg":"12153:refresh token revoked"}`)
+		_, _, _, _, err := upClient(f).probeGlobalModels(globalEntAuth())
+		var ue *Error
+		if !errors.As(err, &ue) || ue.Kind != ErrSessionDead {
+			t.Fatalf("want ErrSessionDead, got %v", err)
+		}
+	})
+
+	t.Run("v3 12153 + 企业成功", func(t *testing.T) {
+		f := newUpFake(t)
+		f.on(http.MethodGet, gmV3Path, 401, `{"code":12153,"msg":"12153:refresh token revoked"}`)
+		f.on(http.MethodGet, gmEntPath, 200, entModelsJSON(`{"id":"ent-only","tags":["chat"]}`))
+		_, _, _, _, err := upClient(f).probeGlobalModels(globalEntAuth())
+		var ue *Error
+		if !errors.As(err, &ue) || ue.Kind != ErrSessionDead {
+			t.Fatalf("want ErrSessionDead, got %v", err)
+		}
+	})
+}
+
+// TestIsRefreshTokenDead 定时保活用的 dead 判断：12153 后 true，换新 RT 后 false。
+func TestIsRefreshTokenDead(t *testing.T) {
+	orig := refreshAfter401Cooldown
+	refreshAfter401Cooldown = time.Nanosecond
+	t.Cleanup(func() { refreshAfter401Cooldown = orig })
+
+	f := newUpFake(t)
+	f.onFunc(http.MethodPost, "/v2/plugin/auth/token/refresh", func(*upReq) (*http.Response, error) {
+		return jsonResp(401, `{"code":12153,"msg":"12153:refresh token revoked"}`), nil
+	})
+	a := &auth.Auth{UID: "u-dead-check", AccessToken: "at-old", RefreshToken: "rt-old", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	c := upClient(f)
+	if c.IsRefreshTokenDead(a) {
+		t.Fatal("before 12153: should not be dead")
+	}
+	if ok, err := c.RefreshAfter401(a, "at-old"); ok || err == nil {
+		t.Fatalf("RefreshAfter401: ok=%v err=%v", ok, err)
+	}
+	if !c.IsRefreshTokenDead(a) {
+		t.Fatal("after 12153: should be dead")
+	}
+	a.RefreshToken = "rt-new"
+	if c.IsRefreshTokenDead(a) {
+		t.Fatal("new RT should not be dead")
+	}
+}
+
+// TestRefreshAfter401DeadCacheAdoptsDiskTokens dead 缓存命中时，若磁盘已有另一进程写入的新 RT，
+// 先采纳磁盘凭证并继续刷新流程（不再被旧 RT 的 dead 记录挡住）。
+func TestRefreshAfter401DeadCacheAdoptsDiskTokens(t *testing.T) {
+	orig := refreshAfter401Cooldown
+	refreshAfter401Cooldown = time.Nanosecond
+	t.Cleanup(func() { refreshAfter401Cooldown = orig })
+
+	f := newUpFake(t)
+	f.onFunc(http.MethodPost, "/v2/plugin/auth/token/refresh", func(*upReq) (*http.Response, error) {
+		return jsonResp(401, `{"code":12153,"msg":"12153:refresh token revoked"}`), nil
+	})
+	fp := filepath.Join(t.TempDir(), "u-dead-disk.json")
+	a := &auth.Auth{UID: "u-dead-disk", AccessToken: "at-old", RefreshToken: "rt-old", ExpiresAt: time.Now().Add(time.Hour).Unix(), FilePath: fp}
+	if err := a.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
+	c := upClient(f)
+	if ok, err := c.RefreshAfter401(a, "at-old"); ok || err == nil {
+		t.Fatalf("first RefreshAfter401: ok=%v err=%v", ok, err)
+	}
+	// 模拟另一进程把新 RT 写入磁盘（内存仍是旧 RT）。
+	disk := &auth.Auth{UID: a.UID, AccessToken: "at-disk", RefreshToken: "rt-disk", ExpiresAt: a.ExpiresAt + 60, FilePath: fp}
+	if err := disk.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := c.RefreshAfter401(a, "at-old")
+	if !ok || err != nil {
+		t.Fatalf("dead cache hit should adopt disk tokens: ok=%v err=%v", ok, err)
+	}
+	if a.RefreshTokenValue() != "rt-disk" || a.AccessTokenValue() != "at-disk" {
+		t.Fatalf("disk tokens not adopted: rt=%q at=%q", a.RefreshTokenValue(), a.AccessTokenValue())
 	}
 }
