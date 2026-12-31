@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -118,6 +119,10 @@ func (m *Manager) CatalogDetails(ctx context.Context, allow func(string, []strin
 				"modalities":         map[string][]string{"input": {"text"}},
 				"validated":          false,
 			}
+			if md.SupportsImages != nil && *md.SupportsImages {
+				entry["supports_images"] = true
+				entry["modalities"] = map[string][]string{"input": {"text", "image"}}
+			}
 			if md.Context > 0 {
 				entry["context_length"] = md.Context
 			}
@@ -196,18 +201,73 @@ func validateChat(target string, raw []byte) error {
 		case []any:
 			for _, part := range content {
 				p := object(part)
-				if text(p["type"]) != "text" {
+				kind := text(p["type"])
+				switch kind {
+				case "text":
+					if _, ok := p["text"].(string); !ok {
+						return errors.New("文本内容缺少 text 字符串")
+					}
+				case "image_url":
+					if target != "raccoon:cn" {
+						return errors.New("该平台首期仅支持文本内容，不支持图片或其他多模态内容")
+					}
+					if err := validateImageURLPart(p); err != nil {
+						return err
+					}
+				default:
+					if target == "raccoon:cn" {
+						return errors.New("小浣熊通道当前仅支持文本与图片（image_url）内容，不支持其他多模态内容")
+					}
 					return errors.New("该平台首期仅支持文本内容，不支持图片或其他多模态内容")
-				}
-				if _, ok := p["text"].(string); !ok {
-					return errors.New("文本内容缺少 text 字符串")
 				}
 			}
 		default:
-			return errors.New("message.content 必须是文本或文本段数组")
+			return errors.New("message.content 必须是文本或内容段数组")
 		}
 	}
 	return nil
+}
+
+// validateImageURLPart 校验 OpenAI 标准的 image_url 内容段：
+// 对齐商汤小浣熊官方 Box-Agent（box_agent/llm/openai_client.py），仅放行合法的
+// data:image/...;base64,... 内联图片或 http(s):// 图片地址，拒绝空数据或本地文件协议。
+func validateImageURLPart(p map[string]any) error {
+	img := object(p["image_url"])
+	if img == nil {
+		return errors.New("图片内容缺少 image_url 对象")
+	}
+	rawURL, ok := img["url"].(string)
+	if !ok {
+		return errors.New("图片内容缺少 image_url.url 字符串")
+	}
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return errors.New("图片内容的 image_url.url 不能为空")
+	}
+	if detail, exists := img["detail"]; exists && detail != nil {
+		if _, ok := detail.(string); !ok {
+			return errors.New("图片内容的 image_url.detail 必须是字符串")
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "data:image/") {
+		comma := strings.IndexByte(trimmed, ',')
+		if comma < 0 || !strings.Contains(lower[:comma], ";base64") {
+			return errors.New("内联图片仅支持 data:image/<type>;base64,<data> 格式")
+		}
+		if strings.TrimSpace(trimmed[comma+1:]) == "" {
+			return errors.New("内联图片缺少 base64 数据")
+		}
+		return nil
+	}
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		parsed, err := url.Parse(trimmed)
+		if err != nil || parsed.Host == "" {
+			return errors.New("图片地址格式无效")
+		}
+		return nil
+	}
+	return errors.New("图片地址仅支持 data:image/...;base64,... 或 http(s):// URL")
 }
 
 func modelNotAvailable() error {

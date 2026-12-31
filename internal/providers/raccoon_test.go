@@ -850,3 +850,169 @@ func TestRaccoonReviewRegressions(t *testing.T) {
 		t.Fatal("过期 IAM 令牌不应被误置为刷新保护 blocked")
 	}
 }
+
+// TestRaccoonImageValidationAndChatPassthrough 验证商汤小浣熊通道的图片输入校验与透传：
+//  1. ValidateChat("raccoon:cn", ...) 放行合法的 data:image/...;base64,... 与 http(s):// image_url，
+//     同时拒绝缺失 url、非 base64 data URI、file:// 或其他多模态段；
+//  2. Trae / Qoder 仍严格保持纯文本拦截，不受影响；
+//  3. Manager.Execute 将含文本与 image_url 的 messages 完整透传到 /api/web/llm/v2/chat/completions。
+func TestRaccoonImageValidationAndChatPassthrough(t *testing.T) {
+	validBodies := []string{
+		`{"messages":[{"role":"user","content":[{"type":"text","text":"看看图里有什么"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/4AAQ","detail":"high"}}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/chart.png","detail":"auto"}}]}]}`,
+	}
+	for _, body := range validBodies {
+		if err := ValidateChat("raccoon:cn", []byte(body)); err != nil {
+			t.Fatalf("合法小浣熊图片请求应放行，body=%s err=%v", body, err)
+		}
+	}
+
+	invalidBodies := []string{
+		`{"messages":[{"role":"user","content":[{"type":"image_url"}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":""}}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png,raw"}}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,   "}}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"file:///etc/passwd"}}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png","detail":123}}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"abc"}}]}]}`,
+	}
+	for _, body := range invalidBodies {
+		if err := ValidateChat("raccoon:cn", []byte(body)); err == nil {
+			t.Fatalf("非法小浣熊多模态请求应被拒绝，body=%s", body)
+		}
+	}
+
+	// 其他多平台仍保持纯文本限制，不放开图片。
+	for _, target := range []string{"traework:cn", "traecode:cn", "qoder:cn", "qoder:global"} {
+		if err := ValidateChat(target, []byte(validBodies[0])); err == nil {
+			t.Fatalf("%s 不应放行图片请求", target)
+		}
+	}
+
+	var gotBody map[string]any
+	m, _ := newTestRaccoonManager(t, filepath.Join(t.TempDir(), "providers.json"), func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/web/llm/v2/model_catalog":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"categories": []any{
+						map[string]any{
+							"type": "chat",
+							"models": []any{
+								map[string]any{
+									"model_name":  "sn-kimi-k3",
+									"description": "Kimi K3",
+									"tags":        []any{"vision", "code"},
+									"params":      map[string]any{"context_window": 256000},
+								},
+								map[string]any{
+									"model_name":  "sn-kimi-k3-text-only",
+									"description": "Kimi K3 Text",
+									"tags":        []any{"code"},
+									"params":      map[string]any{"context_window": 256000},
+								},
+								map[string]any{
+									"model_name":  "sn-deepseek-v4.1-flash",
+									"description": "DeepSeek Flash",
+									"params":      map[string]any{"context_window": 128000},
+								},
+								map[string]any{
+									"model_name":  "sn-deepseek-v4-pro",
+									"description": "DeepSeek Pro",
+									"params":      map[string]any{"context_window": 128000},
+								},
+								map[string]any{
+									"model_name":   "custom-explicit-vision",
+									"description":  "Custom Vision",
+									"tags":         []any{},
+									"capabilities": map[string]any{"image_input": true},
+									"params":       map[string]any{"context_window": 128000},
+								},
+							},
+						},
+					},
+				},
+			})
+		case "/api/web/llm/v2/chat/completions":
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &gotBody)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"id\":\"cmpl-img\",\"object\":\"chat.completion.chunk\",\"model\":\"sn-kimi-k3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"看到了一张测试图\"},\"finish_reason\":\"stop\"}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	if _, err := m.Import(context.Background(), AccountInput{
+		Target: "raccoon:cn",
+		Credential: Credential{
+			AccessToken: fakeJWT(time.Now().Add(time.Hour).Unix(), "https://xiaohuanxiong.com"),
+			UID:         "u-vision-1",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 验证目录视觉能力解析与 CatalogDetails 输出。
+	details, errs := m.CatalogDetails(context.Background(), nil, true)
+	if len(errs) != 0 {
+		t.Fatalf("CatalogDetails errors=%v", errs)
+	}
+	byID := map[string]map[string]any{}
+	for _, d := range details {
+		byID[text(d["id"])] = d
+	}
+	wantVision := map[string]bool{
+		"raccoon:cn:sn-kimi-k3":             true,  // tags 含 vision
+		"raccoon:cn:sn-kimi-k3-text-only":   false, // tags 不含 vision 覆盖白名单
+		"raccoon:cn:sn-deepseek-v4.1-flash": true,  // 缺 tags 回落官方视觉白名单
+		"raccoon:cn:sn-deepseek-v4-pro":     false, // 纯文本模型不误判视觉
+		"raccoon:cn:custom-explicit-vision": true,  // 显式 capabilities.image_input=true 最优先
+	}
+	for id, want := range wantVision {
+		entry := byID[id]
+		if entry == nil {
+			t.Fatalf("缺少模型条目 %s", id)
+		}
+		got := entry["supports_images"] == true
+		if got != want {
+			t.Fatalf("%s supports_images=%v want=%v (entry=%v)", id, got, want, entry)
+		}
+		mods, _ := entry["modalities"].(map[string][]string)
+		hasImgMod := slices.Contains(mods["input"], "image")
+		if hasImgMod != want {
+			t.Fatalf("%s modalities=%v want image=%v", id, mods, want)
+		}
+	}
+
+	// 验证带图对话原样透传 image_url 到上游。
+	var textOut strings.Builder
+	_, err := m.Execute(context.Background(), Request{
+		Target: "raccoon:cn",
+		Model:  "sn-kimi-k3",
+		Body:   []byte(`{"model":"raccoon:cn:sn-kimi-k3","messages":[{"role":"user","content":[{"type":"text","text":"描述图片"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]}]}`),
+	}, func(frame map[string]any) error {
+		if choices, ok := frame["choices"].([]any); ok && len(choices) > 0 {
+			delta := object(object(choices[0])["delta"])
+			textOut.WriteString(text(delta["content"]))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("带图对话失败: %v", err)
+	}
+	if textOut.String() != "看到了一张测试图" {
+		t.Fatalf("输出文本不符: %q", textOut.String())
+	}
+	msgs, _ := gotBody["messages"].([]any)
+	if len(msgs) != 1 {
+		t.Fatalf("上游 messages=%v", gotBody["messages"])
+	}
+	parts, _ := object(msgs[0])["content"].([]any)
+	if len(parts) != 2 || text(object(parts[1])["type"]) != "image_url" ||
+		text(object(object(parts[1])["image_url"])["url"]) != "data:image/png;base64,iVBORw0KGgo=" {
+		t.Fatalf("上游未完整收到 image_url 段: %#v", parts)
+	}
+}

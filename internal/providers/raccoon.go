@@ -191,12 +191,14 @@ func (r *Raccoon) Models(ctx context.Context, _ string, c Credential) ([]Model, 
 			ctxWindow := number(params["context_window"])
 			maxOut := firstPositive(number(params["max_output_tokens"]), number(params["max_tokens"]))
 			supportsReasoning, canDisable, efforts, defaultEffort := parseRaccoonThinkingMeta(item, params)
+			supportsImages := parseRaccoonImageSupport(item, params, id)
 			models = append(models, Model{
 				ID:                 id,
 				Name:               display,
 				Tools:              true,
 				Context:            ctxWindow,
 				MaxOutput:          maxOut,
+				SupportsImages:     supportsImages,
 				SupportsReasoning:  supportsReasoning,
 				CanDisableThinking: canDisable,
 				Efforts:            efforts,
@@ -280,6 +282,70 @@ func raccoonLevelToEffort(level string) string {
 	default:
 		return ""
 	}
+}
+
+// raccoonVisionModelPatterns 对齐官方开源 Raccoon-Office/Box-Agent（box_agent/llm/capabilities.py）
+// 维护的已知视觉模型子串白名单：仅在模型目录未下发 tags 或显式能力声明时作为兜底。
+// 不做宽泛厂商前缀匹配，纯文本旗舰（如 deepseek-v4-pro、glm-5.3、minimax-m2.x）明确排除。
+var raccoonVisionModelPatterns = []string{
+	"gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
+	"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4",
+	"claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+	"gemini-4-argon", "gemini-3.8-flash", "gemini-3.1-pro-preview",
+	"qwen3.8-max", "qwen3.8-flash", "qwen3.8-omni-flash",
+	"qwen3.7-plus", "qwen3.6-plus", "qwen3.5-plus", "qwen3-vl-plus",
+	"kimi-k3", "kimi-k2.7-code", "kimi-k2.6", "kimi-k2.5",
+	"glm-5.3-flash", "glm-4.6v",
+	"doubao-seed-evolving", "doubao-seed-2-1-pro", "doubao-seed-2-1-lite",
+	"doubao-seed-2-1-turbo", "doubao-seed-2-0-pro", "doubao-seed-1-8", "doubao-seed-1-6-vision",
+	"deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4-1-flash", "deepseek-v4-flash-vision-exp",
+	"minimax-m3",
+	"grok-4.7", "grok-4.3",
+}
+
+// parseRaccoonImageSupport 按官方 Box-Agent（box_agent/llm/capabilities.py）的优先级解析小浣熊模型视觉能力：
+//  1. 显式布尔声明（capabilities.image_input / params.image_input / params.vision / supports_images / multimodal）；
+//  2. 目录 tags 数组（含 "vision" 则支持；明确给出数组但不含 "vision"——包括空数组——视为不支持，覆盖白名单）；
+//  3. 目录缺失 tags 时回落官方维护的视觉模型子串白名单；
+//  4. 其余返回 nil（未知，不影响实际带图请求透传）。
+func parseRaccoonImageSupport(item, params map[string]any, modelID string) *bool {
+	for _, holder := range []map[string]any{
+		object(item["capabilities"]),
+		object(params["capabilities"]),
+		params,
+		item,
+	} {
+		if holder == nil {
+			continue
+		}
+		for _, key := range []string{"image_input", "supports_images", "vision", "multimodal"} {
+			if v, ok := holder[key].(bool); ok {
+				return &v
+			}
+		}
+	}
+	for _, rawTags := range []any{item["tags"], params["tags"]} {
+		arr, ok := rawTags.([]any)
+		if !ok {
+			continue
+		}
+		hasVision := false
+		for _, entry := range arr {
+			if strings.EqualFold(strings.TrimSpace(text(entry)), "vision") {
+				hasVision = true
+				break
+			}
+		}
+		return &hasVision
+	}
+	lowerID := strings.ToLower(strings.TrimSpace(modelID))
+	for _, pattern := range raccoonVisionModelPatterns {
+		if strings.Contains(lowerID, pattern) {
+			t := true
+			return &t
+		}
+	}
+	return nil
 }
 
 // parseRaccoonThinkingMeta 将小浣熊上游 params.raccoon_thinking 解析为网关标准思考能力元数据。

@@ -37,6 +37,7 @@ type Model struct {
 	Tools              bool           `json:"tools"`
 	Context            int64          `json:"context_window,omitempty"`
 	MaxOutput          int64          `json:"max_output_tokens,omitempty"`
+	SupportsImages     *bool          `json:"supports_images,omitempty"`
 	SupportsReasoning  *bool          `json:"supports_reasoning,omitempty"`
 	CanDisableThinking bool           `json:"can_disable_thinking,omitempty"`
 	Efforts            []string       `json:"supported_efforts,omitempty"`

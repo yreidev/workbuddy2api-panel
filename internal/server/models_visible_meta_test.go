@@ -353,3 +353,154 @@ func TestModelsMetaStructuredObject(t *testing.T) {
 		t.Errorf("raccoon:cn:r-nothink input_modalities=%v", rNoThinkMeta["input_modalities"])
 	}
 }
+
+// TestRaccoonImageAcrossAllThreeProtocols 验证 /v1/chat/completions、/v1/messages 与 /v1/responses
+// 三条协议入口向商汤小浣熊（raccoon:cn）发图时，均可正确翻译为 OpenAI image_url 并送达上游，
+// 且 /v1/models 的 meta.input_modalities 正确透出 ["text","image"]。
+func TestRaccoonImageAcrossAllThreeProtocols(t *testing.T) {
+	var gotImageURLs []string
+	pmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/web/auth/v1/user_info":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{"user_id": "r-img", "nickname": "小浣熊识图"},
+			})
+		case "/api/web/auth/v1/devices_current_bind":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{"id": "td-img"},
+			})
+		case "/api/web/llm/v2/model_catalog":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"categories": []any{
+						map[string]any{
+							"type": "chat",
+							"models": []any{
+								map[string]any{
+									"model_name":  "sn-kimi-k3",
+									"description": "Kimi K3 Vision",
+									"tags":        []any{"vision"},
+									"params":      map[string]any{"context_window": 256000},
+								},
+							},
+						},
+					},
+				},
+			})
+		case "/api/web/llm/v2/chat/completions":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			found := ""
+			if msgs, ok := body["messages"].([]any); ok {
+				for _, m := range msgs {
+					mm, _ := m.(map[string]any)
+					parts, _ := mm["content"].([]any)
+					for _, p := range parts {
+						pm, _ := p.(map[string]any)
+						if pm["type"] == "image_url" {
+							iu, _ := pm["image_url"].(map[string]any)
+							found, _ = iu["url"].(string)
+						}
+					}
+				}
+			}
+			gotImageURLs = append(gotImageURLs, found)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"sn-kimi-k3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(pmSrv.Close)
+
+	pmBase, err := url.Parse(pmSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm, err := providers.Open("", &http.Client{Transport: providerTransport{base: pmBase}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pm.Close() })
+	if _, err := pm.Import(t.Context(), providers.AccountInput{
+		Target: "raccoon:cn",
+		Name:   "raccoon-vision",
+		Credential: providers.Credential{
+			AccessToken: makeServerRaccoonJWT(time.Now().Add(time.Hour).Unix()),
+			UID:         "r-img",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewHandler(Config{
+		Pool:      testPoolWith(),
+		Providers: pm,
+	})
+
+	// 1. /v1/models 元数据透出 supports_images 与 input_modalities=["text","image"]。
+	mRec := httptest.NewRecorder()
+	h.ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if mRec.Code != http.StatusOK {
+		t.Fatalf("/v1/models code=%d body=%s", mRec.Code, mRec.Body)
+	}
+	var mResp struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(mRec.Body.Bytes(), &mResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(mResp.Data) != 1 || mResp.Data[0]["supports_images"] != true {
+		t.Fatalf("raccoon 视觉模型未透出 supports_images: %v", mResp.Data)
+	}
+	meta, _ := mResp.Data[0]["meta"].(map[string]any)
+	if !jsonEqual(meta["input_modalities"], []string{"text", "image"}) {
+		t.Fatalf("raccoon 视觉模型 meta.input_modalities=%v", meta["input_modalities"])
+	}
+
+	// 2. OpenAI /v1/chat/completions
+	chatReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
+		`{"model":"raccoon:cn:sn-kimi-k3","messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]}]}`,
+	))
+	chatReq.Header.Set("Content-Type", "application/json")
+	chatRec := httptest.NewRecorder()
+	h.ServeHTTP(chatRec, chatReq)
+	if chatRec.Code != http.StatusOK {
+		t.Fatalf("/v1/chat/completions code=%d body=%s", chatRec.Code, chatRec.Body)
+	}
+
+	// 3. Anthropic /v1/messages（Claude base64 image 块）
+	msgReq := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(
+		`{"model":"raccoon:cn:sn-kimi-k3","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}]}`,
+	))
+	msgReq.Header.Set("Content-Type", "application/json")
+	msgRec := httptest.NewRecorder()
+	h.ServeHTTP(msgRec, msgReq)
+	if msgRec.Code != http.StatusOK {
+		t.Fatalf("/v1/messages code=%d body=%s", msgRec.Code, msgRec.Body)
+	}
+
+	// 4. Codex /v1/responses（Responses input_image 块）
+	respReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(
+		`{"model":"raccoon:cn:sn-kimi-k3","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"},{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}]}]}`,
+	))
+	respReq.Header.Set("Content-Type", "application/json")
+	respRec := httptest.NewRecorder()
+	h.ServeHTTP(respRec, respReq)
+	if respRec.Code != http.StatusOK {
+		t.Fatalf("/v1/responses code=%d body=%s", respRec.Code, respRec.Body)
+	}
+
+	if len(gotImageURLs) != 3 {
+		t.Fatalf("应收到 3 次上游带图请求，实际 %d: %v", len(gotImageURLs), gotImageURLs)
+	}
+	for i, got := range gotImageURLs {
+		if got != "data:image/png;base64,iVBORw0KGgo=" {
+			t.Fatalf("第 %d 条协议未将 image_url 送达上游: got=%q", i+1, got)
+		}
+	}
+}
