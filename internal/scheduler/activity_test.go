@@ -486,6 +486,7 @@ func TestRunActivityNowReportsGlobalAccount(t *testing.T) {
 		WebBaseCN:         cnSrv.URL,
 		ChatBaseGlobal:    globalSrv.URL,
 		BillingBaseGlobal: globalSrv.URL,
+		WebBaseGlobal:     globalSrv.URL,
 	}
 	s := New(Config{Pool: p, Upstream: up})
 
@@ -531,6 +532,7 @@ func TestRunActivityNowMixedPoolReportsBoth(t *testing.T) {
 		WebBaseCN:         cnSrv.URL,
 		ChatBaseGlobal:    globalSrv.URL,
 		BillingBaseGlobal: globalSrv.URL,
+		WebBaseGlobal:     globalSrv.URL,
 	}
 	s := New(Config{Pool: p, Upstream: up})
 
@@ -574,6 +576,7 @@ func TestRunActivityNowGlobalErrorDoesNotSkipCN(t *testing.T) {
 		WebBaseCN:         cnSrv.URL,
 		ChatBaseGlobal:    globalSrv.URL,
 		BillingBaseGlobal: globalSrv.URL,
+		WebBaseGlobal:     globalSrv.URL,
 	}
 	s := New(Config{Pool: p, Upstream: up})
 
@@ -623,6 +626,7 @@ func TestCheckinRunsForGlobalAndSkipsStreak(t *testing.T) {
 		WebBaseCN:         cnSrv.URL,
 		ChatBaseGlobal:    globalSrv.URL,
 		BillingBaseGlobal: globalSrv.URL,
+		WebBaseGlobal:     globalSrv.URL,
 	}
 	s := New(Config{Pool: p, Upstream: up})
 
