@@ -5,6 +5,7 @@
 package scheduler
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -221,5 +222,62 @@ func TestRefreshBalanceAsyncGuardsAndDedupe(t *testing.T) {
 		if p.NoteSessionDead("u-ok") {
 			t.Fatalf("RefreshBalanceAsync 成功后应已清零 sessionDeadFails，第 %d 次 12153 不应提前禁用", i)
 		}
+	}
+}
+
+// TestRunKeepaliveSkipsDeadRTAutoOnly 验证开启 include_disabled_in_tasks 时：
+// 已在 RefreshAfter401 判死（12153）的 RT 会被自动定时保活跳过（force=false），
+// 而面板手动保活（RunKeepaliveNow，force=true）仍允许人工尝试一次。
+func TestRunKeepaliveSkipsDeadRTAutoOnly(t *testing.T) {
+	var refreshCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/plugin/auth/token/refresh":
+			refreshCalls.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":12153,"msg":"invalid_grant: refresh token revoked"}`))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	p := pool.New("")
+	a := &auth.Auth{
+		UID:          "u-ka-dead",
+		AccessToken:  "at-dead",
+		RefreshToken: "rt-dead",
+		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		Domain:       "www.workbuddy.cn",
+	}
+	p.Add(a)
+	p.Disable("u-ka-dead", "refresh session dead")
+
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	// 先通过 RefreshAfter401 确认 rt-dead 为 12153 吊销态。
+	if ok, err := up.RefreshAfter401(a, "at-dead"); ok || !upstream.IsSessionDead(err) {
+		t.Fatalf("seed RefreshAfter401: ok=%v err=%v", ok, err)
+	}
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("seed calls = %d, want 1", refreshCalls.Load())
+	}
+
+	s := New(Config{
+		Pool:                   p,
+		Upstream:               up,
+		IncludeDisabledInTasks: true,
+		KeepaliveRenewBefore:   24 * time.Hour,
+	})
+
+	// 自动定时保活（force=false）应跳过已判死 RT，不增加刷新请求。
+	s.runKeepalive(context.Background(), false)
+	if got := refreshCalls.Load(); got != 1 {
+		t.Fatalf("自动保活应跳过已判死 RT，实际 refreshCalls=%d", got)
+	}
+
+	// 手动全量保活（force=true）仍允许人工尝试。
+	s.RunKeepaliveNow()
+	if got := refreshCalls.Load(); got != 2 {
+		t.Fatalf("手动保活应允许尝试刷新，实际 refreshCalls=%d want 2", got)
 	}
 }

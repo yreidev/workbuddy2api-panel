@@ -1098,6 +1098,9 @@ func (s *Scheduler) runKeepalive(ctx context.Context, force bool) {
 		if a == nil || a.RefreshTokenValue() == "" {
 			continue
 		}
+		if !force && s.cfg.Upstream.IsRefreshTokenDead(a) {
+			continue // 12153 已确认吊销的 RT：定时保活跳过（内部先核对磁盘是否已有外部新凭证）；手动保活 force=true 仍可试
+		}
 		if !force && renewBefore > 0 && !a.NeedsRefresh(renewBefore) {
 			skipped++
 			continue

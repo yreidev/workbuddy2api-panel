@@ -648,3 +648,101 @@ func TestRefreshAfter401CtxLeaderCancelKeepsRefresh(t *testing.T) {
 		t.Fatalf("refresh did not finish in background: at=%q", a.AccessTokenValue())
 	}
 }
+
+// TestRefreshAfter401DeadConcurrentDeleteAndDiskAdopt 验证从 PR #57 吸收的并发与跨进程边界：
+//  1. 慢请求携带旧 RT 快照进入 RefreshAfter401 时，绝不误删新 RT 已写入的 12153 永久阻断记录；
+//  2. 外部进程把新 RT 写入磁盘后，IsRefreshTokenDead 与 RefreshAfter401 自动采纳并恢复刷新。
+func TestRefreshAfter401DeadConcurrentDeleteAndDiskAdopt(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "workbuddy-u-disk.json")
+	writeAuthFile := func(at, rt string) {
+		t.Helper()
+		raw := fmt.Sprintf(`{"uid":"u-disk","accessToken":%q,"refreshToken":%q,"expiresAt":%d,"domain":"www.workbuddy.cn"}`,
+			at, rt, time.Now().Add(time.Hour).Unix())
+		if err := os.WriteFile(fp, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAuthFile("at-old", "rt-old")
+
+	var refreshCalls atomic.Int32
+	f := newUpFake(t)
+	f.onFunc(http.MethodPost, "/v2/plugin/auth/token/refresh", func(r *upReq) (*http.Response, error) {
+		refreshCalls.Add(1)
+		if r.header.Get("X-Refresh-Token") == "rt-disk-new" {
+			return jsonResp(200, `{"code":0,"data":{"accessToken":"at-disk-fresh","refreshToken":"rt-disk-next","expiresIn":3600}}`), nil
+		}
+		return jsonResp(401, `{"code":12153,"msg":"invalid_grant: refresh token revoked"}`), nil
+	})
+	f.on(http.MethodGet, "/v2/plugin/account", 200, `{"code":0,"data":{"uid":"u-disk"}}`)
+
+	c := upClient(f)
+	a := &auth.Auth{UID: "u-disk", AccessToken: "at-old", RefreshToken: "rt-old", ExpiresAt: time.Now().Add(time.Hour).Unix(), FilePath: fp}
+
+	// 1) rt-old 撞 12153 写入永久阻断记录。
+	if ok, err := c.RefreshAfter401(a, "at-old"); ok || !IsSessionDead(err) {
+		t.Fatalf("first RefreshAfter401: ok=%v err=%v want ErrSessionDead", ok, err)
+	}
+	if !c.IsRefreshTokenDead(a) {
+		t.Fatal("IsRefreshTokenDead 应报告 rt-old 已判死")
+	}
+
+	// 2) 模拟缓存中已是更新后的新 RT（rt-newer）的永久记录，而一条慢请求仍以旧快照 rt-old 进入：
+	// 不得按 key 盲删新 RT 的永久记录。
+	c.refreshMu.Lock()
+	c.refresh401Fail[refreshKey(a)] = refresh401FailEntry{
+		rt:        "rt-newer",
+		permanent: true,
+		err:       &Error{Kind: ErrSessionDead, Status: 401, Msg: "12153 newer"},
+	}
+	c.refreshMu.Unlock()
+	// 换一个仅用于触发旧快照比较的调用（此时磁盘仍是 rt-old，内存 a.RefreshToken 也是 rt-old，不会命中 rt-newer，
+	// 但刷新失败后只会覆写为 rt-old，先用已换好的不同 AT 让它在 curBefore!=used 之前不删、或者直接测 else 分支）：
+	// 通过一个已过期非永久旧快照验证：这里把 a 改成 rt-other 并让 RefreshAfter401 在锁内命中 else（fail.rt="rt-newer" != rtBefore="rt-other"）
+	// 且提前用已取消 ctx 停在单飞前，确认 fail["u-disk"] 仍保留 rt-newer！
+	aOther := &auth.Auth{UID: "u-disk", AccessToken: "at-other", RefreshToken: "rt-other", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _ = c.RefreshAfter401Ctx(canceledCtx, aOther, "at-other")
+	c.refreshMu.Lock()
+	kept, ok := c.refresh401Fail[refreshKey(a)]
+	c.refreshMu.Unlock()
+	if !ok || kept.rt != "rt-newer" || !kept.permanent {
+		t.Fatalf("旧快照进入 else 分支绝不得误删新 RT 永久记录: ok=%v kept=%+v", ok, kept)
+	}
+
+	// 3) 恢复 rt-old 永久记录，随后模拟外部进程把 rt-disk-new 写盘：
+	// IsRefreshTokenDead 与 RefreshAfter401 均自动采纳磁盘新 RT 并恢复成功。
+	c.refreshMu.Lock()
+	c.refresh401Fail[refreshKey(a)] = refresh401FailEntry{
+		rt:        "rt-old",
+		permanent: true,
+		err:       &Error{Kind: ErrSessionDead, Status: 401, Msg: "12153 old"},
+	}
+	c.refreshMu.Unlock()
+	writeAuthFile("at-disk-init", "rt-disk-new")
+	if c.IsRefreshTokenDead(a) {
+		t.Fatal("磁盘已有新 RT 时 IsRefreshTokenDead 应采纳新凭证并返回 false")
+	}
+	// 再写回旧内存模拟直接进 RefreshAfter401 命中 dead 短路时采纳磁盘新凭证：
+	// 1) 磁盘已有更新的 AT（at-disk-init != used "at-old"），无需额外打刷新接口即可直接复用新 AT 重试；
+	// 2) 若新 AT 再次 401（used="at-disk-init"），则用磁盘采纳的新 RT（rt-disk-new）正常刷新出 at-disk-fresh。
+	a.Lock()
+	a.AccessToken = "at-old"
+	a.RefreshToken = "rt-old"
+	a.Unlock()
+	ok2, err2 := c.RefreshAfter401(a, "at-old")
+	if !ok2 || err2 != nil {
+		t.Fatalf("RefreshAfter401 采纳磁盘新凭证后应放行重试: ok=%v err=%v", ok2, err2)
+	}
+	if got := a.AccessTokenValue(); got != "at-disk-init" {
+		t.Fatalf("AccessToken = %q, want at-disk-init", got)
+	}
+	ok3, err3 := c.RefreshAfter401(a, "at-disk-init")
+	if !ok3 || err3 != nil {
+		t.Fatalf("用磁盘新 RT 刷新应成功: ok=%v err=%v", ok3, err3)
+	}
+	if got := a.AccessTokenValue(); got != "at-disk-fresh" {
+		t.Fatalf("AccessToken = %q, want at-disk-fresh", got)
+	}
+}

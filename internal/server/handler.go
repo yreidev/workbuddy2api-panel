@@ -1100,9 +1100,10 @@ func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 	if attempts == 0 {
 		return nil
 	}
-	// 若全池候选账号均因 12153 被隔离且已无可用 CN 号，不写 5min 负缓存（重登新号后可立即拉出目录）。
-	if allSessionDead && len(h.cfg.Pool.CatalogUIDsForRealm("cn")) == 0 {
-		log.Printf("WARN: [server] /v1/models: CN 模型目录拉取失败（可用账号均已因 12153 禁用）: %v", lastErr)
+	// 若本轮尝试全部因 12153 账号会话失效被隔离，不写 5min 共享负缓存：
+	// 池内仍有余号（超过单次轮换上限）或后续重登新号后可立即拉出目录。
+	if allSessionDead {
+		log.Printf("WARN: [server] /v1/models: CN 模型目录拉取失败（本次尝试账号均已因 12153 禁用）: %v", lastErr)
 		return nil
 	}
 	// 拉取失败只进负缓存（5min lastFail），不 NoteError：NoteError 喂的是 chat

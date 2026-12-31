@@ -217,11 +217,15 @@ func (c *Client) probeGlobalModels(a *auth.Auth) (names []string, infos []ModelI
 		return names, infos, efforts, defaults, nil
 	}
 
+	// 任一路明确返回 12153（ErrSessionDead）即优先透出，避免另一路竞态成功掩盖已吊销会话。
+	if isSessionDead(v3.err) {
+		return nil, nil, nil, nil, v3.err
+	}
+	if isSessionDead(enterprise.err) {
+		return nil, nil, nil, nil, enterprise.err
+	}
 	if v3.err != nil && enterprise.err != nil {
-		// 两路全失败 → 优先保留 12153 会话失效信号，避免被另一路的普通错误掩盖。
-		if !isSessionDead(v3.err) && isSessionDead(enterprise.err) {
-			return nil, nil, nil, nil, enterprise.err
-		}
+		// 两路全失败 → 负缓存语义（等价原家族端点全非 2xx）。
 		return nil, nil, nil, nil, v3.err
 	}
 	if v3.err != nil {

@@ -1154,6 +1154,34 @@ func (c *Client) RefreshTokenIfNeeded(a *auth.Auth, within time.Duration) (bool,
 	return ran, err
 }
 
+// IsRefreshTokenDead 报告账号当前 RefreshToken 是否已有 12153（ErrSessionDead）永久阻断记录。
+// 定时保活（force=false）据此跳过已吊销 RT；手动保活 / CLI 等人工入口仍允许尝试刷新。
+// 仅在当前 RT 命中永久记录时在锁外尝试采纳磁盘上其他进程写入的新凭证并用新 RT 重判，
+// 无记录的普通账号绝不读盘，避免把写盘失败遗留的旧凭证装回内存。
+func (c *Client) IsRefreshTokenDead(a *auth.Auth) bool {
+	if c == nil || a == nil {
+		return false
+	}
+	key := refreshKey(a)
+	check := func() bool {
+		rt := strings.TrimSpace(a.RefreshTokenValue())
+		if rt == "" {
+			return false
+		}
+		c.refreshMu.Lock()
+		defer c.refreshMu.Unlock()
+		fail, ok := c.refresh401Fail[key]
+		return ok && fail.permanent && fail.rt == rt
+	}
+	if !check() {
+		return false
+	}
+	if adoptNewerTokensFromDisk(a) {
+		return check()
+	}
+	return check()
+}
+
 func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, arm401Guard bool) (bool, bool, error) {
 	return c.refreshTokenSingleFlightCtx(context.Background(), a, shouldRun, arm401Guard)
 }
@@ -1440,18 +1468,37 @@ func (c *Client) RefreshAfter401Ctx(ctx context.Context, a *auth.Auth, usedToken
 	if fail, ok := c.refresh401Fail[key]; ok {
 		if fail.rt == rtBefore && (fail.permanent || now.Before(fail.until)) {
 			c.refreshMu.Unlock()
-			return false, fail.err
+			if fail.permanent && (adoptNewerTokensFromDisk(a) || strings.TrimSpace(a.RefreshTokenValue()) != fail.rt) {
+				// 外部进程或并发路径已更新 RT：仅当缓存仍指向旧 fail.rt 时清理并放行后续刷新。
+				c.refreshMu.Lock()
+				if stored, ok := c.refresh401Fail[key]; ok && stored.rt == fail.rt {
+					delete(c.refresh401Fail, key)
+				}
+				c.refreshMu.Unlock()
+			} else {
+				return false, fail.err
+			}
+		} else {
+			// 仅清理属于当前快照 rtBefore 的已过期非永久条目；fail.rt != rtBefore 说明已有并发换发新 RT，
+			// 绝不按 key 盲删，避免慢请求误删新 RT 刚写入的 12153 永久阻断记录。
+			if fail.rt == rtBefore && !fail.permanent {
+				delete(c.refresh401Fail, key)
+			}
+			c.refreshMu.Unlock()
 		}
-		delete(c.refresh401Fail, key)
+	} else {
+		c.refreshMu.Unlock()
 	}
-	c.refreshMu.Unlock()
 
 	expBefore := authExpiresAt(a)
 	var cachedFailErr error
 	ran, leader, err := c.refreshTokenSingleFlightCtx(ctx, a, func() bool {
 		curRT := strings.TrimSpace(a.RefreshTokenValue())
+		if curRT == "" {
+			curRT = rtBefore
+		}
 		if fail, ok := c.refresh401Fail[key]; ok &&
-			(fail.rt == rtBefore || (curRT != "" && fail.rt == curRT)) &&
+			fail.rt == curRT &&
 			(fail.permanent || time.Now().Before(fail.until)) {
 			cachedFailErr = fail.err
 			return false
@@ -2548,10 +2595,14 @@ func (c *Client) probeCatalog(a *auth.Auth) ([]ModelInfo, error) {
 	}()
 	enterprise := <-enterpriseCh
 	v3 := <-v3Ch
+	// 任一路明确返回 12153（ErrSessionDead）即优先透出，避免另一路竞态成功掩盖已吊销会话。
+	if isSessionDead(v3.err) {
+		return nil, v3.err
+	}
+	if isSessionDead(enterprise.err) {
+		return nil, enterprise.err
+	}
 	if enterprise.err != nil && v3.err != nil {
-		if !isSessionDead(enterprise.err) && isSessionDead(v3.err) {
-			return nil, v3.err // 两路全失败时保留 12153 会话失效信号，避免被普通错误掩盖
-		}
 		return nil, enterprise.err // 两路全失败：返回企业端点错误（既有调用方语义零漂移）
 	}
 	if v3.err != nil {
