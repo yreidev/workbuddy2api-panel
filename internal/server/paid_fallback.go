@@ -4,12 +4,12 @@
 
 // models.paid_on_rate_limit「限流时用积分」（issue #60）。
 //
-// 官方客户端在用户选择「消耗积分继续使用该模型」后，会把请求的模型名加上 -paid
-// 后缀（用户实测：请求 cn:deepseek-v4.1-flash，实际发上游的是
-// cn:deepseek-v4.1-flash-paid）。网关开关打开时给候选链里每个 WorkBuddy 候选
-// 追加同名 -paid 积分候选：原候选（含它全部账号轮换）撞到模型级限流
-// （6000–6008 / 14024）后，同一请求自动顺延到积分候选再试一次，消耗积分继续。
-// 国内版与国际版同一规则（cn: / global: 前缀原样保留）。默认关闭。
+// issue #60 记录的是官方客户端在用户选择「消耗积分继续使用该模型」时显示的提示；
+// 官方客户端是否把请求的模型名加上 -paid 后缀（如 cn:deepseek-v4.1-flash →
+// cn:deepseek-v4.1-flash-paid）未确认，网关按此假设实现。网关开关打开时给候选链里
+// 每个 WorkBuddy 候选追加同名 -paid 积分候选：原候选（含它全部账号轮换）撞到
+// 模型级限流（6000–6008 / 14024）后，同一请求自动顺延到积分候选再试一次，消耗
+// 积分继续。国内版与国际版同一规则（cn: / global: 前缀原样保留）。默认关闭。
 package server
 
 import (
@@ -50,27 +50,35 @@ func (h *Handler) paidFallbackCandidate(ctx context.Context, cand string) (strin
 }
 
 // withPaidFallbackCandidates 在 models.paid_on_rate_limit 开启时，给候选链里的
-// 每个 WorkBuddy 候选追加它的 -paid 积分候选（紧跟在原候选之后）。默认关闭时
-// 原样返回，零改动。
-func (h *Handler) withPaidFallbackCandidates(ctx context.Context, cands []string) []string {
+// 每个 WorkBuddy 候选追加它的 -paid 积分候选（紧跟在原候选之后）。返回的
+// paidSet 只标记这次自动追加的候选（-paid 候选名 → 原候选名），供候选分发只对
+// 自动追加的候选做限流门控 / 依附过滤 / 分层继承——用户自己配置的 -paid 名不受
+// 影响。默认关闭时原样返回（paidSet=nil），零改动。
+func (h *Handler) withPaidFallbackCandidates(ctx context.Context, cands []string) ([]string, map[string]string) {
 	if !h.loadLive().PaidOnRateLimit || len(cands) == 0 {
-		return cands
+		return cands, nil
+	}
+	origSet := make(map[string]bool, len(cands))
+	for _, c := range cands {
+		origSet[c] = true
 	}
 	seen := make(map[string]bool, len(cands)*2)
 	out := make([]string, 0, len(cands)*2)
+	paidSet := make(map[string]string)
 	for _, c := range cands {
 		if !seen[c] {
 			seen[c] = true
 			out = append(out, c)
 		}
 		paid, ok := h.paidFallbackCandidate(ctx, c)
-		if !ok || seen[paid] {
+		if !ok || origSet[paid] || seen[paid] {
 			continue
 		}
 		seen[paid] = true
 		out = append(out, paid)
+		paidSet[paid] = c
 	}
-	return out
+	return out, paidSet
 }
 
 // realmHasModelForCrossRealm 跨域分流用的目录判断：目录不列 -paid 积分候选名，

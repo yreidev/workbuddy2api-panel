@@ -18,21 +18,36 @@ import (
 // -paid 的候选二次后缀、不重复。
 func TestWithPaidFallbackCandidates(t *testing.T) {
 	h := NewHandler(Config{Live: livecfg.New(livecfg.Snapshot{PaidOnRateLimit: true})})
-	in := []string{"cn:deepseek-v4.1-flash", "global:deepseek-v4.1-flash", "workbuddy:cn:deepseek-v4.1-flash", "traework:cn:deepseek-v4.1-flash", "cn:deepseek-v4.1-flash-paid"}
+	in := []string{"cn:deepseek-v4.1-flash", "global:deepseek-v4.1-flash", "workbuddy:cn:deepseek-v4.1-flash", "traework:cn:deepseek-v4.1-flash"}
 	want := []string{
 		"cn:deepseek-v4.1-flash", "cn:deepseek-v4.1-flash-paid",
 		"global:deepseek-v4.1-flash", "global:deepseek-v4.1-flash-paid",
 		"workbuddy:cn:deepseek-v4.1-flash", "workbuddy:cn:deepseek-v4.1-flash-paid",
 		"traework:cn:deepseek-v4.1-flash",
 	}
-	got := h.withPaidFallbackCandidates(context.Background(), in)
+	got, paidSet := h.withPaidFallbackCandidates(context.Background(), in)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("withPaidFallbackCandidates = %v, want %v", got, want)
 	}
+	wantSet := map[string]string{
+		"cn:deepseek-v4.1-flash-paid":           "cn:deepseek-v4.1-flash",
+		"global:deepseek-v4.1-flash-paid":       "global:deepseek-v4.1-flash",
+		"workbuddy:cn:deepseek-v4.1-flash-paid": "workbuddy:cn:deepseek-v4.1-flash",
+	}
+	if !reflect.DeepEqual(paidSet, wantSet) {
+		t.Fatalf("paidSet = %v, want %v", paidSet, wantSet)
+	}
+
+	// 已在原候选链里的 -paid 名是用户显式配置的候选：不重复插入，也不标成自动积分候选。
+	got2, set2 := h.withPaidFallbackCandidates(context.Background(), []string{"cn:deepseek-v4.1-flash", "cn:deepseek-v4.1-flash-paid"})
+	if !reflect.DeepEqual(got2, []string{"cn:deepseek-v4.1-flash", "cn:deepseek-v4.1-flash-paid"}) || len(set2) != 0 {
+		t.Fatalf("显式 -paid 候选不应被当作自动积分候选: got=%v set=%v", got2, set2)
+	}
 
 	off := NewHandler(Config{Live: livecfg.New(livecfg.Snapshot{})})
-	if got := off.withPaidFallbackCandidates(context.Background(), []string{"cn:deepseek-v4.1-flash"}); !reflect.DeepEqual(got, []string{"cn:deepseek-v4.1-flash"}) {
-		t.Fatalf("开关关闭时不应改动候选链: %v", got)
+	got3, set3 := off.withPaidFallbackCandidates(context.Background(), []string{"cn:deepseek-v4.1-flash"})
+	if !reflect.DeepEqual(got3, []string{"cn:deepseek-v4.1-flash"}) || set3 != nil {
+		t.Fatalf("开关关闭时不应改动候选链: got=%v set=%v", got3, set3)
 	}
 }
 
@@ -281,5 +296,89 @@ func TestPaidFallbackDirectPaidNameWithMultiCandidateRoute(t *testing.T) {
 	}
 	if calls := cu.takeCalls(); !reflect.DeepEqual(calls, []string{"cn.fake:deepseek-v4.1-flash-paid"}) {
 		t.Fatalf("直接点名的 -paid 候选不应被丢弃: %v", calls)
+	}
+}
+
+// TestExplicitPaidRouteUnaffectedByPaidFallback 验证用户显式配置的 [m, m-paid] 路由
+// 不会被当成网关自动追加的积分候选：开关关闭（和打开）时，原模型非限流错误后
+// 仍应照旧按顺序尝试 m-paid。
+func TestExplicitPaidRouteUnaffectedByPaidFallback(t *testing.T) {
+	for _, paidOn := range []bool{false, true} {
+		t.Run(map[bool]string{false: "开关关闭", true: "开关打开"}[paidOn], func(t *testing.T) {
+			auth.SetGlobalEnabled(true)
+			t.Cleanup(func() { auth.SetGlobalEnabled(true) })
+			resetModelsCache(t)
+
+			cu := &candidateTestUpstream{
+				cnModels: []string{"deepseek-v4.1-flash", "deepseek-v4.1-flash-paid"},
+				onChat: func(host, model string, _ []byte) (int, string, string) {
+					if model == "deepseek-v4.1-flash" {
+						return 500, "application/json", `{"code":500,"msg":"upstream boom"}`
+					}
+					return 200, "text/event-stream", sseOK
+				},
+			}
+			cn := &auth.Auth{UID: "cn11111111", AccessToken: "at-cn", ExpiresAt: 9999999999, Domain: "www.codebuddy.cn"}
+			h := NewHandler(Config{
+				Pool:     testPoolWith(cn),
+				Upstream: cu.client(t),
+				Live: livecfg.New(livecfg.Snapshot{
+					PaidOnRateLimit: paidOn,
+					ModelRoutes: []livecfg.ModelRoute{{
+						Match:           "my-flash",
+						Targets:         []string{"cn:deepseek-v4.1-flash", "cn:deepseek-v4.1-flash-paid"},
+						OverrideCatalog: true,
+					}},
+				}),
+			})
+
+			rec := post(h, "/v1/chat/completions", `{"model":"my-flash","messages":[{"role":"user","content":"hi"}],"stream":false}`)
+			if rec.Code != 200 {
+				t.Fatalf("显式 [m, m-paid] 路由在非限流错误后应继续尝试 m-paid: %d %s", rec.Code, rec.Body)
+			}
+			want := []string{"cn.fake:deepseek-v4.1-flash", "cn.fake:deepseek-v4.1-flash-paid"}
+			if calls := cu.takeCalls(); !reflect.DeepEqual(calls, want) {
+				t.Fatalf("calls = %v, want %v", calls, want)
+			}
+		})
+	}
+}
+
+// TestPaidFallbackSkippedForLiveness 验证测活请求不展开 -paid 积分候选：测活只测
+// 指定模型，不能拿 -paid 成功当原模型测通（会误清原模型冷却），并保留测活对
+// models.hidden 的既有豁免。
+func TestPaidFallbackSkippedForLiveness(t *testing.T) {
+	auth.SetGlobalEnabled(true)
+	t.Cleanup(func() { auth.SetGlobalEnabled(true) })
+	resetModelsCache(t)
+
+	cu := &candidateTestUpstream{
+		cnModels: []string{"deepseek-v4.1-flash"},
+		onChat: func(host, model string, _ []byte) (int, string, string) {
+			if model == "deepseek-v4.1-flash" {
+				return 429, "application/json", `{"code":6004,"msg":"model quota exhausted"}`
+			}
+			return 200, "text/event-stream", sseOK
+		},
+	}
+	cn := &auth.Auth{UID: "cn11111111", AccessToken: "at-cn", ExpiresAt: 9999999999, Domain: "www.codebuddy.cn"}
+	h := NewHandler(Config{
+		Pool:     testPoolWith(cn),
+		Upstream: cu.client(t),
+		Live: livecfg.New(livecfg.Snapshot{
+			PaidOnRateLimit: true,
+			HiddenModels:    livecfg.NormalizeHiddenModels([]string{"cn:deepseek-v4.1-flash"}),
+		}),
+	})
+
+	res, _, err := h.TestAccount(context.Background(), "cn11111111", "deepseek-v4.1-flash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OK {
+		t.Fatalf("测活不应因 -paid 成功被判为原模型测通: %+v", res)
+	}
+	if calls := cu.takeCalls(); !reflect.DeepEqual(calls, []string{"cn.fake:deepseek-v4.1-flash"}) {
+		t.Fatalf("测活请求不应展开 -paid 候选（隐藏模型豁免也要保留）: %v", calls)
 	}
 }

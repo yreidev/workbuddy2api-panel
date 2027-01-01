@@ -70,12 +70,12 @@ const (
 
 // dispatchCandidates 按顺序在多目标候选池中选前快筛、按空闲健康优先分层并执行首包前故障顺延。
 // 整次入站请求保证只输出一行终端流水、只写入一条 reqlog，且客户端密钥配额净扣减至多 1 次。
-func (h *Handler) dispatchCandidates(w http.ResponseWriter, r *http.Request, body []byte, stream bool, candidates []string) {
+func (h *Handler) dispatchCandidates(w http.ResponseWriter, r *http.Request, body []byte, stream bool, candidates []string, paidSet map[string]string) {
 	reqStart := time.Now()
 	if tr := requestTraceFrom(r); tr != nil && !tr.start.IsZero() {
 		reqStart = tr.start
 	}
-	planned, denial := h.planCandidates(r.Context(), body, candidates)
+	planned, denial := h.planCandidates(r.Context(), body, candidates, paidSet)
 	if len(planned) == 0 {
 		if denial.status == 0 {
 			denial = staticDenial{status: http.StatusBadRequest, code: "model_unavailable", msg: "没有可用的候选模型"}
@@ -109,16 +109,12 @@ func (h *Handler) dispatchCandidates(w http.ResponseWriter, r *http.Request, bod
 	var bestStat *chatStat
 	// paidArmed 记录本次请求里已撞到模型级限流的原候选：只有它解锁对应的 -paid
 	// 积分候选（见 paid_fallback.go）。别的失败原因不花积分。
-	// origCandSet 是入参 candidates 的集合：只有「原候选也在入参里」的 -paid 名
-	// 才是 withPaidFallbackCandidates 追加的积分候选（用户直接点名 xxx-paid 不算）。
+	// paidSet 只含 withPaidFallbackCandidates 自动追加的候选（用户显式配置的
+	// -paid 路由名不在其中，不受门控影响）。
 	paidArmed := map[string]bool{}
-	origCandSet := make(map[string]bool, len(candidates))
-	for _, c := range candidates {
-		origCandSet[c] = true
-	}
 
 	for idx, cand := range planned {
-		if base, paid := paidFallbackBase(cand.raw); paid && origCandSet[base] && !paidArmed[base] {
+		if base, ok := paidSet[cand.raw]; ok && !paidArmed[base] {
 			continue
 		}
 		isLast := idx == len(planned)-1
@@ -219,7 +215,7 @@ func (h *Handler) dispatchCandidates(w http.ResponseWriter, r *http.Request, bod
 }
 
 // planCandidates 对有序候选链做零网络开销的静态准入（密钥权限、隐藏/屏蔽、协议能力）与实时就绪分层。
-func (h *Handler) planCandidates(ctx context.Context, body []byte, candidates []string) ([]plannedCandidate, staticDenial) {
+func (h *Handler) planCandidates(ctx context.Context, body []byte, candidates []string, paidSet map[string]string) ([]plannedCandidate, staticDenial) {
 	live := h.loadLive()
 	p := principalFrom(ctx)
 	now := time.Now()
@@ -318,13 +314,9 @@ func (h *Handler) planCandidates(ctx context.Context, body []byte, candidates []
 		for _, c := range eligible {
 			hasEligible[c.raw] = true
 		}
-		origCandSet := make(map[string]bool, len(candidates))
-		for _, c := range candidates {
-			origCandSet[c] = true
-		}
 		kept := eligible[:0]
 		for _, c := range eligible {
-			if base, paid := paidFallbackBase(c.raw); paid && origCandSet[base] && !hasEligible[base] {
+			if base, ok := paidSet[c.raw]; ok && !hasEligible[base] {
 				continue
 			}
 			kept = append(kept, c)
@@ -344,7 +336,7 @@ func (h *Handler) planCandidates(ctx context.Context, body []byte, candidates []
 	tiers := make(map[string]int, len(eligible))
 	for _, c := range eligible {
 		tier := h.classifyCandidateTier(ctx, live, triedBase, c.resolved, c.target, c.native)
-		if base, paid := paidFallbackBase(c.raw); paid {
+		if base, ok := paidSet[c.raw]; ok {
 			if t, ok := tiers[base]; ok {
 				tier = t
 			}

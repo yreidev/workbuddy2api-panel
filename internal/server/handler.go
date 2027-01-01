@@ -1167,9 +1167,14 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	} else {
 		candidates = []string{peek.Model}
 	}
-	candidates = h.withPaidFallbackCandidates(r.Context(), candidates)
+	// 测活请求不展开积分候选：测活只测指定模型，不能拿 -paid 成功当原模型测通
+	// （会误清原模型冷却），也保留测活对 models.hidden 的既有豁免。
+	var paidSet map[string]string
+	if livenessFrom(r.Context()) == "" {
+		candidates, paidSet = h.withPaidFallbackCandidates(r.Context(), candidates)
+	}
 	if len(candidates) > 1 {
-		h.dispatchCandidates(w, r, body, peek.Stream, candidates)
+		h.dispatchCandidates(w, r, body, peek.Stream, candidates, paidSet)
 		return
 	}
 	if candidates[0] != peek.Model {

@@ -237,7 +237,7 @@
 
 ### 限流时用积分（`models.paid_on_rate_limit`）
 
-`models.paid_on_rate_limit`（默认 `false`，热生效）开启后：请求某个 WorkBuddy 模型撞到**模型级限流**（`6000`–`6008`、`14024`）时，网关在同一请求内自动把模型名加 `-paid` 后缀再试一次（如 `cn:deepseek-v4.1-flash` → `cn:deepseek-v4.1-flash-paid`，`global:` 前缀原样保留），消耗账号积分继续使用该模型；国内版与国际版同一规则。依据是官方客户端「消耗积分继续使用该模型」的用户实测（issue #60）。只有模型级限流会触发（上下文超限、内容拦截等不会）；已带 `-paid` 的模型名不会二次追加；与原模型一样受 `models.hidden`、`models.blocked` 与客户端密钥白名单约束（按 `-paid` 名判，白名单可用 `deepseek-v4.1-flash*` 覆盖）。与模型路由候选池同一止损边界：首包已发出（含流式 error 帧）后不重放。在面板「模型与档位 → 限流时用积分（-paid）」开关切换。
+`models.paid_on_rate_limit`（默认 `false`，热生效）开启后：请求某个 WorkBuddy 模型撞到**模型级限流**（`6000`–`6008`、`14024`）时，网关在同一请求内自动把模型名加 `-paid` 后缀再试一次（如 `cn:deepseek-v4.1-flash` → `cn:deepseek-v4.1-flash-paid`，`global:` 前缀原样保留），消耗账号积分继续使用该模型；国内版与国际版同一规则。依据是 issue #60 记录的官方客户端「消耗积分继续使用该模型」提示；官方客户端是否把模型名加 `-paid` 后缀未确认，网关按此假设实现。只有模型级限流会触发（上下文超限、内容拦截等不会）；已带 `-paid` 的模型名不会二次追加；与原模型一样受 `models.hidden`、`models.blocked` 与客户端密钥白名单约束（按 `-paid` 名判，白名单可用 `deepseek-v4.1-flash*` 覆盖）。与模型路由候选池同一止损边界：首包已发出（含流式 error 帧）后不重放。在面板「模型与档位 → 限流时用积分（-paid）」开关切换。
 
 ### 会话粘性与 Redis
 

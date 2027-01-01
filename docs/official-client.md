@@ -540,7 +540,7 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 | `6022` | 桌面端容量排队的 `USER_LIMIT` | 这个用户排队的数量到上限，只提示，不自动重发 | 不罚账号，换下一个号；都回 6022 时回 503 + `upstream_busy` |
 | `11115` | `ContextTooLong` | 归输入超长 | 不罚账号、不换号，原文返回；文案照 `isInputLengthError` 的词表与正则认 |
 
-2027-01-01 用户实测（issue #60）：官方客户端在用户选择「消耗积分继续使用该模型」后，请求的模型名会加 `-paid` 后缀（如 `cn:deepseek-v4.1-flash` → `cn:deepseek-v4.1-flash-paid`），网关的 `models.paid_on_rate_limit` 开关照此实现（见[配置](configuration.md#限流时用积分modelspaid_on_rate_limit)）。
+2027-01-01 记录（issue #60）：issue 记录的是官方客户端在用户选择「消耗积分继续使用该模型」时显示的提示。官方客户端是否把请求的模型名加上 `-paid` 后缀（如 `cn:deepseek-v4.1-flash` → `cn:deepseek-v4.1-flash-paid`），未确认。网关的 `models.paid_on_rate_limit` 开关按此假设实现（见[配置](configuration.md#限流时用积分modelspaid_on_rate_limit)）。
 
 `14022`（`UsageLimitExceededDepartment`，部门额度用完）和 `14023`（企业资源包用完）桌面端 5.9.3 内置的 CLI 2.165.0 还没有，npm 上的官方 CLI（`@tencent-ai/codebuddy-code` 2.179.0 读包）已列进 `isQuotaExhaustedError` 的码集合，桌面端 5.12.3 内置的 2.181.0 已合入。网关和别的额度码一样冷却到次日 04:00，余额刷新发现恢复就提前解冻；部门额度、企业资源包实际什么时候恢复未确认，没见过实际响应。
 
