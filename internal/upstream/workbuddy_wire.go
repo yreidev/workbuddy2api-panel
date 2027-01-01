@@ -84,7 +84,7 @@ func inferWorkBuddyWire(r *http.Request) workbuddyWireKind {
 		strings.HasPrefix(ua, "Mozilla/") {
 		return wbWireBrowser
 	}
-	if path == searchPath || path == webDeviceAuthCodePath {
+	if path == searchPath || path == webDeviceAuthCodePath || strings.HasPrefix(path, "/v2/chat/rate-limit/") {
 		return wbWireUndiciFetch
 	}
 	if path == chatCompletionsPath {
@@ -381,6 +381,21 @@ var wbUndiciDeviceCodeOrder = []string{
 	"x-device-token",
 }
 
+// wbUndiciRuntimeHTTPOrder Node 22 内置 fetch（undici 6.25.0）runtime-http2（/v2/chat/rate-limit/*）业务头序。
+var wbUndiciRuntimeHTTPOrder = []string{
+	"content-type",
+	"accept",
+	"authorization",
+	"x-user-id",
+	"x-enterprise-id",
+	"x-tenant-id",
+	"x-domain",
+	"x-client-version",
+	"x-client-platform",
+	"x-client-product",
+	"x-device-token",
+}
+
 // wbBrowserOrder 官网网页与小程序 HTTP/1.1 头序（Host 与 Connection 置顶，不混用 Node axios 尾置 Host）。
 var wbBrowserOrder = []string{
 	"host",
@@ -560,8 +575,13 @@ func applyWorkBuddyUndiciWire(r *http.Request, disableKeepAlives bool) {
 	r.Header = headers
 
 	baseOrder := wbUndiciSearchOrder
-	if r.URL != nil && r.URL.Path == webDeviceAuthCodePath {
-		baseOrder = wbUndiciDeviceCodeOrder
+	if r.URL != nil {
+		switch {
+		case r.URL.Path == webDeviceAuthCodePath:
+			baseOrder = wbUndiciDeviceCodeOrder
+		case strings.HasPrefix(r.URL.Path, "/v2/chat/rate-limit/"):
+			baseOrder = wbUndiciRuntimeHTTPOrder
+		}
 	}
 	bodyOrder := make([]string, 0, len(baseOrder))
 	for _, k := range baseOrder {

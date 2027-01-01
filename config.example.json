@@ -116,6 +116,7 @@
     "cost_explore_interval": "30m",
     "credit_floor": 100,
     "cross_realm": "off",
+    "free_quota_credit_fallback": false,
     "restriction_wave_threshold": 2,
     "restriction_wave_window": "15m",
     "restriction_wave_pause": "30m"

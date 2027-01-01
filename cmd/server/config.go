@@ -340,6 +340,10 @@ type Config struct {
 		// 国内版优先，国内版此刻没有能接的号才在国际版选。带前缀的照旧只走该域；打开时 /v1/models 同时
 		// 列出不带前缀的模型名。热生效。1.8.0 及以前是布尔，true 读成 "merge"、false 读成 "off"。
 		CrossRealm crossRealmMode `json:"cross_realm"`
+		// FreeQuotaCreditFallback 国内版限免模型全池触发 6004 / 6023 限额后，是否对满足积分保底的健康国内版账号
+		// 调用官方 POST /v2/chat/rate-limit/authorize 授权消耗积分续用（至 reset_at 自动切回免费）。
+		// 默认 false（关闭，避免意外消耗账户积分）；保存即生效（热生效）。
+		FreeQuotaCreditFallback bool `json:"free_quota_credit_fallback"`
 		// 风控波熔断：restriction_wave_window 内同一个域有 restriction_wave_threshold 个号
 		// 被上游 11140「账号存在异常行为」限制，就把该域其余的号暂停 restriction_wave_pause。
 		// 默认 2 个 / "15m" / "30m"（照 workbuddy2api-hub #629 的做法）；阈值 0 = 关闭，
@@ -673,6 +677,11 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("WB2A_PREFER_EXPIRING"); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			c.Pool.PreferExpiring = b
+		}
+	}
+	if v := os.Getenv("WB2A_FREE_QUOTA_CREDIT_FALLBACK"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.Pool.FreeQuotaCreditFallback = b
 		}
 	}
 }

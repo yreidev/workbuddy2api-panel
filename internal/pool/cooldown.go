@@ -9,8 +9,11 @@ package pool
 
 import (
 	"log"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 )
 
 func (p *Pool) SetCredits(uid string, credits, total int64) {
@@ -375,6 +378,181 @@ func (p *Pool) BlockModelClear(uid, model string) {
 		e.modelCooldowns = nil
 	}
 	p.dirty.Store(true)
+}
+
+// isFreeQuotaRateLimitReason 报告台账原因是否属于非瞬时的按模型限免/额度上限（6000/6003/6004/6007/6008/6023），
+// 严格排除 6001/6002/6005/6006（每秒/每分钟瞬时频控）、11102/11158 模型拒绝、14024 企业模型池限额与 14003 瞬时繁忙。
+func isFreeQuotaRateLimitReason(reason string) bool {
+	if modelDenied(reason) {
+		return false
+	}
+	code, _, _ := strings.Cut(strings.TrimSpace(reason), " ")
+	switch code {
+	case "6000", "6003", "6004", "6007", "6008", "6023":
+		return true
+	default:
+		return false
+	}
+}
+
+// FreeQuotaCreditCandidate 限免额度耗尽时可尝试申请消耗积分续用的国内版账号候选。
+type FreeQuotaCreditCandidate struct {
+	Auth  *auth.Auth
+	Until time.Time // 该模型当前限频冷却的截止时刻
+}
+
+// FreeQuotaCreditCandidates 返回当前所有健康、未满载、处于非瞬时按模型限额（6000/6003/6004/6007/6008/6023）
+// 冷却中且满足积分保底的国内版账号候选，按优先级升序、快过期优先（若开启）与估算剩余积分降序排列。
+// 只覆盖国内版账号（官方 /v2/chat/rate-limit/* 仅国内版支持）；skip 排除密钥分组外、粘性满额或本轮已失败账号。
+func (p *Pool) FreeQuotaCreditCandidates(model string, skip map[string]bool) []FreeQuotaCreditCandidate {
+	if model == "" {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+
+	type item struct {
+		cand     FreeQuotaCreditCandidate
+		priority int
+		expiring bool
+		left     float64
+	}
+	var items []item
+	for uid, e := range p.byUID {
+		if skip != nil && skip[uid] {
+			continue
+		}
+		if e.a.Realm() != "cn" {
+			continue
+		}
+		e.pruneExpiredModelCooldowns(now)
+		e.pruneExpiredModelCosts(now)
+		e.pruneExpiredFreeQuotaAuth(now)
+		if !e.healthy(now) || p.busy(e, now) {
+			continue
+		}
+		if !p.servesModel(e, model) || p.refusedModelLocked(e, model) != nil {
+			continue
+		}
+		mc, exists := e.modelCooldowns[model]
+		if !exists || mc.AuditOnly || mc.Until.IsZero() || !now.Before(mc.Until) || !isFreeQuotaRateLimitReason(mc.Reason) {
+			continue
+		}
+		floor := p.effectiveCreditFloorLocked(e)
+		left := e.creditsLeft()
+		if floor > 0 && left < float64(floor) {
+			continue
+		}
+		if floor == 0 && e.creditsTotal > 0 && left <= 0 {
+			continue
+		}
+		items = append(items, item{
+			cand:     FreeQuotaCreditCandidate{Auth: e.a, Until: mc.Until},
+			priority: e.priority,
+			expiring: p.preferExpiring && e.creditsExpiring > 0,
+			left:     left,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].priority != items[j].priority {
+			return items[i].priority < items[j].priority
+		}
+		if items[i].expiring != items[j].expiring {
+			return items[i].expiring
+		}
+		if items[i].left != items[j].left {
+			return items[i].left > items[j].left
+		}
+		return items[i].cand.Auth.UID < items[j].cand.Auth.UID
+	})
+	out := make([]FreeQuotaCreditCandidate, len(items))
+	for i, it := range items {
+		out[i] = it.cand
+	}
+	return out
+}
+
+// ClearModelRateCooldown 清除 (账号, 模型) 的非瞬时按模型限额冷却（6000/6003/6004/6007/6008/6023，
+// 例如经官方 POST /v2/chat/rate-limit/authorize 授权消耗积分继续使用后立即恢复该号该模型可选）。
+// 绝不清除瞬时 6001/6002/6005/6006、11102/11158 模型拒绝或 14024 模型池限额。
+func (p *Pool) ClearModelRateCooldown(uid, model string) bool {
+	if uid == "" || model == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	mc, exists := e.modelCooldowns[model]
+	if !exists || !isFreeQuotaRateLimitReason(mc.Reason) {
+		return false
+	}
+	delete(e.modelCooldowns, model)
+	if len(e.modelCooldowns) == 0 {
+		e.modelCooldowns = nil
+	}
+	p.dirty.Store(true)
+	return true
+}
+
+// ClearModelFreeCost 若该号在该模型上的本地成本缓存为 0（限免阶段学到），则将其清除，
+// 避免授权改走积分扣费后继续按免费层参与选号或绕过积分保底；下一次成功响应的 usage.credit
+// 会随即写入真实收费单价。
+func (p *Pool) ClearModelFreeCost(uid, model string) {
+	if uid == "" || model == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok || e.modelCost == nil {
+		return
+	}
+	if mc, exists := e.modelCost[model]; exists && mc.CostPer1k <= 0 {
+		delete(e.modelCost, model)
+		if len(e.modelCost) == 0 {
+			e.modelCost = nil
+		}
+		p.dirty.Store(true)
+	}
+}
+
+// MarkModelFreeQuotaAuthorized 记录 (账号, 模型) 已在当前限频周期内授权改走积分扣费：
+// 同时清理旧 0 成本缓存并登记截止时刻（通常为上游 reset_at，缺失时回落 modelCostTTL，上限 maxModelResetWait），
+// 防止授权后单笔 0 扣费响应重新把账号归入免费层或绕过积分保底；到点自动失效，恢复免费层学习。
+func (p *Pool) MarkModelFreeQuotaAuthorized(uid, model string, until time.Time) {
+	if uid == "" || model == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return
+	}
+	now := time.Now()
+	if e.modelCost != nil {
+		if mc, exists := e.modelCost[model]; exists && mc.CostPer1k <= 0 {
+			delete(e.modelCost, model)
+			if len(e.modelCost) == 0 {
+				e.modelCost = nil
+			}
+			p.dirty.Store(true)
+		}
+	}
+	eff := until
+	if eff.IsZero() || !eff.After(now) {
+		eff = now.Add(modelCostTTL)
+	} else if maxUntil := now.Add(maxModelResetWait); eff.After(maxUntil) {
+		eff = maxUntil
+	}
+	if e.freeQuotaAuthUntil == nil {
+		e.freeQuotaAuthUntil = map[string]time.Time{}
+	}
+	e.freeQuotaAuthUntil[model] = eff
 }
 
 // ModelBlockStatus 描述某模型在全池范围内因模型级冷却而不可选的情况。

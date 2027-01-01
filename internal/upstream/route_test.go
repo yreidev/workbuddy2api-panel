@@ -183,6 +183,7 @@ func TestRouteAllAccountMethods(t *testing.T) {
 		"AcceptTasksMP":              func(c *Client) { _ = c.AcceptTasksMP(a, []string{"t1"}) },
 		"AccountEdition":             func(c *Client) { _, _ = c.AccountEdition(a) },
 		"AppearanceThemes":           func(c *Client) { _, _ = c.AppearanceThemes(a) },
+		"AuthorizeFreeQuotaCredit":   func(c *Client) { _, _ = c.AuthorizeFreeQuotaCredit(ctx, a, "deepseek-v4.1-flash") },
 		"BlackcatNeed":               func(c *Client) { _, _ = c.BlackcatNeed(a) },
 		"BuddyAgreement":             func(c *Client) { _ = c.BuddyAgreement(a) },
 		"BuddyFirst":                 func(c *Client) { _ = c.BuddyFirst(a) },
@@ -216,6 +217,7 @@ func TestRouteAllAccountMethods(t *testing.T) {
 			_, _ = c.FetchGlobalModelsWithErr(g)
 		},
 		"FetchModels":                func(c *Client) { _, _ = c.FetchModels(a) },
+		"FreeQuotaProgress":          func(c *Client) { _, _ = c.FreeQuotaProgress(ctx, a, []string{"deepseek-v4.1-flash"}) },
 		"GetCompensationStatus":      func(c *Client) { _, _ = c.GetCompensationStatus(a) },
 		"GlobalCompleteRegistration": func(c *Client) { _, _ = c.GlobalCompleteRegistration(g) },
 		"GlobalFetchCountries":       func(c *Client) { _, _ = c.GlobalFetchCountries(g, true) },

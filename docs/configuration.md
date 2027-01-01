@@ -172,6 +172,7 @@
 | `pool.in_flight_wait` | `30s` | 能接请求的号在途都满、每分钟请求数或每分钟 Token 数到上限时，请求最多排队等多久空位，等满才回 503，见[网关与选号](gateway.md#选号策略)。`0` = 不等。Trae／Qoder 的本地账号等位也使用此值，队满与上游排队见[多平台上游](multi-platform.md) |
 | `pool.cross_realm` | `off` | 跨域负载均衡：`off` 关闭、`merge` 合池、`cn_first` 国内版优先；老配置的 `true` 读成 `merge`、`false` 读成 `off`，见[网关与选号](gateway.md#跨域负载均衡) |
 | `pool.credit_floor` | `0` | 全局积分保底：余额低于该值的账号不再接实测收费的模型；`0` = 关闭。可在面板账号详情或批量操作按单账号单独覆盖（`0` = 显式关闭本号保底、`>0` = 独立保底、清除则跟随全局） |
+| `pool.free_quota_credit_fallback` | `false` | 限免耗尽消耗积分兜底（热生效，仅国内版 WorkBuddy）：默认关闭；开启后仍优先用完池内剩余健康免费额度账号，仅当全池限免账号均进入非瞬时按模型限额（`6000`/`6003`/`6004`/`6007`/`6008`/`6023`）冷却时，为通过密钥权限且余额满足生效 `credit_floor` 的国内版账号调用官方 `/v2/chat/rate-limit/authorize` 授权改用积分续用至 `reset_at`，见[网关与选号](gateway.md#选号策略) |
 | `pool.prefer_expiring` | `true` | 有积分快过期的账号选号权重 ×3，优先把快过期的积分用掉 |
 | `pool.expiring_soon` | `168h` | 「快过期」的窗口；空或 `0` 关闭 |
 | `pool.cost_explore_interval` | `30m` | 免费层垄断时，每个窗口把一个真实请求改道给成本未知的账号，以便学到它的真实成本；`0` = 关闭 |
@@ -286,6 +287,7 @@
 | `WB2A_SANITIZE_FINGERPRINTS` | `features.sanitize_blacklist_fingerprints`（布尔） |
 | `WB2A_PROMPT_MODE` / `WB2A_PROMPT_FILE` | `prompt.mode` / `prompt.file` |
 | `WB2A_PREFER_EXPIRING` / `WB2A_EXPIRING_SOON` | `pool.prefer_expiring`（布尔） / `pool.expiring_soon` |
+| `WB2A_FREE_QUOTA_CREDIT_FALLBACK` | `pool.free_quota_credit_fallback`（布尔） |
 | `WB2A_SHUTDOWN_TIMEOUT` | 只能用环境变量设置：停机时等在途请求的上限，默认 `5s`，见[部署与运维](deployment.md#升级备份与停机) |
 
 ### 出站代理

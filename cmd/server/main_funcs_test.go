@@ -441,7 +441,7 @@ func TestSaveConfig(t *testing.T) {
   "cooldown": {"soft_rate": "90s"},
   "features": {"sanitize_blacklist_fingerprints": true},
   "logging": {"request_client_info": true},
-  "pool": {"cross_realm": true, "credit_floor": 9, "expiring_soon": "30m"},
+  "pool": {"cross_realm": true, "credit_floor": 9, "free_quota_credit_fallback": true, "expiring_soon": "30m"},
   "session_sticky": {"max_per_account": 3},
   "schedule": {"checkin_spread": true, "keepalive_renew_before": "72h", "keepalive_account_delay": "3m", "task_slot_jitter": "8m", "task_kind_stagger": "15s", "task_account_delay": "4s", "task_account_jitter": "6s"},
   "panel": {"update_check": true, "update_channel": "prerelease", "announcements": true},
@@ -483,6 +483,7 @@ func TestSaveConfig(t *testing.T) {
 		snap := live.Load()
 		if snap.APIKey != "new-key" || snap.SoftCooldown != 90*time.Second ||
 			!snap.SanitizeFingerprints || !snap.RecordClientInfo || snap.CrossRealm != livecfg.CrossRealmMerge ||
+			!snap.FreeQuotaCreditFallback ||
 			!snap.UpdateCheck || snap.UpdateChannel != livecfg.UpdateChannelPrerelease || !snap.Announcements {
 			t.Fatalf("live 快照热生效不对: %+v", snap)
 		}

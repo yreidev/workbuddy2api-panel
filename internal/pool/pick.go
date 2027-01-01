@@ -19,34 +19,50 @@ import (
 // Pick 单一选号入口（无请求级轮换、无 realm 过滤，模型感知缺省账号级）。
 // 需要请求级轮换（tried）或分池（realm）时用 PickExcludingForRealm。
 func (p *Pool) Pick() *auth.Auth {
-	return p.pick(nil, "", "")
+	return p.pick(nil, "", "", true)
 }
 
 // PickExcluding 同上，但跳过 tried 中的 uid（请求级轮换）。
 // 挑选策略：healthy 账号中按权重取前 5 名，再在 Top5 内按同一权重加权随机抽签，
 // 意图是打散热点，避免永远打同一个账号。
 func (p *Pool) PickExcluding(tried map[string]bool) *auth.Auth {
-	return p.pick(tried, "", "")
+	return p.pick(tried, "", "", true)
 }
 
 // PickExcludingForModel 模型感知选号：等同 PickExcluding，但对「6004 模型级冷却中的
 // 账号」进行模型豁免——请求模型与其 trigger 模型不同时视为可用（issue #31）。
 // reqModel 为空时即普通 PickExcluding（不影响既有调用语义）。
 func (p *Pool) PickExcludingForModel(tried map[string]bool, reqModel string) *auth.Auth {
-	return p.pick(tried, reqModel, "")
+	return p.pick(tried, reqModel, "", true)
 }
 
 // PickExcludingForRealm 模型感知 + 分池选号：候选集先按 Realm()==realm 过滤
 // （realm 空 = 不过滤，退化为 PickExcludingForModel），再按模型健康口径判定。
 // 供 handler 在 global/cn 双域下分流（global 模型请求只路由 global 账号）。
 func (p *Pool) PickExcludingForRealm(tried map[string]bool, reqModel, realm string) *auth.Auth {
-	return p.pick(tried, reqModel, realm)
+	return p.pick(tried, reqModel, realm, true)
+}
+
+// PickHealthyExcludingForRealm 仅从当前健康且未冷却的候选中按模型与域选号，不进入全冷却兜底。
+// 供开启限免积分兜底时先确认池内是否已无健康免费号，再决定授权续用或退回全冷却兜底，
+// 避免池内个别处于 WAF/熔断的冷却号抢在健康受限号的积分兜底前被捞出试探。
+func (p *Pool) PickHealthyExcludingForRealm(tried map[string]bool, reqModel, realm string) *auth.Auth {
+	return p.pick(tried, reqModel, realm, false)
+}
+
+// PickEarliestExpiryExcludingForRealm 显式执行全冷却兜底：在非禁用、非余额耗尽、非风控波暂停的
+// 软冷却/熔断账号中挑最早到期的一个（与 PickExcludingForRealm 尾部兜底同口径）。
+func (p *Pool) PickEarliestExpiryExcludingForRealm(tried map[string]bool, reqModel, realm string) *auth.Auth {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.pickEarliestExpiryLocked(tried, time.Now(), realm, reqModel)
 }
 
 // pick 在 healthy 候选集中按权重加权随机选出账号，并记录 lastUsed（防并发撞号）。
 // reqModel 非空时把健康口径换成 healthyForModel（6004 模型豁免生效）。
 // realm 非空时候选过滤叠加 Realm()==realm 谓词（分池选号域）。
-func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
+// allowFallback 为 true 时无 healthy 候选会回落 pickEarliestExpiryLocked。
+func (p *Pool) pick(tried map[string]bool, reqModel, realm string, allowFallback bool) *auth.Auth {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
@@ -67,6 +83,7 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 		// status 只读遍历天然跳过过期项，但内存条目必须在此真正删除）。
 		e.pruneExpiredModelCooldowns(now)
 		e.pruneExpiredModelCosts(now)
+		e.pruneExpiredFreeQuotaAuth(now)
 		if !healthyOf(e) {
 			continue
 		}
@@ -79,6 +96,9 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 		cands = append(cands, e)
 	}
 	if len(cands) == 0 {
+		if !allowFallback {
+			return nil
+		}
 		// 全冷却兜底：无 healthy 候选时，从冷却账号里选 until 最早到期的一个
 		// （熔断/冷却共用 expiry 口径，取较早截止者）。禁用的账号永不参与兜底。
 		return p.pickEarliestExpiryLocked(tried, now, realm, reqModel)
@@ -201,6 +221,14 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 // 若已知收费的号恒压过未知号，那台免费的号永远轮不到，也就永远学不到。
 func (e *entry) costTierOf(reqModel string, now time.Time) (int, float64) {
 	mc, ok := e.modelCostOf(reqModel, now)
+	if e.freeQuotaAuthorized(reqModel, now) {
+		// 已授权消耗积分续用期间始终归入收费层（tier 2），确保池内新加入或重置恢复的
+		// 免费号（tier 0）与未观测号（tier 1）天然优先于正在烧积分的号。
+		if ok && mc.CostPer1k > 0 {
+			return 2, mc.CostPer1k
+		}
+		return 2, 0
+	}
 	if !ok {
 		return 1, 0
 	}
@@ -283,6 +311,9 @@ func (p *Pool) floorBlockedForRealmModel(e *entry, model, realm string, now time
 	floor := p.effectiveCreditFloorLocked(e)
 	if floor <= 0 || model == "" || e.creditsLeft() >= float64(floor) {
 		return false
+	}
+	if e.freeQuotaAuthorized(model, now) {
+		return true // 本限频周期已授权改走积分扣费，触底必须拦截（不受目录倍率或单笔 0 扣费绕过）
 	}
 	// 1) 本地实测台账：最权威（真实扣费证据）。
 	if mc, ok := e.modelCostOf(model, now); ok {

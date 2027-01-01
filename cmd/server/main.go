@@ -361,6 +361,9 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	case livecfg.CrossRealmCNFirst:
 		log.Printf("跨域负载均衡：国内版优先（pool.cross_realm=cn_first），国内版此刻没有能接的号时不带前缀的模型名才用国际版")
 	}
+	if cfg.Pool.FreeQuotaCreditFallback {
+		log.Printf("限免积分兜底已启用（pool.free_quota_credit_fallback=true）：国内版限免模型全池触发 6004/6023 限额后，自动对满足积分保底的账号申请消耗积分续用")
+	}
 	if cfg.Schedule.IncludeDisabledInTasks {
 		log.Printf("保号任务覆盖禁用账号（schedule.include_disabled_in_tasks=true）：禁用号仍签到 / 活跃 / 保活 / 刷新余额，但不参与选号")
 	}
@@ -369,20 +372,21 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	// 面板环形缓冲，供 /panel/api/logs 读取；控制台输出行为完全不变。
 	// live 承载可热改字段（api_key/soft_rate/脱敏开关），面板保存配置时在线替换。
 	live := livecfg.New(livecfg.Snapshot{
-		APIKey:               cfg.APIKey,
-		SoftCooldown:         cfg.SoftRateDur,
-		SanitizeFingerprints: cfg.Features.SanitizeBlacklistFingerprints,
-		RecordClientInfo:     cfg.Logging.RequestClientInfo,
-		CrossRealm:           string(cfg.Pool.CrossRealm),
-		UpdateCheck:          cfg.Panel.UpdateCheck,
-		UpdateChannel:        cfg.Panel.UpdateChannel,
-		Announcements:        cfg.Panel.Announcements,
-		CheckinOnAdd:         cfg.Schedule.CheckinOnAdd,
-		ModelRoutes:          cfg.ModelRoutes,
-		HiddenModels:         livecfg.NormalizeHiddenModels(cfg.Models.Hidden),
-		ChannelBlocked:       livecfg.NormalizeChannelBlocked(cfg.Models.Blocked),
-		VisibleMode:          livecfg.NormalizeVisibleMode(cfg.Models.VisibleMode),
-		VisibleModels:        livecfg.NormalizeVisibleModels(cfg.Models.Visible),
+		APIKey:                  cfg.APIKey,
+		SoftCooldown:            cfg.SoftRateDur,
+		SanitizeFingerprints:    cfg.Features.SanitizeBlacklistFingerprints,
+		RecordClientInfo:        cfg.Logging.RequestClientInfo,
+		CrossRealm:              string(cfg.Pool.CrossRealm),
+		FreeQuotaCreditFallback: cfg.Pool.FreeQuotaCreditFallback,
+		UpdateCheck:             cfg.Panel.UpdateCheck,
+		UpdateChannel:           cfg.Panel.UpdateChannel,
+		Announcements:           cfg.Panel.Announcements,
+		CheckinOnAdd:            cfg.Schedule.CheckinOnAdd,
+		ModelRoutes:             cfg.ModelRoutes,
+		HiddenModels:            livecfg.NormalizeHiddenModels(cfg.Models.Hidden),
+		ChannelBlocked:          livecfg.NormalizeChannelBlocked(cfg.Models.Blocked),
+		VisibleMode:             livecfg.NormalizeVisibleMode(cfg.Models.VisibleMode),
+		VisibleModels:           livecfg.NormalizeVisibleModels(cfg.Models.Visible),
 	})
 	p.SetChannelBlocked(func(target, model string) bool {
 		return live.Load().IsChannelBlocked(target, model)
@@ -1053,20 +1057,21 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 
 	// 4) 热应用：能立即生效的字段全部应用，并列出仍需重启的字段。
 	live.Store(livecfg.Snapshot{
-		APIKey:               runtimeCfg.APIKey,
-		SoftCooldown:         runtimeCfg.SoftRateDur,
-		SanitizeFingerprints: runtimeCfg.Features.SanitizeBlacklistFingerprints,
-		RecordClientInfo:     runtimeCfg.Logging.RequestClientInfo,
-		CrossRealm:           string(runtimeCfg.Pool.CrossRealm),
-		UpdateCheck:          runtimeCfg.Panel.UpdateCheck,
-		UpdateChannel:        runtimeCfg.Panel.UpdateChannel,
-		Announcements:        runtimeCfg.Panel.Announcements,
-		CheckinOnAdd:         runtimeCfg.Schedule.CheckinOnAdd,
-		ModelRoutes:          runtimeCfg.ModelRoutes,
-		HiddenModels:         livecfg.NormalizeHiddenModels(runtimeCfg.Models.Hidden),
-		ChannelBlocked:       livecfg.NormalizeChannelBlocked(runtimeCfg.Models.Blocked),
-		VisibleMode:          livecfg.NormalizeVisibleMode(runtimeCfg.Models.VisibleMode),
-		VisibleModels:        livecfg.NormalizeVisibleModels(runtimeCfg.Models.Visible),
+		APIKey:                  runtimeCfg.APIKey,
+		SoftCooldown:            runtimeCfg.SoftRateDur,
+		SanitizeFingerprints:    runtimeCfg.Features.SanitizeBlacklistFingerprints,
+		RecordClientInfo:        runtimeCfg.Logging.RequestClientInfo,
+		CrossRealm:              string(runtimeCfg.Pool.CrossRealm),
+		FreeQuotaCreditFallback: runtimeCfg.Pool.FreeQuotaCreditFallback,
+		UpdateCheck:             runtimeCfg.Panel.UpdateCheck,
+		UpdateChannel:           runtimeCfg.Panel.UpdateChannel,
+		Announcements:           runtimeCfg.Panel.Announcements,
+		CheckinOnAdd:            runtimeCfg.Schedule.CheckinOnAdd,
+		ModelRoutes:             runtimeCfg.ModelRoutes,
+		HiddenModels:            livecfg.NormalizeHiddenModels(runtimeCfg.Models.Hidden),
+		ChannelBlocked:          livecfg.NormalizeChannelBlocked(runtimeCfg.Models.Blocked),
+		VisibleMode:             livecfg.NormalizeVisibleMode(runtimeCfg.Models.VisibleMode),
+		VisibleModels:           livecfg.NormalizeVisibleModels(runtimeCfg.Models.Visible),
 	})
 	// 调试模式热生效：面板「配置 → 服务 → 调试模式」保存即开关（见 internal/debuglog）。
 	debuglog.Set(runtimeCfg.Debug)

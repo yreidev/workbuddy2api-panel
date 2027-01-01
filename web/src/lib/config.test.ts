@@ -70,6 +70,16 @@ describe('配置表单', () => {
     expect(body.pool.cross_realm).toBe('cn_first')
   })
 
+  it('限免耗尽消耗积分兜底开关位于号池页：默认关闭、热生效、原样回填并提交', () => {
+    expect(tabOfField('free_quota_credit_fallback')).toBe('pool')
+    expect(field('free_quota_credit_fallback').path).toEqual(['pool', 'free_quota_credit_fallback'])
+    expect(field('free_quota_credit_fallback').kind).toBe('switch')
+    expect(field('free_quota_credit_fallback').restart).toBeFalsy()
+    expect((fromForm(toForm({})) as { pool: Record<string, unknown> }).pool.free_quota_credit_fallback).toBe(false)
+    const body = fromForm(toForm({ pool: { free_quota_credit_fallback: true } })) as { pool: Record<string, unknown> }
+    expect(body.pool.free_quota_credit_fallback).toBe(true)
+  })
+
   it('官方公告开关位于服务标签页、热生效、回填并原样提交', () => {
     expect(tabOfField('announcements')).toBe('service')
     expect(field('announcements').path).toEqual(['panel', 'announcements'])

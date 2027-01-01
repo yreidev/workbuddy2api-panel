@@ -329,6 +329,10 @@ type entry struct {
 	// 持久化（stateAccount.ModelCosts，P1-anti-monopoly）：重启后成本知识保留；
 	// 落盘/恢复按 modelCostTTL 惰性过滤，陈旧观测不复活。
 	modelCost map[string]modelCostEntry
+	// freeQuotaAuthUntil 国内版限免模型经 POST /v2/chat/rate-limit/authorize 授权消耗积分续用的
+	// 截止时刻（运行态，不持久化，按 reset_at 自动失效）：有效期内阻止单笔 0 扣费写回免费层，
+	// 并让成本分层与积分保底按收费口径保护该账号，直到 reset_at 切回免费。
+	freeQuotaAuthUntil map[string]time.Time
 	// inFlight 单账号在途请求数（运行态，不持久化）。用 atomic 避免 Pick 热路径拿写锁。
 	inFlight atomic.Int64
 	// rpm 最近 60 秒占到名额的时刻（每号每分钟请求数上限，见 rpm.go），运行态，不持久化。
@@ -360,6 +364,30 @@ func (e *entry) modelCostOf(model string, now time.Time) (modelCostEntry, bool) 
 		return modelCostEntry{}, false // 过期：时段性优惠（夜间免费）不得跨时段生效
 	}
 	return mc, true
+}
+
+// freeQuotaAuthorized 报告该账号在该模型上是否仍处于已授权消耗积分续用的周期内。
+func (e *entry) freeQuotaAuthorized(model string, now time.Time) bool {
+	if model == "" || len(e.freeQuotaAuthUntil) == 0 {
+		return false
+	}
+	until, ok := e.freeQuotaAuthUntil[model]
+	return ok && !until.IsZero() && now.Before(until)
+}
+
+// pruneExpiredFreeQuotaAuth 删除已过期的限免积分授权标记（与 pruneExpiredModelCosts 同点惰性清理）。
+func (e *entry) pruneExpiredFreeQuotaAuth(now time.Time) {
+	if len(e.freeQuotaAuthUntil) == 0 {
+		return
+	}
+	for m, until := range e.freeQuotaAuthUntil {
+		if until.IsZero() || !now.Before(until) {
+			delete(e.freeQuotaAuthUntil, m)
+		}
+	}
+	if len(e.freeQuotaAuthUntil) == 0 {
+		e.freeQuotaAuthUntil = nil
+	}
 }
 
 // excluded 报告账号是不是根本不参与选号：禁用、暂停选号、被代理池拦着（与冷却熔断无关）。

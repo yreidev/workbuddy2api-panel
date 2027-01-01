@@ -472,11 +472,13 @@ func parseRetryNumber(v, headerName string) (time.Duration, bool) {
 	}
 }
 
-// ParseRateReset 从任何限流响应 body 里统一解析「将在 … 重置」时间（上游 UTC+8 文案）。
-// 成功返回解析出的**墙钟时刻**（按 UTC+8 解释），失败返回零值 + false。
+// ParseRateReset 从任何限流响应 body 里统一解析重置时间：
+//   - 优先解析 CN「将在 … 重置」与 global 英文 "reset at YYYY-MM-DD HH:MM:SS" 文案（按 UTC+8 解释）；
+//   - 文案缺失时再解析结构化 JSON 里的 reset_at / resetAt / quota.reset_at（支持 Unix 秒与毫秒，
+//     对应 5.14.x 6004 / 6023 限免额度耗尽响应）。
 //
 // 是否走模型级豁免、时日对齐到 until 还是 modelCooldowns，由冷却决策侧（pool）按
-// IsModelRateLimit 判定，本函数只负责「把上游明说的恢复时刻抽出来」。没有时间文案
+// IsModelRateLimit 判定，本函数只负责「把上游明说的恢复时刻抽出来」。没有时间字段
 // 的限流也照常由调用方退回有界退避（绝不臆造时间）。
 func ParseRateReset(body string) (time.Time, bool) {
 	// CN 文案优先；global 域 429 body 是英文形态（"will reset at YYYY-MM-DD HH:MM:SS
@@ -487,16 +489,14 @@ func ParseRateReset(body string) (time.Time, bool) {
 	if len(m) < 2 {
 		m = reSoftRateResetEN.FindStringSubmatch(body)
 	}
-	if len(m) < 2 {
-		return time.Time{}, false
+	if len(m) >= 2 {
+		ts := strings.TrimSpace(m[1])
+		ts = strings.TrimSuffix(ts, " UTC+8") // 去掉后缀，固定按 softRateResetLoc 解释
+		if t, err := time.ParseInLocation(softRateTimeLayout, ts, softRateResetLoc); err == nil {
+			return t, true
+		}
 	}
-	ts := strings.TrimSpace(m[1])
-	ts = strings.TrimSuffix(ts, " UTC+8") // 去掉后缀，固定按 softRateResetLoc 解释
-	t, err := time.ParseInLocation(softRateTimeLayout, ts, softRateResetLoc)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return t, true
+	return parseStructuredRateReset(body)
 }
 
 // Classify 按 HTTP 状态码 + body 判定错误类别。
@@ -822,6 +822,10 @@ type Client struct {
 	refresh401Fail  map[string]refresh401FailEntry
 	refresh401Guard map[string]refresh401GuardEntry
 	refresh401Saved map[string]string
+
+	// freeQuotaAuthMu/freeQuotaAuthFlight 限免模型积分授权单飞（按 UID + 模型分桶），见 free_quota.go。
+	freeQuotaAuthMu     sync.Mutex
+	freeQuotaAuthFlight map[string]*freeQuotaAuthCall
 }
 
 // New 生产默认值。Transport 由 newTransport() 集中构造（连接层加固：真正禁 h2 /

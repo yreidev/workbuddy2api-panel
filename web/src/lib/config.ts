@@ -216,6 +216,7 @@ export const CONFIG_TABS: ConfigTab[] = [
           num('idle_weight_max', ['pool', 'idle_weight_max'], '闲置补偿上限', '5', { step: 0.1 }),
           duration('cost_explore_interval', ['pool', 'cost_explore_interval'], '成本探索窗口', '30m', '垄断破除：免费层垄断时定期搭车探索未知号；0 关停'),
           num('credit_floor', ['pool', 'credit_floor'], '积分保底', '100', { min: 0, hint: '余额低于此值不再接实测收费模型（保住免费模型可用）；0 关闭；各账号可在详情抽屉或批量操作单独覆盖' }),
+          toggle('free_quota_credit_fallback', ['pool', 'free_quota_credit_fallback'], '限免耗尽消耗积分兜底', '默认关闭。国内版限免模型全池触发 6004/6023 限额且无免费号可用时，对满足积分保底的健康国内版号调用官方授权接口改用积分续用（至重置时间自动恢复免费），保存即生效'),
           toggle('prefer_expiring', ['pool', 'prefer_expiring'], '快过期积分优先', '软偏好：弱于会话粘性与模型成本分层'),
           duration('expiring_soon', ['pool', 'expiring_soon'], '快过期路由窗口', '168h', '窗口内有快过期批次的账号选号权重 ×3（不排序、与金额无关）；0 关闭'),
           duration('ttl', ['session_sticky', 'ttl'], '会话粘性 TTL', '30m', undefined, true),

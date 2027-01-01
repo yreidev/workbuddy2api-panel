@@ -28,6 +28,10 @@ const (
 	codeCapacityQueueFull      = 6021
 	codeCapacityQueueUserLimit = 6022
 
+	// 6023 CraftRateMergedLimit（桌面端 5.14.x / 内置 CLI 2.191.1+ 合入，归 quota / quota_token_limit）：
+	// 与 6000–6008 同属按模型限额，常见于限免模型额度耗尽触发积分授权提示。
+	codeCraftRateMergedLimit = 6023
+
 	codeUsageLimitExceeded      = 14001 // UsageLimitExceeded
 	codeRateLimitError          = 14003 // RateLimitError：上游文案「模型繁忙，请换模型或稍后重试」
 	codeUsageLimitEnterprise    = 14012 // UsageLimitExceededEnterprise
@@ -85,9 +89,9 @@ func bizCodeOf(v any, depth int) int {
 	return 0
 }
 
-// isCraftRateCode 6000–6008：按模型的限额，换别的模型照样能用。
+// isCraftRateCode 6000–6008 与 6023：按模型的限额，换别的模型照样能用。
 func isCraftRateCode(code int) bool {
-	return code >= codeCraftRateLimit && code <= codeCraftRateRPD
+	return (code >= codeCraftRateLimit && code <= codeCraftRateRPD) || code == codeCraftRateMergedLimit
 }
 
 // isTransientRateCode 官方 isTransientRateLimitBusinessCode：14003 与每秒、每分钟的限额。
@@ -139,11 +143,18 @@ func codeKind(code int) ErrKind {
 	return ErrNone
 }
 
-// IsModelRateLimit 报告错误体是否是按模型的限额（6000–6008 与 14024 模型池限额）：账号整体健康，
-// 只是这个模型此刻用不了（issue #31）。用于区分「账号级软限流」和「切模型即可用」。
+// IsModelRateLimit 报告错误体是否是按模型的限额（6000–6008 / 6023 与 14024 模型池限额）：账号整体健康，
+// 只是这个模型此刻用不了（issue #31 / #60）。用于区分「账号级软限流」和「切模型即可用」。
 func IsModelRateLimit(body string) bool {
 	code := BizCode(body)
 	return isCraftRateCode(code) || code == codeUsageLimitModelPool
+}
+
+// IsFreeQuotaRateLimit 报告错误体是否属于非瞬时的按模型限免/额度上限（6000/6003/6004/6007/6008/6023），
+// 严格排除 6001/6002/6005/6006（每秒/每分钟瞬时频控）与 14024（企业模型池限额）。
+func IsFreeQuotaRateLimit(body string) bool {
+	code := BizCode(body)
+	return isCraftRateCode(code) && !isTransientRateCode(code)
 }
 
 // IsModelPoolLimit 报告错误体是否是 14024（UsageLimitExceededModelPool）：该模型到达企业/模型池

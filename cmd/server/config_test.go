@@ -1419,3 +1419,51 @@ func TestSessionStickyMaxPerAccountConfig(t *testing.T) {
 		t.Fatalf("WB2A_SESSION_MAX_PER_ACCOUNT 未生效: %d", cEnv.SessionSticky.MaxPerAccount)
 	}
 }
+
+func TestFreeQuotaCreditFallbackConfig(t *testing.T) {
+	if Default().Pool.FreeQuotaCreditFallback {
+		t.Fatal("限免耗尽消耗积分兜底应默认关闭")
+	}
+	cDef, err := ParseConfig([]byte(`{}`))
+	if err != nil {
+		t.Fatalf("ParseConfig default: %v", err)
+	}
+	if cDef.Pool.FreeQuotaCreditFallback {
+		t.Fatal("缺省配置不应打开 free_quota_credit_fallback")
+	}
+
+	cOn, err := ParseConfig([]byte(`{"pool":{"free_quota_credit_fallback":true}}`))
+	if err != nil {
+		t.Fatalf("ParseConfig true: %v", err)
+	}
+	if !cOn.Pool.FreeQuotaCreditFallback {
+		t.Fatal("显式 true 未生效")
+	}
+
+	if _, err := ParseConfig([]byte(`{"pool":{"free_quota_credit_fallback":"true"}}`)); err == nil {
+		t.Fatal("free_quota_credit_fallback 应只接受布尔值")
+	}
+
+	t.Setenv("WB2A_FREE_QUOTA_CREDIT_FALLBACK", "1")
+	cEnv, err := Load("")
+	if err != nil {
+		t.Fatalf("Load with WB2A_FREE_QUOTA_CREDIT_FALLBACK=1: %v", err)
+	}
+	if !cEnv.Pool.FreeQuotaCreditFallback {
+		t.Fatal("WB2A_FREE_QUOTA_CREDIT_FALLBACK=1 未生效")
+	}
+
+	t.Setenv("WB2A_FREE_QUOTA_CREDIT_FALLBACK", "false")
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "c.json")
+	if err := os.WriteFile(fp, []byte(`{"pool":{"free_quota_credit_fallback":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cEnvOff, err := Load(fp)
+	if err != nil {
+		t.Fatalf("Load with WB2A_FREE_QUOTA_CREDIT_FALLBACK=false: %v", err)
+	}
+	if cEnvOff.Pool.FreeQuotaCreditFallback {
+		t.Fatal("WB2A_FREE_QUOTA_CREDIT_FALLBACK=false 应覆盖文件中的 true")
+	}
+}
