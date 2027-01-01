@@ -544,10 +544,10 @@ func TestCandidateTierDemotesSessionDeadCircuit(t *testing.T) {
 
 	live := h.loadLive()
 	triedBase := map[string]bool{}
-	if tier := h.classifyCandidateTier(context.Background(), live, triedBase, "cn:m", "workbuddy:cn", "m"); tier != candTierCold {
+	if tier := h.classifyCandidateTier(context.Background(), live, triedBase, "cn:m", "workbuddy:cn", "m", false); tier != candTierCold {
 		t.Fatalf("国内版处于 12153 熔断期时应降为 candTierCold，实际 %d", tier)
 	}
-	if tier := h.classifyCandidateTier(context.Background(), live, triedBase, "global:m", "workbuddy:global", "m"); tier != candTierIdle {
+	if tier := h.classifyCandidateTier(context.Background(), live, triedBase, "global:m", "workbuddy:global", "m", false); tier != candTierIdle {
 		t.Fatalf("国际版不受影响，应保持 candTierIdle，实际 %d", tier)
 	}
 }

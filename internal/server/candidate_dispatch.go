@@ -42,6 +42,9 @@ type candidateExecState struct {
 	maxRotate    int
 	noFallback   bool // 上游已受理/扣费或非流式中途断流，禁止跨候选重放
 	lastStat     *chatStat
+	// paidBase 非空：本候选是 withPaidFallbackCandidates 自动追加的 -paid 积分候选
+	// （值为原候选名）。只有自动追加的候选才继承原候选的隐藏/渠道禁用/目录域判定。
+	paidBase string
 }
 
 func candidateExecFrom(ctx context.Context) *candidateExecState {
@@ -118,13 +121,7 @@ func (h *Handler) dispatchCandidates(w http.ResponseWriter, r *http.Request, bod
 			continue
 		}
 		isLast := idx == len(planned)-1
-		hasLaterActive := false
-		for _, later := range planned[idx+1:] {
-			if later.tier == candTierIdle || later.tier == candTierBusy {
-				hasLaterActive = true
-				break
-			}
-		}
+		hasLaterActive := candidateHasLaterActive(planned, idx, paidSet, paidArmed)
 		// 空闲层候选若后面还有其他活跃候选，不阻塞 30s 排队等位，优先溢出到下一个候选；
 		// 进入忙层时仅允许首个忙层候选消耗一次排队预算。
 		skipWait := true
@@ -155,6 +152,7 @@ func (h *Handler) dispatchCandidates(w http.ResponseWriter, r *http.Request, bod
 			holdStat:     true,
 			skipSlotWait: skipWait,
 			maxRotate:    perCandRotate,
+			paidBase:     paidSet[cand.raw],
 		}
 		ctx := context.WithValue(context.WithValue(r.Context(), routedKey{}, true), candidateExecKey{}, exec)
 		h.serveSingleModelChat(cw, r.WithContext(ctx), candBody, cand.raw, stream)
@@ -212,6 +210,21 @@ func (h *Handler) dispatchCandidates(w http.ResponseWriter, r *http.Request, bod
 		}
 		bestStat.done()
 	}
+}
+
+// candidateHasLaterActive 报告 planned[idx+1:] 里有没有活跃候选（Idle/Busy）。
+// 尚未解锁（paidArmed 未置）的自动积分候选不算：它们此刻不会被执行，不能让前面的
+// 空闲候选误以为还有别的活跃候选而跳过排队等位（否则会立即 503 而不是等槽位）。
+func candidateHasLaterActive(planned []plannedCandidate, idx int, paidSet map[string]string, paidArmed map[string]bool) bool {
+	for _, later := range planned[idx+1:] {
+		if base, ok := paidSet[later.raw]; ok && !paidArmed[base] {
+			continue
+		}
+		if later.tier == candTierIdle || later.tier == candTierBusy {
+			return true
+		}
+	}
+	return false
 }
 
 // planCandidates 对有序候选链做零网络开销的静态准入（密钥权限、隐藏/屏蔽、协议能力）与实时就绪分层。
@@ -335,7 +348,8 @@ func (h *Handler) planCandidates(ctx context.Context, body []byte, candidates []
 	var idleList, busyList, coldList []plannedCandidate
 	tiers := make(map[string]int, len(eligible))
 	for _, c := range eligible {
-		tier := h.classifyCandidateTier(ctx, live, triedBase, c.resolved, c.target, c.native)
+		_, autoPaid := paidSet[c.raw]
+		tier := h.classifyCandidateTier(ctx, live, triedBase, c.resolved, c.target, c.native, autoPaid)
 		if base, ok := paidSet[c.raw]; ok {
 			if t, ok := tiers[base]; ok {
 				tier = t
@@ -366,7 +380,7 @@ func isWorkBuddyHiddenOrBlocked(live livecfg.Snapshot, realm, bare string) bool 
 	return live.IsChannelBlocked("workbuddy:"+realm, bare)
 }
 
-func (h *Handler) classifyCandidateTier(ctx context.Context, live livecfg.Snapshot, triedBase map[string]bool, resolved, target, native string) int {
+func (h *Handler) classifyCandidateTier(ctx context.Context, live livecfg.Snapshot, triedBase map[string]bool, resolved, target, native string, autoPaid bool) int {
 	if target != "" && !targets.WorkBuddy(target) {
 		if h.cfg.Providers == nil {
 			return candTierCold
@@ -389,7 +403,7 @@ func (h *Handler) classifyCandidateTier(ctx context.Context, live livecfg.Snapsh
 	realm, bare := resolveModel(model)
 	if mode := live.CrossRealm; bare == model && bare != "" && h.cfg.GlobalEnabled && h.cfg.Upstream != nil && crossRealmOn(mode) {
 		realm = crossRealmFor(bare, func(r, m string) bool {
-			return !paidHiddenOrBlocked(live, r, m) && h.realmHasModelForCrossRealm(r, m)
+			return !paidHiddenOrBlocked(live, r, m, autoPaid) && h.realmHasModelForCrossRealm(r, m, autoPaid)
 		})
 	}
 	tried := maps.Clone(triedBase)

@@ -382,3 +382,57 @@ func TestPaidFallbackSkippedForLiveness(t *testing.T) {
 		t.Fatalf("测活请求不应展开 -paid 候选（隐藏模型豁免也要保留）: %v", calls)
 	}
 }
+
+// TestCandidateHasLaterActiveIgnoresLockedPaidCandidate 验证 hasLaterActive 不把
+// 尚未解锁的自动积分候选算作后续活跃候选（否则前面的空闲候选会跳过排队等位）。
+func TestCandidateHasLaterActiveIgnoresLockedPaidCandidate(t *testing.T) {
+	planned := []plannedCandidate{{raw: "m", tier: candTierIdle}, {raw: "m-paid", tier: candTierIdle}}
+	paidSet := map[string]string{"m-paid": "m"}
+	if candidateHasLaterActive(planned, 0, paidSet, map[string]bool{}) {
+		t.Fatal("未解锁的自动积分候选不应算后续活跃候选")
+	}
+	if !candidateHasLaterActive(planned, 0, paidSet, map[string]bool{"m": true}) {
+		t.Fatal("已解锁的自动积分候选应算后续活跃候选")
+	}
+	if !candidateHasLaterActive(planned, 0, nil, nil) {
+		t.Fatal("显式配置的 m-paid 不是自动积分候选，应照旧算后续活跃候选")
+	}
+	if candidateHasLaterActive(planned, 1, paidSet, nil) {
+		t.Fatal("最后一个候选之后没有后续活跃候选")
+	}
+}
+
+// TestPaidFallbackCrossRealmExplicitPaidNotHiddenByBase 验证显式请求的裸名 m-paid
+// 不会因为基名 m 被隐藏而在选域时被排除（只有自动生成的积分候选才继承基名限制）。
+func TestPaidFallbackCrossRealmExplicitPaidNotHiddenByBase(t *testing.T) {
+	auth.SetGlobalEnabled(true)
+	t.Cleanup(func() { auth.SetGlobalEnabled(true) })
+	resetModelsCache(t)
+
+	cu := &candidateTestUpstream{
+		cnModels: []string{},
+		glModels: []string{"m", "m-paid"},
+	}
+	gl := &auth.Auth{UID: "gl11111111", AccessToken: "at-global", ExpiresAt: 9999999999, Domain: "www.workbuddy.ai"}
+	up := cu.client(t)
+	if _, err := up.FetchModels(gl); err != nil {
+		t.Fatalf("global 目录: %v", err)
+	}
+	h := NewHandler(Config{
+		Pool:          testPoolWith(gl),
+		Upstream:      up,
+		GlobalEnabled: true,
+		Live: livecfg.New(livecfg.Snapshot{
+			CrossRealm:   livecfg.CrossRealmMerge,
+			HiddenModels: livecfg.NormalizeHiddenModels([]string{"global:m"}),
+		}),
+	})
+
+	rec := post(h, "/v1/chat/completions", `{"model":"m-paid","messages":[{"role":"user","content":"hi"}],"stream":false}`)
+	if rec.Code != 200 {
+		t.Fatalf("显式 m-paid 不应受基名 m 的隐藏影响: %d %s", rec.Code, rec.Body)
+	}
+	if calls := cu.takeCalls(); !reflect.DeepEqual(calls, []string{"global.fake:m-paid"}) {
+		t.Fatalf("calls = %v, want [global.fake:m-paid]", calls)
+	}
+}

@@ -22,7 +22,9 @@ import (
 	"github.com/yreidev/workbuddy2api-panel/internal/upstream"
 )
 
-// paidFallbackSuffix 是官方客户端「消耗积分继续使用该模型」时给模型名加的后缀。
+// paidFallbackSuffix 是网关「限流时用积分」给候选模型名加的候选后缀（如
+// cn:deepseek-v4.1-flash → cn:deepseek-v4.1-flash-paid）。官方客户端是否使用这个
+// 后缀未确认（issue #60 只记录「消耗积分继续使用该模型」的提示）。
 const paidFallbackSuffix = "-paid"
 
 // paidFallbackBase 报告 cand 是否是以 -paid 结尾的积分候选，是则返回去掉后缀的
@@ -81,29 +83,35 @@ func (h *Handler) withPaidFallbackCandidates(ctx context.Context, cands []string
 	return out, paidSet
 }
 
-// realmHasModelForCrossRealm 跨域分流用的目录判断：目录不列 -paid 积分候选名，
-// 它按去掉后缀的原模型判（原模型在哪个域，积分候选就按哪个域分）。
-func (h *Handler) realmHasModelForCrossRealm(realm, model string) bool {
+// realmHasModelForCrossRealm 跨域分流用的目录判断：自动追加的 -paid 积分候选
+// （autoPaid）在目录里查不到时按去掉后缀的原模型判（原模型在哪个域，积分候选就
+// 按哪个域分）；用户显式请求的 m-paid 只查自身。
+func (h *Handler) realmHasModelForCrossRealm(realm, model string, autoPaid bool) bool {
 	if h.cfg.Upstream == nil {
 		return false
 	}
 	if h.cfg.Upstream.RealmHasModel(realm, model) {
 		return true
 	}
-	if base, ok := paidFallbackBase(model); ok {
-		return h.cfg.Upstream.RealmHasModel(realm, base)
+	if autoPaid {
+		if base, ok := paidFallbackBase(model); ok {
+			return h.cfg.Upstream.RealmHasModel(realm, base)
+		}
 	}
 	return false
 }
 
-// paidHiddenOrBlocked 同 isWorkBuddyHiddenOrBlocked，但 -paid 积分候选也继承原模型的
-// 隐藏/渠道禁用：隐藏了原模型，积分候选不能绕过。
-func paidHiddenOrBlocked(live livecfg.Snapshot, realm, bare string) bool {
+// paidHiddenOrBlocked 同 isWorkBuddyHiddenOrBlocked，但自动追加的 -paid 积分候选
+// （autoPaid）也继承原模型的隐藏/渠道禁用：隐藏了原模型，积分候选不能绕过；
+// 用户显式请求的 m-paid 只查自身。
+func paidHiddenOrBlocked(live livecfg.Snapshot, realm, bare string, autoPaid bool) bool {
 	if isWorkBuddyHiddenOrBlocked(live, realm, bare) {
 		return true
 	}
-	if base, ok := paidFallbackBase(bare); ok {
-		return isWorkBuddyHiddenOrBlocked(live, realm, base)
+	if autoPaid {
+		if base, ok := paidFallbackBase(bare); ok {
+			return isWorkBuddyHiddenOrBlocked(live, realm, base)
+		}
 	}
 	return false
 }

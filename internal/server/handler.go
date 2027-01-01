@@ -1231,10 +1231,12 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	// tried 这次请求不再选的号：试过的号；客户端密钥绑了分组时，组外的号从一开始就算在里面（选号、排队、
 	// 国内版优先选域、会话粘性都跳过它们）。
 	tried, keyGroups := h.keyScope(r.Context())
+	exec := candidateExecFrom(r.Context())
+	autoPaid := exec != nil && exec.paidBase != ""
 	crossRouted, cnFirst := false, false
 	if mode := live.CrossRealm; pinned == "" && bareModel == peek.Model && bareModel != "" && h.cfg.GlobalEnabled && h.cfg.Upstream != nil && crossRealmOn(mode) {
 		realm = crossRealmFor(bareModel, func(r, m string) bool {
-			return !paidHiddenOrBlocked(live, r, m) && h.realmHasModelForCrossRealm(r, m)
+			return !paidHiddenOrBlocked(live, r, m, autoPaid) && h.realmHasModelForCrossRealm(r, m, autoPaid)
 		})
 		crossRouted = true
 		if realm == "" && mode == livecfg.CrossRealmCNFirst {
@@ -1255,7 +1257,6 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	}
 
 	// 请求级统计：出口即打一行表格日志（多候选顺延中间跳由外层统一合并输出）。
-	exec := candidateExecFrom(r.Context())
 	statStart := time.Now()
 	if exec != nil && !exec.reqStart.IsZero() {
 		statStart = exec.reqStart
