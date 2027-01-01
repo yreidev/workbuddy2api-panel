@@ -1156,19 +1156,25 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if preRouted := routedCandidatesFrom(r.Context()); len(preRouted) > 1 {
-		h.dispatchCandidates(w, r, body, peek.Stream, preRouted)
+	// 候选链：入口预路由（Claude Code / Codex）→ 模型路由 → 单模型。
+	// 开了 models.paid_on_rate_limit 时再给每个 WorkBuddy 候选追加它的 -paid
+	// 积分候选（见 paid_fallback.go），撞到模型级限流后同请求自动顺延。
+	var candidates []string
+	if preRouted := routedCandidatesFrom(r.Context()); len(preRouted) > 0 {
+		candidates = preRouted
+	} else if cands, ok := h.routeModels(r.Context(), peek.Model); ok && len(cands) > 0 {
+		candidates = cands
+	} else {
+		candidates = []string{peek.Model}
+	}
+	candidates = h.withPaidFallbackCandidates(r.Context(), candidates)
+	if len(candidates) > 1 {
+		h.dispatchCandidates(w, r, body, peek.Stream, candidates)
 		return
-	} else if len(preRouted) == 1 {
-		body = rewriteModel(body, preRouted[0])
-		peek.Model = preRouted[0]
-	} else if cands, ok := h.routeModels(r.Context(), peek.Model); ok {
-		if len(cands) > 1 {
-			h.dispatchCandidates(w, r, body, peek.Stream, cands)
-			return
-		}
-		body = rewriteModel(body, cands[0])
-		peek.Model = cands[0]
+	}
+	if candidates[0] != peek.Model {
+		body = rewriteModel(body, candidates[0])
+		peek.Model = candidates[0]
 	}
 
 	h.serveSingleModelChat(w, r, body, peek.Model, peek.Stream)
@@ -1223,8 +1229,7 @@ func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, b
 	crossRouted, cnFirst := false, false
 	if mode := live.CrossRealm; pinned == "" && bareModel == peek.Model && bareModel != "" && h.cfg.GlobalEnabled && h.cfg.Upstream != nil && crossRealmOn(mode) {
 		realm = crossRealmFor(bareModel, func(r, m string) bool {
-			_, hide := hidden[r+":"+m]
-			return !hide && !live.IsChannelBlocked("workbuddy:"+r, m) && h.cfg.Upstream.RealmHasModel(r, m)
+			return !paidHiddenOrBlocked(live, r, m) && h.realmHasModelForCrossRealm(r, m)
 		})
 		crossRouted = true
 		if realm == "" && mode == livecfg.CrossRealmCNFirst {

@@ -146,6 +146,13 @@ export function visibleFromConfig(cfg: Record<string, unknown>): string[] {
   return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string') : []
 }
 
+/** 读配置里的 models.paid_on_rate_limit：限流时用积分（-paid 候选）开关，缺省 false */
+export function paidOnRateLimitFromConfig(cfg: Record<string, unknown>): boolean {
+  const models = cfg.models
+  if (!models || typeof models !== 'object') return false
+  return (models as Record<string, unknown>).paid_on_rate_limit === true
+}
+
 /** 读配置里的 pool.cross_realm 是否开启跨域负载均衡（merge / cn_first / 兼容老布尔 true） */
 export function crossRealmEnabledFromConfig(cfg: Record<string, unknown>): boolean {
   const pool = cfg.pool

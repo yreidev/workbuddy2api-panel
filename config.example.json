@@ -131,6 +131,7 @@
     "hidden": [],
     "blocked": [],
     "visible_mode": "all",
-    "visible": []
+    "visible": [],
+    "paid_on_rate_limit": false
   }
 }

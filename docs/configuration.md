@@ -235,6 +235,10 @@
 
 一般在面板「模型与档位」页编辑，加一项、删一项都立即生效。
 
+### 限流时用积分（`models.paid_on_rate_limit`）
+
+`models.paid_on_rate_limit`（默认 `false`，热生效）开启后：请求某个 WorkBuddy 模型撞到**模型级限流**（`6000`–`6008`、`14024`）时，网关在同一请求内自动把模型名加 `-paid` 后缀再试一次（如 `cn:deepseek-v4.1-flash` → `cn:deepseek-v4.1-flash-paid`，`global:` 前缀原样保留），消耗账号积分继续使用该模型；国内版与国际版同一规则。依据是官方客户端「消耗积分继续使用该模型」的用户实测（issue #60）。只有模型级限流会触发（上下文超限、内容拦截等不会）；已带 `-paid` 的模型名不会二次追加；与原模型一样受 `models.hidden`、`models.blocked` 与客户端密钥白名单约束（按 `-paid` 名判，白名单可用 `deepseek-v4.1-flash*` 覆盖）。与模型路由候选池同一止损边界：首包已发出（含流式 error 帧）后不重放。在面板「模型与档位 → 限流时用积分（-paid）」开关切换。
+
 ### 会话粘性与 Redis
 
 | 字段 | 默认 | 说明 |
@@ -305,7 +309,7 @@
 
 ## 热生效与写回规则
 
-- **立即生效**：`api_key`、`cooldown.soft_rate`、`features.*`、`logging.*`、`panel.*`、`pool.*`、`schedule.*`、`session_sticky.max_per_account`、`model_routes`、`models.hidden`、`models.blocked`、`models.visible*`。
+- **立即生效**：`api_key`、`cooldown.soft_rate`、`features.*`、`logging.*`、`panel.*`、`pool.*`、`schedule.*`、`session_sticky.max_per_account`、`model_routes`、`models.hidden`、`models.blocked`、`models.visible*`、`models.paid_on_rate_limit`。
 - **需要重启**：`listen`、`auth_dir`、`state_file`、`dns_servers`、`server.read_timeout`、`upstream.*`（部分支持热生效见面板标识）、`prompt.*`、`upstash.*`、`session_sticky.enabled`、`session_sticky.ttl`、`session_sticky.gc_interval`。面板在保存后会提示具体是哪几项。
 - 代理池（代理、池和设置）不在 `config.json` 里，存在状态文件同目录的 `proxies.json`，在面板「代理」页改，保存即生效，见[按号代理与代理池](proxy.md#存放备份与日志)。
 - 面板写回配置时做**深合并 + 原子替换**：只更新表单里出现的键，你手写的其他键（包括程序不认识的键）原样保留。

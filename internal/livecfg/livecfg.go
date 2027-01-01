@@ -46,6 +46,9 @@ type Snapshot struct {
 	// VisibleModels 白名单模式下允许在 GET /v1/models 中对外展示的模型/通配模式列表（支持 * 通配，
 	// 不区分大小写，匹配最终对外 id）。只读共享，不得修改。
 	VisibleModels []string
+	// PaidOnRateLimit 限流时用积分（models.paid_on_rate_limit）：模型级限流
+	// （6000–6008 / 14024）后自动给模型名加 -paid 后缀再试一次。
+	PaidOnRateLimit bool
 }
 
 // models.visible_mode 的两档（Snapshot.VisibleMode）：控制 /v1/models 列表对外展示范围。

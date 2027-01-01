@@ -24,6 +24,7 @@ import { InfoTip, Panel } from '../../components/Panel'
 import { ChannelBlockedModels } from './ChannelBlockedModels'
 import { HiddenModels } from './HiddenModels'
 import { ModelRoutes } from './ModelRoutes'
+import { PaidOnRateLimit } from './PaidOnRateLimit'
 import { VisibleModels } from './VisibleModels'
 import { TargetSelect } from '../../components/TargetSelect'
 
@@ -235,6 +236,7 @@ export function ModelsPage() {
       <VisibleModels />
       <ChannelBlockedModels />
       <HiddenModels />
+      <PaidOnRateLimit />
       <Panel
         title="模型能力"
         desc={

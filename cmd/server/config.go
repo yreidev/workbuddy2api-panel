@@ -61,6 +61,10 @@ type Config struct {
 		// Visible 白名单模式下允许在 GET /v1/models 中对外展示的模型或通配模式（支持 * 通配、不区分大小写，
 		// 匹配最终对外 id，含精确路由别名、跨域裸名与带渠道前缀的模型）。仅在 visible_mode="whitelist" 时生效。热生效。
 		Visible []string `json:"visible"`
+		// PaidOnRateLimit 限流时用积分：模型级限流（6000–6008 / 14024）触发后，自动给
+		// 该模型名加 -paid 后缀（如 cn:deepseek-v4.1-flash → cn:deepseek-v4.1-flash-paid）
+		// 再试一次，消耗账号积分继续使用该模型；国内版与国际版同一规则。缺省 false。热生效。
+		PaidOnRateLimit bool `json:"paid_on_rate_limit"`
 	} `json:"models"`
 
 	Panel struct {

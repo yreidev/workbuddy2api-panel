@@ -1163,6 +1163,24 @@ func TestModelsVisible(t *testing.T) {
 	}
 }
 
+// TestModelsPaidOnRateLimit models.paid_on_rate_limit 缺省 false，显式 true 生效。
+func TestModelsPaidOnRateLimit(t *testing.T) {
+	def, err := ParseConfig([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Models.PaidOnRateLimit {
+		t.Fatal("models.paid_on_rate_limit 默认应关闭")
+	}
+	c, err := ParseConfig([]byte(`{"models":{"paid_on_rate_limit":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Models.PaidOnRateLimit {
+		t.Fatal("models.paid_on_rate_limit 显式 true 应生效")
+	}
+}
+
 // TestDNSServers dns_servers：去空白与空项，IP、IP:端口、IPv6 都认；写域名或端口不对在加载时报错；
 // WB2A_DNS 逗号分隔覆盖。
 func TestDNSServers(t *testing.T) {

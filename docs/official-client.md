@@ -540,6 +540,8 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 | `6022` | 桌面端容量排队的 `USER_LIMIT` | 这个用户排队的数量到上限，只提示，不自动重发 | 不罚账号，换下一个号；都回 6022 时回 503 + `upstream_busy` |
 | `11115` | `ContextTooLong` | 归输入超长 | 不罚账号、不换号，原文返回；文案照 `isInputLengthError` 的词表与正则认 |
 
+2027-01-01 用户实测（issue #60）：官方客户端在用户选择「消耗积分继续使用该模型」后，请求的模型名会加 `-paid` 后缀（如 `cn:deepseek-v4.1-flash` → `cn:deepseek-v4.1-flash-paid`），网关的 `models.paid_on_rate_limit` 开关照此实现（见[配置](configuration.md#限流时用积分modelspaid_on_rate_limit)）。
+
 `14022`（`UsageLimitExceededDepartment`，部门额度用完）和 `14023`（企业资源包用完）桌面端 5.9.3 内置的 CLI 2.165.0 还没有，npm 上的官方 CLI（`@tencent-ai/codebuddy-code` 2.179.0 读包）已列进 `isQuotaExhaustedError` 的码集合，桌面端 5.12.3 内置的 2.181.0 已合入。网关和别的额度码一样冷却到次日 04:00，余额刷新发现恢复就提前解冻；部门额度、企业资源包实际什么时候恢复未确认，没见过实际响应。
 
 `14024`（`UsageLimitExceededModelPool`，模型池使用限额）随国内版 5.13.1 内置 CLI 2.185.0 引入，官方文档提示用户切换其他模型而非整号耗尽。网关将其归为 `ErrSoftRate` 并按模型单独冷却（有重置时间按重置时间，不封顶；无重置时间按当前账号的软冷却退避时长只冷却 `(uid, model)`），换用其他模型不受影响；真实线上响应体是否附带重置时间未确认。

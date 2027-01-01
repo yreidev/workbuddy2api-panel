@@ -107,8 +107,20 @@ func (h *Handler) dispatchCandidates(w http.ResponseWriter, r *http.Request, bod
 
 	var bestWriter *candidateWriter
 	var bestStat *chatStat
+	// paidArmed 记录本次请求里已撞到模型级限流的原候选：只有它解锁对应的 -paid
+	// 积分候选（见 paid_fallback.go）。别的失败原因不花积分。
+	// origCandSet 是入参 candidates 的集合：只有「原候选也在入参里」的 -paid 名
+	// 才是 withPaidFallbackCandidates 追加的积分候选（用户直接点名 xxx-paid 不算）。
+	paidArmed := map[string]bool{}
+	origCandSet := make(map[string]bool, len(candidates))
+	for _, c := range candidates {
+		origCandSet[c] = true
+	}
 
 	for idx, cand := range planned {
+		if base, paid := paidFallbackBase(cand.raw); paid && origCandSet[base] && !paidArmed[base] {
+			continue
+		}
 		isLast := idx == len(planned)-1
 		hasLaterActive := false
 		for _, later := range planned[idx+1:] {
@@ -178,6 +190,10 @@ func (h *Handler) dispatchCandidates(w http.ResponseWriter, r *http.Request, bod
 			bestStat = st
 		}
 
+		// 模型级限流是「到达限流 → 用积分继续」的触发条件：解锁这个候选的 -paid 积分候选。
+		if isModelRateLimitFailure(cw.buf.Bytes()) {
+			paidArmed[cand.raw] = true
+		}
 		if isLast || exec.noFallback || totalAttempts >= budget || shouldAbortCandidateFallback(r.Context(), cw, planned[idx+1:]) {
 			break
 		}
@@ -294,6 +310,28 @@ func (h *Handler) planCandidates(ctx context.Context, body []byte, candidates []
 		eligible = append(eligible, rawCand{raw: cand, resolved: resolved, target: target, native: native})
 	}
 
+	// -paid 积分候选必须依附于它的原候选：原候选没进候选链（被权限/隐藏/屏蔽过滤）
+	// 时积分候选也不留，不能单独放行。它的就绪分层沿用原候选（原候选在模型级冷却
+	// 里时 -paid 同样排后面，先撞原候选再顺延，不会在冷却期里被当成 idle 抢先）。
+	if len(eligible) > 0 {
+		hasEligible := make(map[string]bool, len(eligible))
+		for _, c := range eligible {
+			hasEligible[c.raw] = true
+		}
+		origCandSet := make(map[string]bool, len(candidates))
+		for _, c := range candidates {
+			origCandSet[c] = true
+		}
+		kept := eligible[:0]
+		for _, c := range eligible {
+			if base, paid := paidFallbackBase(c.raw); paid && origCandSet[base] && !hasEligible[base] {
+				continue
+			}
+			kept = append(kept, c)
+		}
+		eligible = kept
+	}
+
 	if len(eligible) <= 1 {
 		if len(eligible) == 1 {
 			return []plannedCandidate{{raw: eligible[0].raw, target: eligible[0].target}}, firstDenial
@@ -303,8 +341,15 @@ func (h *Handler) planCandidates(ctx context.Context, body []byte, candidates []
 
 	triedBase, _ := h.keyScope(ctx)
 	var idleList, busyList, coldList []plannedCandidate
+	tiers := make(map[string]int, len(eligible))
 	for _, c := range eligible {
 		tier := h.classifyCandidateTier(ctx, live, triedBase, c.resolved, c.target, c.native)
+		if base, paid := paidFallbackBase(c.raw); paid {
+			if t, ok := tiers[base]; ok {
+				tier = t
+			}
+		}
+		tiers[c.raw] = tier
 		pc := plannedCandidate{raw: c.raw, target: c.target, tier: tier}
 		switch tier {
 		case candTierIdle:
@@ -352,7 +397,7 @@ func (h *Handler) classifyCandidateTier(ctx context.Context, live livecfg.Snapsh
 	realm, bare := resolveModel(model)
 	if mode := live.CrossRealm; bare == model && bare != "" && h.cfg.GlobalEnabled && h.cfg.Upstream != nil && crossRealmOn(mode) {
 		realm = crossRealmFor(bare, func(r, m string) bool {
-			return !isWorkBuddyHiddenOrBlocked(live, r, m) && h.cfg.Upstream.RealmHasModel(r, m)
+			return !paidHiddenOrBlocked(live, r, m) && h.realmHasModelForCrossRealm(r, m)
 		})
 	}
 	tried := maps.Clone(triedBase)

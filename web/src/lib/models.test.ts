@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 import {
   addHiddenModel, addVisibleModel, blockedFromConfig, crossRealmEnabledFromConfig, EMPTY_MODEL_FILTER, filterModels,
   hiddenFromConfig, hiddenModelSet, isChannelBlockedModel, isGroupBlockedModel, isModelVisible, isPoolBlockedModel,
-  modelAvailability, modelBlockState, probeFor, rateValue, visibleFromConfig, visibleModeFromConfig,
+  modelAvailability, modelBlockState, paidOnRateLimitFromConfig, probeFor, rateValue, visibleFromConfig, visibleModeFromConfig,
   type ModelFilter, type ModelSort,
 } from './models'
 import type { Model, ModelLockRow, RequestEvent } from './types'
@@ -165,6 +165,9 @@ describe('models.visible', () => {
     expect(crossRealmEnabledFromConfig({ pool: { cross_realm: 'merge' } })).toBe(true)
     expect(crossRealmEnabledFromConfig({ pool: { cross_realm: 'cn_first' } })).toBe(true)
     expect(crossRealmEnabledFromConfig({ pool: { cross_realm: true } })).toBe(true)
+    expect(paidOnRateLimitFromConfig({})).toBe(false)
+    expect(paidOnRateLimitFromConfig({ models: { paid_on_rate_limit: true } })).toBe(true)
+    expect(paidOnRateLimitFromConfig({ models: { paid_on_rate_limit: 'true' } })).toBe(false)
   })
   it('添加：规整显式渠道前缀、大小写去重、拦截空白与空前缀', () => {
     expect(addVisibleModel([], ' my-alias ')).toEqual(['my-alias'])

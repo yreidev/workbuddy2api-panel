@@ -383,6 +383,7 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		ChannelBlocked:       livecfg.NormalizeChannelBlocked(cfg.Models.Blocked),
 		VisibleMode:          livecfg.NormalizeVisibleMode(cfg.Models.VisibleMode),
 		VisibleModels:        livecfg.NormalizeVisibleModels(cfg.Models.Visible),
+		PaidOnRateLimit:      cfg.Models.PaidOnRateLimit,
 	})
 	p.SetChannelBlocked(func(target, model string) bool {
 		return live.Load().IsChannelBlocked(target, model)
@@ -1067,6 +1068,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		ChannelBlocked:       livecfg.NormalizeChannelBlocked(runtimeCfg.Models.Blocked),
 		VisibleMode:          livecfg.NormalizeVisibleMode(runtimeCfg.Models.VisibleMode),
 		VisibleModels:        livecfg.NormalizeVisibleModels(runtimeCfg.Models.Visible),
+		PaidOnRateLimit:      runtimeCfg.Models.PaidOnRateLimit,
 	})
 	// 调试模式热生效：面板「配置 → 服务 → 调试模式」保存即开关（见 internal/debuglog）。
 	debuglog.Set(runtimeCfg.Debug)
