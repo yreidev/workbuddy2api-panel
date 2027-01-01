@@ -1542,7 +1542,8 @@ func TestLoadLegacyStateFile(t *testing.T) {
 	// 旧 state.json 只含 credits/until/disabled 等老字段，缺熔断/在途/成功率新字段。
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "state.json")
-	legacy := `{"accounts":{"legacy":{"credits":123,"until":"2027-01-01T04:00:00+08:00","cool_kind":1,"reason":"余额不足"}}}`
+	until := time.Now().Add(time.Hour).Format(time.RFC3339)
+	legacy := `{"accounts":{"legacy":{"credits":123,"until":"` + until + `","cool_kind":1,"reason":"余额不足"}}}`
 	if err := os.WriteFile(fp, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
