@@ -1016,3 +1016,54 @@ func TestRaccoonImageValidationAndChatPassthrough(t *testing.T) {
 		t.Fatalf("上游未完整收到 image_url 段: %#v", parts)
 	}
 }
+
+func TestNormalizeRaccoonMessagesToolImageRelay(t *testing.T) {
+	// 并行两个 tool 消息含图 + 紧随其后的 user 文本，应保持 assistant -> tool -> tool -> user（合并图+文）的合法顺序。
+	in := []any{
+		map[string]any{"role": "developer", "content": "sys"},
+		map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"id": "c1"}, map[string]any{"id": "c2"}}},
+		map[string]any{"role": "tool", "tool_call_id": "c1", "content": []any{
+			map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,AAA="}},
+		}},
+		map[string]any{"role": "tool", "tool_call_id": "c2", "content": []any{
+			map[string]any{"type": "text", "text": "第二张图说明"},
+			map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/jpeg;base64,BBB="}},
+		}},
+		map[string]any{"role": "user", "content": "请对比这两张图"},
+	}
+	out := normalizeRaccoonMessages(in)
+	if len(out) != 5 {
+		t.Fatalf("期望 5 条消息，实际 %d: %#v", len(out), out)
+	}
+	if text(object(out[0])["role"]) != "system" {
+		t.Fatalf("developer 未映射为 system: %#v", out[0])
+	}
+	if got := object(out[2])["content"]; got != raccoonToolImagePlaceholder {
+		t.Fatalf("纯图 tool 消息应填占位文本: %#v", got)
+	}
+	if got := object(out[3])["content"]; got != "第二张图说明" {
+		t.Fatalf("图文混合 tool 消息应保留文本为字符串: %#v", got)
+	}
+	userMsg := object(out[4])
+	if text(userMsg["role"]) != "user" {
+		t.Fatalf("并行 tool 后应紧跟 user: %#v", userMsg)
+	}
+	parts, _ := userMsg["content"].([]any)
+	if len(parts) != 4 ||
+		text(object(parts[0])["text"]) != raccoonToolImageRelayNotice ||
+		text(object(object(parts[1])["image_url"])["url"]) != "data:image/png;base64,AAA=" ||
+		text(object(object(parts[2])["image_url"])["url"]) != "data:image/jpeg;base64,BBB=" ||
+		text(object(parts[3])["text"]) != "请对比这两张图" {
+		t.Fatalf("中继后 user 消息内容段不符: %#v", parts)
+	}
+
+	// tool 结尾无后续 user 时，应在末尾插入一条新 user 消息携带中继图片。
+	tailOnly := normalizeRaccoonMessages([]any{
+		map[string]any{"role": "tool", "tool_call_id": "c3", "content": []any{
+			map[string]any{"type": "image_url", "image_url": map[string]any{"url": "https://example.invalid/a.png"}},
+		}},
+	})
+	if len(tailOnly) != 2 || text(object(tailOnly[1])["role"]) != "user" {
+		t.Fatalf("末尾 tool 含图未追加 user 中继消息: %#v", tailOnly)
+	}
+}

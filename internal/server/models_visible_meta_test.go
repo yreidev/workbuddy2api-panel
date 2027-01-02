@@ -504,3 +504,186 @@ func TestRaccoonImageAcrossAllThreeProtocols(t *testing.T) {
 		}
 	}
 }
+
+// TestRaccoonToolResultImageAcrossAllThreeProtocols 验证 #58：
+// Claude /v1/messages（tool_result 数组与对象）、Codex /v1/responses（function_call_output 数组与 JSON 字符串）
+// 以及 OpenAI /v1/chat/completions（role=tool 数组）向 raccoon:cn 传图时，
+// 均可放行并统一中继为「role=tool 纯文本占位 + 紧随 role=user 携带 image_url」的官方 Box-Agent 形态，
+// 同时继续拦截文档/PDF/非法图片，且多候选路由可自动跳过 Trae 落到小浣熊。
+func TestRaccoonToolResultImageAcrossAllThreeProtocols(t *testing.T) {
+	var seenBodies []map[string]any
+	pmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/web/auth/v1/user_info":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{"user_id": "r-tool-img", "nickname": "小浣熊工具识图"},
+			})
+		case "/api/web/auth/v1/devices_current_bind":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{"id": "td-tool-img"},
+			})
+		case "/api/web/llm/v2/model_catalog":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"categories": []any{
+						map[string]any{
+							"type": "chat",
+							"models": []any{
+								map[string]any{
+									"model_name": "sn-kimi-k3",
+									"tags":       []any{"vision"},
+									"params":     map[string]any{"context_window": 256000},
+								},
+							},
+						},
+					},
+				},
+			})
+		case "/api/web/llm/v2/chat/completions":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			seenBodies = append(seenBodies, body)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"sn-kimi-k3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"看到了图片\"},\"finish_reason\":\"stop\"}]}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(pmSrv.Close)
+
+	pmBase, err := url.Parse(pmSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm, err := providers.Open("", &http.Client{Transport: providerTransport{base: pmBase}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pm.Close() })
+	if _, err := pm.Import(t.Context(), providers.AccountInput{
+		Target: "raccoon:cn",
+		Name:   "raccoon-tool-vision",
+		Credential: providers.Credential{
+			AccessToken: makeServerRaccoonJWT(time.Now().Add(time.Hour).Unix()),
+			UID:         "r-tool-img",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewHandler(Config{
+		Pool:      testPoolWith(),
+		Providers: pm,
+		Live: livecfg.New(livecfg.Snapshot{
+			ModelRoutes: []livecfg.ModelRoute{{
+				Match:   "vision-fallback",
+				Targets: []string{"traecode:cn:doubao-seed-code", "raccoon:cn:sn-kimi-k3"},
+			}},
+		}),
+	})
+
+	cases := []struct {
+		name string
+		path string
+		body string
+	}{
+		{
+			name: "Claude工具结果纯图数组",
+			path: "/v1/messages",
+			body: `{"model":"raccoon:cn:sn-kimi-k3","max_tokens":64,"messages":[{"role":"user","content":"看图"},{"role":"assistant","content":[{"type":"tool_use","id":"tu_1","name":"Read","input":{"path":"a.png"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}]}]}`,
+		},
+		{
+			name: "Claude工具结果单对象图",
+			path: "/v1/messages",
+			body: `{"model":"raccoon:cn:sn-kimi-k3","max_tokens":64,"messages":[{"role":"user","content":"看图"},{"role":"assistant","content":[{"type":"tool_use","id":"tu_2","name":"Read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_2","content":{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}}]}]}`,
+		},
+		{
+			name: "Codex工具结果数组图",
+			path: "/v1/responses",
+			body: `{"model":"raccoon:cn:sn-kimi-k3","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"看图"}]},{"type":"function_call","call_id":"fc_1","name":"Read","arguments":"{}"},{"type":"function_call_output","call_id":"fc_1","output":[{"type":"input_text","text":"已读取"},{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}]}]}`,
+		},
+		{
+			name: "OpenAI直连tool数组图",
+			path: "/v1/chat/completions",
+			body: `{"model":"raccoon:cn:sn-kimi-k3","messages":[{"role":"user","content":"看图"},{"role":"assistant","content":"","tool_calls":[{"id":"c_1","type":"function","function":{"name":"Read","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c_1","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]}]}`,
+		},
+		{
+			name: "多候选跳过Trae落到小浣熊",
+			path: "/v1/messages",
+			body: `{"model":"vision-fallback","max_tokens":64,"messages":[{"role":"user","content":"看图"},{"role":"assistant","content":[{"type":"tool_use","id":"tu_3","name":"Read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_3","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}]}]}`,
+		},
+	}
+	for i, tc := range cases {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s 应返回 200，实际 %d: %s", tc.name, rec.Code, rec.Body)
+		}
+		if len(seenBodies) != i+1 {
+			t.Fatalf("%s 未送达上游", tc.name)
+		}
+		msgs, _ := seenBodies[i]["messages"].([]any)
+		sawToolString := false
+		sawUserImage := false
+		for _, m := range msgs {
+			mm, _ := m.(map[string]any)
+			switch mm["role"] {
+			case "tool":
+				if _, isStr := mm["content"].(string); !isStr {
+					t.Fatalf("%s 上游 tool.content 必须为纯字符串，实际 %T (%v)", tc.name, mm["content"], mm["content"])
+				}
+				sawToolString = true
+			case "user":
+				if parts, ok := mm["content"].([]any); ok {
+					for _, p := range parts {
+						pm, _ := p.(map[string]any)
+						if pm["type"] == "image_url" {
+							iu, _ := pm["image_url"].(map[string]any)
+							if iu["url"] == "data:image/png;base64,iVBORw0KGgo=" {
+								sawUserImage = true
+							}
+						}
+					}
+				}
+			}
+		}
+		if !sawToolString || !sawUserImage {
+			t.Fatalf("%s 未按官方 Box-Agent 形态发送（tool string + user image_url）: msgs=%+v", tc.name, msgs)
+		}
+	}
+
+	// 文档/文件/非法图片块仍必须被 400 拒绝，避免被翻译器静默降级成纯文本。
+	for _, bad := range []struct {
+		name, path, body string
+	}{
+		{
+			name: "Claude工具结果文档",
+			path: "/v1/messages",
+			body: `{"model":"raccoon:cn:sn-kimi-k3","max_tokens":64,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_d","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AA=="}}]}]}]}`,
+		},
+		{
+			name: "Claude工具结果缺少media_type的坏图",
+			path: "/v1/messages",
+			body: `{"model":"raccoon:cn:sn-kimi-k3","max_tokens":64,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_bad","content":[{"type":"image","source":{"type":"base64","data":"AA=="}}]}]}]}`,
+		},
+		{
+			name: "Codex工具结果文件",
+			path: "/v1/responses",
+			body: `{"model":"raccoon:cn:sn-kimi-k3","input":[{"type":"function_call_output","call_id":"fc_f","output":[{"type":"input_file","file_id":"f-1"}]}]}`,
+		},
+	} {
+		req := httptest.NewRequest(http.MethodPost, bad.path, strings.NewReader(bad.body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s 应被 400 拦截，实际 %d: %s", bad.name, rec.Code, rec.Body)
+		}
+	}
+}

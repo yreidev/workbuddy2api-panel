@@ -460,6 +460,110 @@ func resolveRaccoonThinkingLevel(src map[string]any, model Model) (string, bool)
 	return levels[len(levels)-1], true
 }
 
+const (
+	raccoonToolImagePlaceholder = "[Tool returned image content; the images follow in the next user message.]"
+	raccoonToolImageRelayNotice = "Images returned by the preceding tool call(s):"
+)
+
+// normalizeRaccoonMessages 对齐官方 Raccoon-Office/Box-Agent（box_agent/llm/openai_client.py）：
+//  1. developer 角色映射为 system；
+//  2. role="tool" 仅发送纯字符串 content；若工具结果数组含 image_url（如 Codex Responses 翻译或 OpenAI 直传），
+//     将其保留文本/占位语后，在该批连续 tool 消息结束后中继到紧随其后的 user 消息中，不破坏 tool_calls 与 tool 的相邻关系。
+func normalizeRaccoonMessages(messages []any) []any {
+	normalized := make([]any, 0, len(messages))
+	var pendingToolImages []any
+
+	flushToolImages := func(nextUser map[string]any) {
+		if len(pendingToolImages) == 0 {
+			return
+		}
+		relay := make([]any, 0, len(pendingToolImages)+1)
+		relay = append(relay, map[string]any{"type": "text", "text": raccoonToolImageRelayNotice})
+		relay = append(relay, pendingToolImages...)
+		pendingToolImages = nil
+
+		if nextUser != nil {
+			switch existing := nextUser["content"].(type) {
+			case string:
+				if strings.TrimSpace(existing) != "" {
+					relay = append(relay, map[string]any{"type": "text", "text": existing})
+				}
+				nextUser["content"] = relay
+			case []any:
+				merged := make([]any, 0, len(relay)+len(existing))
+				merged = append(merged, relay...)
+				merged = append(merged, existing...)
+				nextUser["content"] = merged
+			default:
+				nextUser["content"] = relay
+			}
+			return
+		}
+		normalized = append(normalized, map[string]any{
+			"role":    "user",
+			"content": relay,
+		})
+	}
+
+	for _, v := range messages {
+		msg := object(v)
+		if msg == nil {
+			continue
+		}
+		copied := make(map[string]any, len(msg))
+		for mk, mv := range msg {
+			copied[mk] = mv
+		}
+		role := text(copied["role"])
+		if role == "developer" {
+			role = "system"
+			copied["role"] = role
+		}
+		if role == "tool" {
+			if parts, ok := copied["content"].([]any); ok {
+				var texts []string
+				var imgs []any
+				for _, part := range parts {
+					pm := object(part)
+					if pm == nil {
+						continue
+					}
+					switch text(pm["type"]) {
+					case "text":
+						if s := text(pm["text"]); s != "" {
+							texts = append(texts, s)
+						}
+					case "image_url":
+						imgs = append(imgs, pm)
+					}
+				}
+				if len(texts) > 0 {
+					copied["content"] = strings.Join(texts, "\n\n")
+				} else if len(imgs) > 0 {
+					copied["content"] = raccoonToolImagePlaceholder
+				} else {
+					copied["content"] = ""
+				}
+				pendingToolImages = append(pendingToolImages, imgs...)
+			}
+			normalized = append(normalized, copied)
+			continue
+		}
+		if len(pendingToolImages) > 0 {
+			if role == "user" {
+				flushToolImages(copied)
+			} else {
+				flushToolImages(nil)
+			}
+		}
+		normalized = append(normalized, copied)
+	}
+	if len(pendingToolImages) > 0 {
+		flushToolImages(nil)
+	}
+	return normalized
+}
+
 // Chat 通过官方 box-agent-acp 1.0.8 指纹向 /api/web/llm/v2/chat/completions 发起流式推理。
 func (r *Raccoon) Chat(ctx context.Context, _ string, c Credential, model Model, raw []byte, session string, emit func(map[string]any) error) error {
 	var src map[string]any
@@ -475,22 +579,7 @@ func (r *Raccoon) Chat(ctx context.Context, _ string, c Credential, model Model,
 	out["stream_options"] = map[string]any{"include_usage": true}
 
 	if messages, ok := out["messages"].([]any); ok {
-		normalized := make([]any, 0, len(messages))
-		for _, v := range messages {
-			msg := object(v)
-			if msg == nil {
-				continue
-			}
-			copied := make(map[string]any, len(msg))
-			for mk, mv := range msg {
-				copied[mk] = mv
-			}
-			if text(copied["role"]) == "developer" {
-				copied["role"] = "system"
-			}
-			normalized = append(normalized, copied)
-		}
-		out["messages"] = normalized
+		out["messages"] = normalizeRaccoonMessages(messages)
 	}
 	if level, ok := resolveRaccoonThinkingLevel(out, model); ok {
 		out["raccoon_thinking_level"] = level

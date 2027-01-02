@@ -122,16 +122,21 @@ func (h *Handler) bridgeBody(w http.ResponseWriter, r *http.Request, format sdkt
 		}
 	}
 	if hasProviderCand {
-		badJSON, nonTextMsg := checkBridgeTextOnlyToolOutput(format, body)
+		badJSON, toolKind := inspectBridgeToolOutput(format, body)
 		if badJSON != "" {
 			writeBridgeError(w, format, http.StatusBadRequest, "invalid_request", badJSON)
 			return
 		}
-		if nonTextMsg != "" {
-			// 多候选时跳过不支持非文本工具结果的新平台候选；仅保留当前调用密钥允许访问的 WorkBuddy 候选，若为空则回 400 unsupported_content。
+		if toolKind != bridgeToolOutputTextOnly {
+			// 多候选时跳过不支持对应非文本工具结果的新平台候选：
+			// 仅含合法图片的工具结果允许 WorkBuddy 与 raccoon:cn，其余多模态（如文档/PDF/非法图片）仅允许 WorkBuddy。
 			filtered := make([]string, 0, len(cands))
+			allRaccoonProvider := true
 			for _, cand := range cands {
 				_, target, _ := h.targetModel(r.Context(), cand)
+				if target != "" && !targets.WorkBuddy(target) && target != "raccoon:cn" {
+					allRaccoonProvider = false
+				}
 				switch {
 				case target == "":
 					if h.targetAllowed(r.Context(), "workbuddy:cn", nil, false) || (h.cfg.GlobalEnabled && h.targetAllowed(r.Context(), "workbuddy:global", nil, false)) {
@@ -141,10 +146,18 @@ func (h *Handler) bridgeBody(w http.ResponseWriter, r *http.Request, format sdkt
 					if (target != "workbuddy:global" || h.cfg.GlobalEnabled) && h.targetAllowed(r.Context(), target, nil, false) {
 						filtered = append(filtered, cand)
 					}
+				case target == "raccoon:cn" && toolKind == bridgeToolOutputImagesOnly:
+					if h.targetAllowed(r.Context(), target, nil, false) {
+						filtered = append(filtered, cand)
+					}
 				}
 			}
 			if len(filtered) == 0 {
-				writeBridgeError(w, format, http.StatusBadRequest, "unsupported_content", nonTextMsg)
+				msg := "该平台首期仅支持文本工具结果，不支持图片、文档或其他多模态内容"
+				if allRaccoonProvider && toolKind == bridgeToolOutputOtherNonText {
+					msg = "小浣熊通道当前仅支持文本与图片工具结果，不支持文档或其他多模态内容"
+				}
+				writeBridgeError(w, format, http.StatusBadRequest, "unsupported_content", msg)
 				return
 			}
 			cands = filtered
@@ -202,9 +215,17 @@ func (h *Handler) bridgeBody(w http.ResponseWriter, r *http.Request, format sdkt
 	bw.finish()
 }
 
-// checkBridgeTextOnlyToolOutput 检查源格式（Claude / Responses）工具结果是否含非文本段：
-// 翻译器会丢弃 tool_result / function_call_output 中的文档或图片，新平台仅允许纯文本工具结果。
-func checkBridgeTextOnlyToolOutput(format sdktranslator.Format, body []byte) (badJSON, unsupported string) {
+type bridgeToolOutputKind int
+
+const (
+	bridgeToolOutputTextOnly bridgeToolOutputKind = iota
+	bridgeToolOutputImagesOnly
+	bridgeToolOutputOtherNonText
+)
+
+// inspectBridgeToolOutput 检查源格式（Claude / Responses）工具结果是否含非文本段：
+// 区分纯文本、仅含合法图片（可供 WorkBuddy 与 raccoon:cn 使用）以及其他多模态/非法块（仅 WorkBuddy 允许，避免被静默降级或丢弃）。
+func inspectBridgeToolOutput(format sdktranslator.Format, body []byte) (badJSON string, kind bridgeToolOutputKind) {
 	switch format {
 	case sdktranslator.FormatClaude:
 		var source struct {
@@ -213,7 +234,7 @@ func checkBridgeTextOnlyToolOutput(format sdktranslator.Format, body []byte) (ba
 			} `json:"messages"`
 		}
 		if err := json.Unmarshal(body, &source); err != nil {
-			return "messages 格式错误：" + err.Error(), ""
+			return "messages 格式错误：" + err.Error(), bridgeToolOutputTextOnly
 		}
 		for _, message := range source.Messages {
 			parts, _ := message.Content.([]any)
@@ -222,12 +243,29 @@ func checkBridgeTextOnlyToolOutput(format sdktranslator.Format, body []byte) (ba
 				if block["type"] != "tool_result" {
 					continue
 				}
-				results, _ := block["content"].([]any)
-				for _, result := range results {
-					item, _ := result.(map[string]any)
-					if item["type"] != "text" {
-						return "", "该平台首期仅支持文本工具结果，不支持图片、文档或其他多模态内容"
+				switch content := block["content"].(type) {
+				case nil, string:
+				case map[string]any:
+					k := classifyClaudeToolResultItem(content)
+					if k > kind {
+						kind = k
 					}
+				case []any:
+					for _, result := range content {
+						if _, ok := result.(string); ok {
+							continue
+						}
+						item, _ := result.(map[string]any)
+						k := classifyClaudeToolResultItem(item)
+						if k > kind {
+							kind = k
+						}
+					}
+				default:
+					kind = bridgeToolOutputOtherNonText
+				}
+				if kind == bridgeToolOutputOtherNonText {
+					return "", kind
 				}
 			}
 		}
@@ -236,25 +274,117 @@ func checkBridgeTextOnlyToolOutput(format sdktranslator.Format, body []byte) (ba
 			Input any `json:"input"`
 		}
 		if err := json.Unmarshal(body, &source); err != nil {
-			return "input 格式错误：" + err.Error(), ""
+			return "input 格式错误：" + err.Error(), bridgeToolOutputTextOnly
 		}
 		items, _ := source.Input.([]any)
 		for _, item := range items {
 			entry, _ := item.(map[string]any)
-			if entry["type"] != "function_call_output" {
+			entryType, _ := entry["type"].(string)
+			if entryType != "function_call_output" && entryType != "custom_tool_call_output" {
 				continue
 			}
-			parts, _ := entry["output"].([]any)
-			for _, part := range parts {
-				block, _ := part.(map[string]any)
-				kind, _ := block["type"].(string)
-				if kind != "input_text" && kind != "text" {
-					return "", "该平台首期仅支持文本工具结果，不支持图片、文档或其他多模态内容"
+			switch out := entry["output"].(type) {
+			case nil:
+			case string:
+				// CLIProxyAPI 会把合法 JSON 数组字符串里的 input_image/image_url 转成多模态工具输出；
+				// 仅当其结构确实含图片段时按多模态数组检查，普通 JSON 字符串保持按纯文本处理。
+				trimmed := strings.TrimSpace(out)
+				if strings.HasPrefix(trimmed, "[") {
+					var parts []any
+					if json.Unmarshal([]byte(trimmed), &parts) == nil && responsesToolOutputHasImage(parts) {
+						k := classifyResponsesToolOutputParts(parts)
+						if k > kind {
+							kind = k
+						}
+					}
 				}
+			case []any:
+				k := classifyResponsesToolOutputParts(out)
+				if k > kind {
+					kind = k
+				}
+			default:
+				kind = bridgeToolOutputOtherNonText
+			}
+			if kind == bridgeToolOutputOtherNonText {
+				return "", kind
 			}
 		}
 	}
-	return "", ""
+	return "", kind
+}
+
+func classifyClaudeToolResultItem(item map[string]any) bridgeToolOutputKind {
+	if item == nil {
+		return bridgeToolOutputOtherNonText
+	}
+	switch item["type"] {
+	case "text":
+		return bridgeToolOutputTextOnly
+	case "image":
+		if claudeImageBlockValid(item) {
+			return bridgeToolOutputImagesOnly
+		}
+		return bridgeToolOutputOtherNonText
+	default:
+		return bridgeToolOutputOtherNonText
+	}
+}
+
+func claudeImageBlockValid(item map[string]any) bool {
+	if src, ok := item["source"].(map[string]any); ok {
+		switch src["type"] {
+		case "base64":
+			data, _ := src["data"].(string)
+			mediaType, _ := src["media_type"].(string)
+			return strings.TrimSpace(data) != "" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(mediaType)), "image/")
+		case "url":
+			rawURL, _ := src["url"].(string)
+			return strings.TrimSpace(rawURL) != ""
+		}
+	}
+	rawURL, _ := item["url"].(string)
+	return strings.TrimSpace(rawURL) != ""
+}
+
+func responsesToolOutputHasImage(parts []any) bool {
+	for _, part := range parts {
+		block, _ := part.(map[string]any)
+		switch block["type"] {
+		case "input_image", "image_url":
+			return true
+		}
+	}
+	return false
+}
+
+func classifyResponsesToolOutputParts(parts []any) bridgeToolOutputKind {
+	kind := bridgeToolOutputTextOnly
+	for _, part := range parts {
+		block, _ := part.(map[string]any)
+		if block == nil {
+			return bridgeToolOutputOtherNonText
+		}
+		switch block["type"] {
+		case "input_text", "text", "output_text":
+		case "input_image":
+			rawURL, _ := block["image_url"].(string)
+			if strings.TrimSpace(rawURL) == "" {
+				return bridgeToolOutputOtherNonText
+			}
+			kind = bridgeToolOutputImagesOnly
+		case "image_url":
+			img, _ := block["image_url"].(map[string]any)
+			rawURL, _ := img["url"].(string)
+			if strings.TrimSpace(rawURL) == "" {
+				return bridgeToolOutputOtherNonText
+			}
+			kind = bridgeToolOutputImagesOnly
+		default:
+			return bridgeToolOutputOtherNonText
+		}
+	}
+	return kind
 }
 
 // unknownModel 模型目录里没有这个模型时返回给客户端的说明，有或判断不了时返回空串。
