@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  devicePlatformLabel, deviceTokenBadge, deviceTokenMetaParts, deviceTokenModeLabel,
+  devicePlatformLabel, deviceProfileSummary, deviceTokenBadge, deviceTokenMetaParts, deviceTokenModeLabel,
   deviceTokenPushCurl, needsDevicePlatformHint,
 } from './deviceToken'
 
@@ -81,7 +81,33 @@ describe('外部设备令牌脱敏展示工具', () => {
     expect(devicePlatformLabel({ effective_platform: 'macos' })).toBe('macOS arm64')
     expect(devicePlatformLabel({ effective_platform: 'windows' })).toBe('Windows x64')
     expect(devicePlatformLabel({ platform: 'windows', effective_platform: 'windows' })).toBe('Windows x64（供票声明）')
+    expect(devicePlatformLabel({ platform: 'windows', effective_platform: 'windows', arch: 'arm64', device_profile_overridden: true }))
+      .toBe('Windows arm64（实机画像覆盖）')
+    expect(devicePlatformLabel({ effective_platform: 'macos', arch: 'x64', device_profile_overridden: true }))
+      .toBe('macOS x64（实机画像覆盖）')
     expect(devicePlatformLabel({})).toBe('')
+
+    expect(deviceProfileSummary({ device_profile_overridden: false })).toBe('')
+    expect(deviceProfileSummary({
+      device_profile_overridden: true,
+      device_id_prefix: '11223344…',
+      device_name: 'MY-PC',
+      platform_version: 'windows/11',
+      arch: 'x64',
+    })).toBe('ID 11223344… · MY-PC · windows/11 · x64')
+    expect(deviceProfileSummary({ device_profile_overridden: true })).toBe('已覆盖实机硬件参数')
+
+    const overrideMeta = deviceTokenMetaParts({
+      source: 'push',
+      mode: 'push_per_account',
+      ready: true,
+      token_prefix: 'v3:a1b2…',
+      token_len: 1024,
+      device_profile_overridden: true,
+      device_id_prefix: '11223344…',
+      device_name: 'MY-PC',
+    })
+    expect(overrideMeta).toContain('实机画像 ID 11223344… · MY-PC')
 
     expect(needsDevicePlatformHint({ ready: true, effective_platform: 'macos' })).toBe(true)
     expect(needsDevicePlatformHint({ ready: true, platform: '', effective_platform: '' })).toBe(true)

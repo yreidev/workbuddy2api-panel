@@ -1156,6 +1156,11 @@ export interface DeviceTokenStatus {
   token_len?: number
   platform?: 'macos' | 'windows' | ''
   effective_platform?: 'macos' | 'windows' | ''
+  device_profile_overridden?: boolean
+  device_id_prefix?: string
+  device_name?: string
+  platform_version?: string
+  arch?: 'arm64' | 'x64' | ''
   issued_at?: string
   updated_at?: string
   expires_at?: string

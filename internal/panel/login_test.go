@@ -865,4 +865,84 @@ func TestLoginPollDeviceTokenPersistence(t *testing.T) {
 			t.Fatalf("按号推送重登落盘 device_token = %q want %q", got, pushTok)
 		}
 	})
+
+	t.Run("real_device_id_save_policy_global_vs_per_account", func(t *testing.T) {
+		p, up, dir := newLoginPanel(t)
+		origDevID := "aaaa1111-2222-4333-8444-555566667777"
+		globalRealID := "bbbb1111-2222-4333-8444-555566667777"
+		perAcctRealID := "cccc1111-2222-4333-8444-555566667777"
+		orig := &auth.Auth{
+			UID:          "u-old-dev",
+			Nickname:     "老号",
+			AccessToken:  "old-at",
+			RefreshToken: "old-rt",
+			Domain:       "www.workbuddy.cn",
+			DeviceID:     origDevID,
+			FilePath:     dir + "/workbuddy-u-old-dev.json",
+		}
+		if err := orig.SaveAtomic(); err != nil {
+			t.Fatal(err)
+		}
+		p.cfg.Pool.Add(orig)
+
+		// 1. 全局推送携带实机 device_id：
+		//    - 已有老号重登时 auth/state 头使用全局实机 device_id，但磁盘保留老号原 device_id；
+		//    - 首次新增新号时 auth/state 头使用全局实机 device_id，且新号磁盘落盘该 device_id。
+		if _, err := p.cfg.Upstream.SetPushedDeviceTokenWithProfile("", "v3:global-real-id-token-1234", upstream.DeviceTokenProfile{
+			Platform:        "windows",
+			DeviceID:        globalRealID,
+			DeviceName:      "GLOBAL-WIN-PC",
+			PlatformVersion: "windows/11",
+		}, 0); err != nil {
+			t.Fatal(err)
+		}
+		up.on(http.MethodPost, loginCNHost, loginStatePath, "windows",
+			autoOK(autoEnvelope(`{"state":"st-old-global","authUrl":"https://auth.example/old-global"}`)))
+		up.on(http.MethodGet, loginCNHost, loginTokenPath, "windows",
+			autoOK(autoEnvelope(`{"accessToken":"at-old-2","refreshToken":"rt-old-2","expiresIn":3600,"domain":"www.workbuddy.cn"}`)))
+		up.on(http.MethodGet, loginCNHost, loginAccountPathCN, "windows",
+			autoOK(autoEnvelope(`{"uid":"u-old-dev","nickname":"老号"}`)))
+		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "windows", autoOK(loginResourceBody(60, 100)))
+		autoWantCode(t, postJSON(t, p, "/panel/api/accounts/u-old-dev/relogin", `{}`), http.StatusOK)
+		autoWantCode(t, loginPollState(p, "st-old-global"), http.StatusOK)
+
+		stateReqs := up.requestsTo(http.MethodPost, loginCNHost, loginStatePath, "windows")
+		lastState := stateReqs[len(stateReqs)-1]
+		if got := lastState.Header.Get("X-Device-Id"); got != globalRealID {
+			t.Fatalf("老号全局供票重登 auth/state X-Device-Id 应跟随实时令牌 %q，got %q", globalRealID, got)
+		}
+		if got := loadAuth(t, dir, "u-old-dev").DeviceIDValue(); got != origDevID {
+			t.Fatalf("老号全局供票重登不应覆盖磁盘原 device_id: got %q want %q", got, origDevID)
+		}
+
+		// 首次新增新号：磁盘落盘全局实机 device_id。
+		up.on(http.MethodPost, loginCNHost, loginStatePath, "windows",
+			autoOK(autoEnvelope(`{"state":"st-new-global","authUrl":"https://auth.example/new-global"}`)))
+		up.on(http.MethodGet, loginCNHost, loginAccountPathCN, "windows",
+			autoOK(autoEnvelope(`{"uid":"u-brand-new","nickname":"新号"}`)))
+		autoWantCode(t, postJSON(t, p, "/panel/api/login/start", `{"realm":"cn"}`), http.StatusOK)
+		autoWantCode(t, loginPollState(p, "st-new-global"), http.StatusOK)
+		if got := loadAuth(t, dir, "u-brand-new").DeviceIDValue(); got != globalRealID {
+			t.Fatalf("新号首次登录应落盘 auth/state 使用的实机 device_id: got %q want %q", got, globalRealID)
+		}
+
+		// 2. 按号推送携带专属实机 device_id：老号重登后同步更新磁盘 device_id。
+		if _, err := p.cfg.Upstream.SetPushedDeviceTokenWithProfile("u-old-dev", "v3:per-acct-real-id-token-5678", upstream.DeviceTokenProfile{
+			Platform:        "windows",
+			DeviceID:        perAcctRealID,
+			DeviceName:      "ACCT-WIN-PC",
+			PlatformVersion: "windows/11",
+		}, 0); err != nil {
+			t.Fatal(err)
+		}
+		up.on(http.MethodPost, loginCNHost, loginStatePath, "windows",
+			autoOK(autoEnvelope(`{"state":"st-old-per","authUrl":"https://auth.example/old-per"}`)))
+		up.on(http.MethodGet, loginCNHost, loginAccountPathCN, "windows",
+			autoOK(autoEnvelope(`{"uid":"u-old-dev","nickname":"老号"}`)))
+		autoWantCode(t, postJSON(t, p, "/panel/api/accounts/u-old-dev/relogin", `{}`), http.StatusOK)
+		autoWantCode(t, loginPollState(p, "st-old-per"), http.StatusOK)
+		if got := loadAuth(t, dir, "u-old-dev").DeviceIDValue(); got != perAcctRealID {
+			t.Fatalf("按号供票重登应更新磁盘 device_id 为 %q，got %q", perAcctRealID, got)
+		}
+	})
 }

@@ -221,17 +221,16 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	// 本次登录解析到外部 X-Device-Token 时同步落盘，未配置外部源且老号原本有 device_token 时保留旧值。
 	_, existing := p.cfg.Pool.Status(acct.UID)
 	deviceToken := p.cfg.Upstream.LoginDeviceTokenForRealm(sess.realm, acct.UID)
-	deviceID := upstream.LoginDeviceID(sess.trace)
+	prevDeviceID := ""
 	if existing {
 		if prev := p.cfg.Pool.AuthByUID(acct.UID); prev != nil {
 			if deviceToken == "" {
 				deviceToken = prev.DeviceToken
 			}
-			if deviceID == "" {
-				deviceID = prev.DeviceIDValue()
-			}
+			prevDeviceID = prev.DeviceIDValue()
 		}
 	}
+	deviceID := upstream.LoginDeviceIDForSave(sess.trace, existing, prevDeviceID)
 	a := &auth.Auth{
 		AccessToken:  tok.AccessToken,
 		RefreshToken: tok.RefreshToken,

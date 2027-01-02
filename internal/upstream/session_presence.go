@@ -85,19 +85,22 @@ func (c *Client) sessionPresenceHeaders(req *http.Request, a *auth.Auth, withDev
 	if d := chatDomain(a); d != "" {
 		req.Header.Set("X-Domain", d)
 	}
-	c.injectClientIdentity(req, a)
-	c.injectDeviceToken(req, a)
+	id := c.resolveAccountDeviceIdentity(a)
+	c.injectClientIdentityForPlatform(req, a, id.Profile.Platform)
+	if id.Token != "" {
+		req.Header.Set("X-Device-Token", id.Token)
+	}
 	if withDeviceReport && c.attributionClientName() != "SaaS" {
-		devID := AccountDeviceID(a)
-		prof := c.accountDeviceProfile(a)
-		if devID != "" {
-			req.Header.Set("X-Device-Id", devID)
-			req.Header.Set("X-Channel-Device-Id", devID)
+		if id.DeviceID != "" {
+			req.Header.Set("X-Device-Id", id.DeviceID)
 		}
-		if name := encodeDeviceNameHeader(prof.DeviceName); name != "" {
+		if id.ChannelDeviceID != "" {
+			req.Header.Set("X-Channel-Device-Id", id.ChannelDeviceID)
+		}
+		if name := encodeDeviceNameHeader(id.Profile.DeviceName); name != "" {
 			req.Header.Set("X-Device-Name", name)
 		}
-		if pv := prof.platformVersion(); pv != "" {
+		if pv := id.Profile.platformVersion(); pv != "" {
 			req.Header.Set("X-Client-Platform-Version", pv)
 		}
 	}

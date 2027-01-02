@@ -223,7 +223,8 @@ func rendererEvent(ev DesktopEvent) DesktopEvent {
 // buddyId / buddyName、expKeys，以及 5.9.3 新加的 oneId（账号绑了 BuddyOne 才有）。
 func (c *Client) eventFingerprint(a *auth.Auth, sessionID string) map[string]any {
 	ver := c.clientVersion(a)
-	prof := c.accountDeviceProfile(a)
+	id := c.resolveAccountDeviceIdentity(a)
+	prof := id.Profile
 	commit, released := desktopBuildForPlatform(a, prof.Platform)
 	fp := map[string]any{
 		"timestamp":    time.Now().UnixMilli() - eventReportDelay,
@@ -238,7 +239,7 @@ func (c *Client) eventFingerprint(a *auth.Auth, sessionID string) map[string]any
 		"ideName":      "WorkBuddy",
 		"ideType":      "WorkBuddy",
 		"ideVersion":   ver,
-		"machineId":    desktopMachineIDForPlatform(a, prof.Platform),
+		"machineId":    id.MachineID,
 		"sessionId":    sessionID,
 		"extName":      "workbuddy-desktop",
 		"extVersion":   ver,

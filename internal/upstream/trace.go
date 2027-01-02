@@ -73,6 +73,9 @@ type LoginTrace struct {
 	// DeviceID 本次登录使用的稳定设备标识（小写 UUID）：重新登录时继承原账号的设备标识，
 	// 首次登录留空由 loginDeviceID 按链路确定性派生并持久化到凭证，保证 /auth/state 与 /auth/sessions/report 同源。
 	DeviceID string `json:"deviceId,omitempty"`
+	// DeviceIDFromGlobalOverride 标记本次登录发起时命中了全局共享供票附带的 device_id；
+	// 仅新号首次登录才随凭证落盘，已有老号重登时保留其磁盘原 device_id，避免多号共用覆盖历史隔离标识。
+	DeviceIDFromGlobalOverride bool `json:"deviceIdFromGlobalOverride,omitempty"`
 	// UID 原账号重新登录时绑定的目标账号 UID：发起授权、轮询令牌与取账号按该 UID 解析按号
 	// X-Device-Token 与外部声明的设备平台画像；首次添加新账号时为空。
 	UID string `json:"uid,omitempty"`
@@ -89,6 +92,7 @@ func (t LoginTrace) orNew() LoginTrace {
 		n := NewLoginTrace()
 		n.Proxy = t.Proxy
 		n.DeviceID = t.DeviceID
+		n.DeviceIDFromGlobalOverride = t.DeviceIDFromGlobalOverride
 		n.UID = t.UID
 		return n
 	}

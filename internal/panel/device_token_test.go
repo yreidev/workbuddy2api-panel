@@ -348,3 +348,106 @@ func TestDeviceTokenPushPlatformHeaderAndEnvelopeMeta(t *testing.T) {
 		t.Fatalf("非法 X-Device-Platform 应返回 400，实际 %d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestDeviceTokenPushProfileOverrideAndRedaction 验证推送接口支持平铺与嵌套实机画像覆盖字段、
+// 脱敏不回显完整 device_id、全局固定 device_id 提示多号隔离风险，以及非法画像字段回 400。
+func TestDeviceTokenPushProfileOverrideAndRedaction(t *testing.T) {
+	pl := pool.New("")
+	pl.Add(&auth.Auth{UID: "u-real", AccessToken: "at", Domain: "www.workbuddy.cn"})
+	up := &upstream.Client{}
+	p := New(Config{Pool: pl, Upstream: up})
+
+	fullDevID := "11223344-5566-4777-8888-99aabbccddee"
+	// 1. 按号平铺 JSON 推送实机画像：响应脱敏，不回显完整 device_id 与 token 原文。
+	rec := putJSON(t, p, "/panel/api/accounts/u-real/device_token", `{
+		"token":"v3:real-secret-token-xyz987654",
+		"ttl_seconds":600,
+		"platform":"windows",
+		"device_id":"`+strings.ToUpper(fullDevID)+`",
+		"device_name":"MY-REAL-PC",
+		"platform_version":"windows/11",
+		"arch":"x86_64",
+		"os_version":"10.0.26100",
+		"cpu_model":"13th Gen Intel(R) Core(TM) i7-13700K",
+		"cpu_cores":24,
+		"memory_gb":32
+	}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("real profile push status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(strings.ToLower(rec.Body.String()), fullDevID) || strings.Contains(rec.Body.String(), "xyz987654") {
+		t.Fatalf("push 响应不得泄露完整 device_id 或 token 原文: %s", rec.Body.String())
+	}
+	var resp struct {
+		OK     bool                       `json:"ok"`
+		Status upstream.DeviceTokenStatus `json:"status"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.OK || !resp.Status.DeviceProfileOverridden || resp.Status.DeviceIDPrefix != "11223344…" ||
+		resp.Status.DeviceName != "MY-REAL-PC" || resp.Status.PlatformVersion != "windows/11" || resp.Status.Arch != "x64" {
+		t.Fatalf("按号实机画像状态异常: %+v", resp.Status)
+	}
+
+	// 2. 兼容嵌套 device 对象 + 顶层字段优先覆盖。
+	rec = putJSON(t, p, "/panel/api/accounts/u-real/device_token", `{
+		"token":"v3:nested-secret-token-abcdef",
+		"device_name":"TOP-NAME",
+		"device":{
+			"platform":"macos",
+			"device_name":"NESTED-NAME",
+			"platform_version":"15.6",
+			"arch":"arm64"
+		}
+	}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("nested push status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	resp = struct {
+		OK     bool                       `json:"ok"`
+		Status upstream.DeviceTokenStatus `json:"status"`
+	}{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status.Platform != upstream.DevicePlatformMacOS || resp.Status.DeviceName != "TOP-NAME" || resp.Status.PlatformVersion != "macos/15.6" {
+		t.Fatalf("嵌套合并结果异常: %+v", resp.Status)
+	}
+
+	// 3. 全局推送携带固定 device_id：放行并在状态 hint 中提示多号设备隔离风险。
+	_ = deleteReq(t, p, "/panel/api/device_token?all=1")
+	rec = putJSON(t, p, "/panel/api/device_token", `{
+		"token":"v3:global-real-token-123456",
+		"platform":"windows",
+		"device_id":"`+fullDevID+`"
+	}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("global real push status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(strings.ToLower(rec.Body.String()), fullDevID) {
+		t.Fatalf("全局状态不得暴露完整 device_id: %s", rec.Body.String())
+	}
+	resp = struct {
+		OK     bool                       `json:"ok"`
+		Status upstream.DeviceTokenStatus `json:"status"`
+	}{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Status.DeviceProfileOverridden || !strings.Contains(resp.Status.Hint, "设备隔离") {
+		t.Fatalf("全局推送带 device_id 应提示设备隔离风险: %+v", resp.Status)
+	}
+
+	// 4. 非法画像字段一律返回 400。
+	for _, badBody := range []string{
+		`{"token":"v3:valid-token-123456","device_id":"bad"}`,
+		`{"token":"v3:valid-token-123456","platform":"macos","platform_version":"windows/11"}`,
+		`{"token":"v3:valid-token-123456","device_name":"bad\r\nX-Inject: 1"}`,
+		`{"token":"v3:valid-token-123456","cpu_cores":999}`,
+	} {
+		if r := putJSON(t, p, "/panel/api/device_token", badBody); r.Code != http.StatusBadRequest {
+			t.Errorf("非法画像 %s 应返回 400，实际 %d body=%s", badBody, r.Code, r.Body.String())
+		}
+	}
+}

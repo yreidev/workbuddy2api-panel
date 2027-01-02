@@ -55,12 +55,29 @@ export function deviceTokenBadge(
   return { label: scope === 'account' ? '未附带' : '未配置', color: 'default' }
 }
 
-/** 返回设备画像平台的人类可读标签（含是否来自外部供票自动声明） */
-export function devicePlatformLabel(d: Pick<DeviceTokenStatus, 'platform' | 'effective_platform'>): string {
+/** 返回设备画像平台的人类可读标签（含外部实机画像覆盖或平台声明） */
+export function devicePlatformLabel(
+  d: Pick<DeviceTokenStatus, 'platform' | 'effective_platform' | 'device_profile_overridden' | 'arch'>,
+): string {
   const eff = d.effective_platform || d.platform
-  const base = eff === 'windows' ? 'Windows x64' : eff === 'macos' ? 'macOS arm64' : ''
+  const arch = d.arch || (eff === 'windows' ? 'x64' : eff === 'macos' ? 'arm64' : '')
+  const base = eff === 'windows' ? `Windows ${arch}` : eff === 'macos' ? `macOS ${arch}` : ''
   if (!base) return ''
+  if (d.device_profile_overridden) return `${base}（实机画像覆盖）`
   return d.platform ? `${base}（供票声明）` : base
+}
+
+/** 拼出脱敏后的实机设备画像覆盖摘要（不暴露完整 device_id） */
+export function deviceProfileSummary(
+  d: Pick<DeviceTokenStatus, 'device_profile_overridden' | 'device_id_prefix' | 'device_name' | 'platform_version' | 'arch'>,
+): string {
+  if (!d.device_profile_overridden) return ''
+  const parts: string[] = []
+  if (d.device_id_prefix) parts.push(`ID ${d.device_id_prefix}`)
+  if (d.device_name) parts.push(d.device_name)
+  if (d.platform_version) parts.push(d.platform_version)
+  if (d.arch) parts.push(d.arch)
+  return parts.join(' · ') || '已覆盖实机硬件参数'
 }
 
 /** 判断是否需要提醒 Windows / Wine 供票用户核对设备画像（已对接、令牌未声明 platform 且当前仍走 macOS 默认画像） */
@@ -70,7 +87,7 @@ export function needsDevicePlatformHint(
   return !!d.ready && !d.platform && (!d.effective_platform || d.effective_platform === 'macos')
 }
 
-/** 拼出脱敏元数据段：覆盖账号数、前缀、字节长度、超期/降级态、签发/更新时间与 TTL 过期时间 */
+/** 拼出脱敏元数据段：覆盖账号数、前缀、字节长度、实机画像覆盖、超期/降级态、签发/更新时间与 TTL 过期时间 */
 export function deviceTokenMetaParts(d: DeviceTokenStatus, now = Date.now()): string[] {
   const parts: string[] = []
   if (d.active_accounts) parts.push(`覆盖 ${d.active_accounts} 个账号`)
@@ -79,6 +96,8 @@ export function deviceTokenMetaParts(d: DeviceTokenStatus, now = Date.now()): st
   } else if (d.token_len) {
     parts.push(`${d.token_len} B`)
   }
+  const profileSummary = deviceProfileSummary(d)
+  if (profileSummary) parts.push(`实机画像 ${profileSummary}`)
   if (d.expired) parts.push('已超期停发')
   if (d.downgraded) parts.push('离线降级')
   if (!isZeroTime(d.issued_at)) parts.push(`签发于 ${ago(d.issued_at, now)}`)

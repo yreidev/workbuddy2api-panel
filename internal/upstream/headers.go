@@ -147,13 +147,13 @@ func (c *Client) refreshUserAgent(a *auth.Auth) string {
 // 按号推送、按号目录 <dir>/<uid>.txt 或账号文件 device_token。
 // 全部为空或未配置时返回空串（调用方不注入该头，绝不伪造）。
 func (c *Client) resolveDeviceToken(a *auth.Auth) string {
-	tok, _ := c.resolveDeviceTokenWithMeta(a)
+	tok, _, _ := c.resolveDeviceTokenWithProfile(a)
 	return tok
 }
 
-// resolveDeviceTokenWithMeta 解析 X-Device-Token 及该来源可选声明的 platform（"macos" / "windows"）。
-// 当启用 Client.DeviceTokenMaxAge（>0）且命中的令牌已超期时，直接返回空串（宁缺毋滥，不向下回退旧缓存）。
-func (c *Client) resolveDeviceTokenWithMeta(a *auth.Auth) (string, string) {
+// resolveDeviceTokenWithProfile 解析 X-Device-Token、可选实机设备画像覆盖，以及是否来自按号独立来源。
+// 当启用 Client.DeviceTokenMaxAge（>0）且命中的令牌已超期时，直接返回空串与空覆盖（宁缺毋滥，不向下回退旧缓存）。
+func (c *Client) resolveDeviceTokenWithProfile(a *auth.Auth) (string, DeviceTokenProfile, bool) {
 	uid := ""
 	isGlobal := false
 	if a != nil {
@@ -162,55 +162,64 @@ func (c *Client) resolveDeviceTokenWithMeta(a *auth.Auth) (string, string) {
 	}
 	now := time.Now()
 	maxAge := c.deviceTokenMaxAgeValue()
-	perPush, perPlat, perUpdated, globalPush, globalPlat, globalUpdated, hasPerPush := c.resolvePushedDeviceTokenWithMeta(uid)
+	perPush, perProf, perUpdated, globalPush, globalProf, globalUpdated, hasPerPush := c.resolvePushedDeviceTokenWithProfile(uid)
 	if perPush != "" {
 		if _, _, agedOut := inspectDeviceTokenAge(perPush, perUpdated, now, maxAge); agedOut {
-			return "", ""
+			return "", DeviceTokenProfile{}, false
 		}
-		return perPush, perPlat
+		return perPush, perProf, true
 	}
 	if dtFile := c.deviceTokenFileValue(); dtFile != "" {
 		if isDeviceTokenDir(dtFile) {
 			if isGlobal && strings.TrimSpace(uid) == "" {
-				return "", ""
+				return "", DeviceTokenProfile{}, false
 			}
-			tok, plat, mod := readDeviceTokenSourceWithMeta(dtFile, uid)
+			tok, prof, mod := readDeviceTokenSourceWithProfile(dtFile, uid)
 			if tok == "" {
-				return "", ""
+				return "", DeviceTokenProfile{}, false
 			}
 			if _, _, agedOut := inspectDeviceTokenAge(tok, mod, now, maxAge); agedOut {
-				return "", ""
+				return "", DeviceTokenProfile{}, false
 			}
-			return tok, plat
+			return tok, prof, strings.TrimSpace(uid) != ""
 		}
 		if !isGlobal {
-			if tok, plat, mod := readDeviceTokenSourceWithMeta(dtFile, uid); tok != "" {
+			if tok, prof, mod := readDeviceTokenSourceWithProfile(dtFile, uid); tok != "" {
 				if _, _, agedOut := inspectDeviceTokenAge(tok, mod, now, maxAge); agedOut {
-					return "", ""
+					return "", DeviceTokenProfile{}, false
 				}
-				return tok, plat
+				return tok, prof, false
 			}
 		}
 	}
 	if !isGlobal && globalPush != "" {
 		if _, _, agedOut := inspectDeviceTokenAge(globalPush, globalUpdated, now, maxAge); agedOut {
-			return "", ""
+			return "", DeviceTokenProfile{}, false
 		}
-		return globalPush, globalPlat
+		return globalPush, globalProf, false
 	}
 	if a != nil && a.DeviceToken != "" {
 		if _, _, agedOut := inspectDeviceTokenAge(a.DeviceToken, time.Time{}, now, maxAge); agedOut {
-			return "", ""
+			return "", DeviceTokenProfile{}, false
 		}
-		return a.DeviceToken, ""
+		return a.DeviceToken, DeviceTokenProfile{}, true
 	}
 	if !isGlobal && c != nil && c.DeviceToken != "" && (!hasPerPush || uid == "") {
 		if _, _, agedOut := inspectDeviceTokenAge(c.DeviceToken, time.Time{}, now, maxAge); agedOut {
-			return "", ""
+			return "", DeviceTokenProfile{}, false
 		}
-		return c.DeviceToken, ""
+		return c.DeviceToken, DeviceTokenProfile{}, false
 	}
-	return "", ""
+	return "", DeviceTokenProfile{}, false
+}
+
+// injectClientIdentityAndDeviceToken 单次原子解析外部供票与生效平台，同步写入 X-Client-* 与 X-Device-Token。
+func (c *Client) injectClientIdentityAndDeviceToken(req *http.Request, a *auth.Auth) {
+	id := c.resolveAccountDeviceIdentity(a)
+	c.injectClientIdentityForPlatform(req, a, id.Profile.Platform)
+	if id.Token != "" {
+		req.Header.Set("X-Device-Token", id.Token)
+	}
 }
 
 // injectDeviceToken 在 req 注入 X-Device-Token 头（仅当取到非空外部或静态配置值）。
@@ -259,8 +268,7 @@ func (c *Client) frameworkHeaders(req *http.Request, a *auth.Auth, ua string) {
 	if d := chatDomain(a); d != "" {
 		req.Header.Set("X-Domain", d)
 	}
-	c.injectClientIdentity(req, a)
-	c.injectDeviceToken(req, a)
+	c.injectClientIdentityAndDeviceToken(req, a)
 }
 
 // injectDepartment 账号有部门全名（企业号）时带 X-Department-Info，值原样（官方
@@ -357,13 +365,15 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	}
 	req.Header.Set("X-Private-Data", c.privateDataValue(a))
 	req.Header.Set("X-Product", deploymentType)
-	// 用量归属头（X-Agent-Purpose / X-IDE-*）、客户端身份头（X-Client-*）与 OpenAI SDK 的对话头
-	// （Accept、X-Stainless-*）：默认对齐桌面端；client_name="SaaS" 还原旧行为（见各自函数注释）。
+	// 用量归属头（X-Agent-Purpose / X-IDE-*）、客户端身份头（X-Client-*）、OpenAI SDK 的对话头
+	// （Accept、X-Stainless-*）与 X-Device-Token：单次原子解析保证同请求内的平台、架构与令牌严格同源。
 	c.injectAttribution(req, a)
-	c.injectClientIdentity(req, a)
-	c.injectSDKHeaders(req, a)
-	// X-Device-Token：按实时源优先注入（外部推送 / 文件或按号目录 / 静态配置），未配置时不发。
-	c.injectDeviceToken(req, a)
+	id := c.resolveAccountDeviceIdentity(a)
+	c.injectClientIdentityForPlatform(req, a, id.Profile.Platform)
+	c.injectSDKHeadersForProfile(req, a, id.Profile)
+	if id.Token != "" {
+		req.Header.Set("X-Device-Token", id.Token)
+	}
 	// X-Expert-Id 是官方专家插件激活时追加的内部请求头，专家团另带 X-Expert-Team-Task: true
 	// （桌面端 applyPreparedExpertSettings：expertType === "team"）；普通对话都不带。
 	if meta.ExpertID != "" {
@@ -670,21 +680,20 @@ func (c *Client) injectClientIdentityForPlatform(req *http.Request, a *auth.Auth
 	}
 }
 
-// injectSDKHeaders 注入官方对话经 OpenAI SDK 发出时 SDK 自带的头：Accept 与 8 个 X-Stainless-*。
+// injectSDKHeadersForProfile 注入官方对话经 OpenAI SDK 发出时 SDK 自带的头：Accept 与 8 个 X-Stainless-*。
 // 官方内置 CLI 用 OpenAI SDK 的 fetch 适配器发对话，SDK buildHeaders 给每个请求加 Accept:
 // application/json（chat/completions 不是二进制端点，走默认 Accept；这版 SDK 流式也不改 Accept，
 // 由请求体 stream:true 决定流式）与这组 X-Stainless-* 指纹头，适配器只删 authorization 与
-// user-agent，其余原样发出。取值见 stainless* 常量；OS / Arch 跟随账号生效的设备画像平台
-// （macos → MacOS/arm64；windows → Windows/x64），与 desktop.go 的设备信息同源，不会自相矛盾；
+// user-agent，其余原样发出。取值见 stainless* 常量；OS / Arch 跟随账号生效的设备画像平台与架构
+// （默认 macos → MacOS/arm64、windows → Windows/x64；支持外部实机覆盖），与 desktop.go 同源；
 // Runtime-Version 取对应域桌面端 Electron 内置的 Node 版本。
 //
 // client_name="SaaS"（旧行为）不伪装桌面端：不发 X-Stainless-*，Accept 保持 1.x 起的两值。
-func (c *Client) injectSDKHeaders(req *http.Request, a *auth.Auth) {
+func (c *Client) injectSDKHeadersForProfile(req *http.Request, a *auth.Auth, prof macDeviceProfile) {
 	if c.attributionClientName() == "SaaS" {
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		return
 	}
-	prof := c.accountDeviceProfile(a)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Stainless-Retry-Count", stainlessRetryCount)
 	req.Header.Set("X-Stainless-Timeout", stainlessTimeout)
@@ -820,8 +829,7 @@ func (c *Client) authServiceHeaders(req *http.Request, a *auth.Auth) {
 	if d := chatDomain(a); d != "" {
 		req.Header.Set("X-Domain", d)
 	}
-	c.injectClientIdentity(req, a)
-	c.injectDeviceToken(req, a)
+	c.injectClientIdentityAndDeviceToken(req, a)
 }
 
 // RefreshHeaders 刷新令牌的请求头（X-Refresh-Token 只允许出现在这里）。官方后台服务的 refreshSession

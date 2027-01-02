@@ -52,7 +52,7 @@
 推送的令牌**仅驻留网关进程内存、绝不写入磁盘**，也不受文件系统挂载或跨主机限制；删除账号时网关会自动清理该账号对应的内存推送令牌。
 
 - **鉴权方式**：与全部管理面板接口一致，使用网关管理员密钥（`api_key`）通过请求头 `Authorization: Bearer <api_key>` 鉴权（客户端密钥无权调用）。
-- **请求限制**：单次请求体上限 128 KiB；`token` 最长 64 KiB（65536 字节）且不得含控制字符；`ttl_seconds` 可选，范围 `0`～`86400`（24 小时），省略或为 `0` 表示不设硬过期（超过 5 分钟未更新或 `v3:` 令牌签发已超 5 分钟时在状态接口标记 `stale: true`）；`platform` 可选（`"windows"` 或 `"macos"`，兼容 `win`/`win32` 与 `mac`/`darwin`），也可改由可选请求头 `X-Device-Platform` 声明（JSON 字段优先于请求头），传入后网关自动让命中该令牌的账号切换对应 OS 设备画像（均留空则沿用全局 `upstream.device_platform`）；按号推送最多同时保留 `2048` 个 UID。
+- **请求限制**：单次请求体上限 128 KiB；`token` 最长 64 KiB（65536 字节）且不得含控制字符；`ttl_seconds` 可选，范围 `0`～`86400`（24 小时），省略或为 `0` 表示不设硬过期（超过 5 分钟未更新或 `v3:` 令牌签发已超 5 分钟时在状态接口标记 `stale: true`）；`platform` 可选（`"windows"` 或 `"macos"`，兼容 `win`/`win32` 与 `mac`/`darwin`），也可改由可选请求头 `X-Device-Platform` 声明（JSON 字段优先于请求头），并支持附带**可选实机设备画像覆盖字段**（详见下文[实机设备画像覆盖](#四可选同步本机实机设备画像与真实-x-device-token-对齐)）；按号推送最多同时保留 `2048` 个 UID。
 
 #### 1) 推送全局令牌
 
@@ -95,7 +95,7 @@ curl -fsS -X POST "http://127.0.0.1:7863/panel/api/device_token/refresh" \
 
 ```json
 {
-  "mode": "push_global",
+  "mode": "push_per_account",
   "source": "push",
   "ready": true,
   "stale": false,
@@ -103,9 +103,15 @@ curl -fsS -X POST "http://127.0.0.1:7863/panel/api/device_token/refresh" \
   "token_len": 1064,
   "platform": "windows",
   "effective_platform": "windows",
+  "device_profile_overridden": true,
+  "device_id_prefix": "11223344…",
+  "device_name": "DESKTOP-WORK01",
+  "platform_version": "windows/11",
+  "arch": "x64",
   "issued_at": "2026-12-27T00:59:58Z",
   "updated_at": "2026-12-27T01:00:00Z",
-  "expires_at": "2026-12-27T01:10:00Z"
+  "expires_at": "2026-12-27T01:10:00Z",
+  "active_accounts": 1
 }
 ```
 
@@ -149,7 +155,7 @@ curl -fsS -X DELETE "http://127.0.0.1:7863/panel/api/accounts/<uid>/device_token
 ```
 
 - **严格隔离**：对已知 `uid` 的账号，网关只查找 `<dir>/<uid>.txt`（兼容 `<dir>/<uid>.json` 与无后缀 `<dir>/<uid>`）；文件不存在、为空或格式非法时**直接返回空（不发送 `X-Device-Token`）**，**绝不回退**到 `default.txt`、其他账号文件、全局推送或静态配置。
-- **支持纯文本与 JSON 两种内容格式**：既可直接写入单行 `v3:...` 原文，也可写入 `{"token":"v3:...","platform":"windows"}`（`platform` 可选 `"windows"` 或 `"macos"`，写入后网关按该账号自动切到对应 OS 设备画像）。
+- **支持纯文本与 JSON 两种内容格式**：既可直接写入单行 `v3:...` 原文，也可写入 JSON 对象 `{"token":"v3:...","platform":"windows","device_id":"...","device_name":"...","platform_version":"windows/11"}`（同时兼容嵌套 `"device": {...}`，全部实机画像字段均可选）。
 - **文件过滤**：目录统计与校验自动忽略隐藏文件（以 `.` 开头）、子目录、`.tmp` 临时文件与非标准文件名。
 - **原子更新写法**：外部写入文件时请始终「先写同目录临时文件 → 再 `mv` 原子替换」，避免网关在 5 秒热读窗口恰好读到半截内容：
 
@@ -212,7 +218,113 @@ CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE=/path/to/device_token.txt ./login.sh
 
 ---
 
-## 四、解析优先级与发送范围
+## 四、可选：同步本机实机设备画像（与真实 `X-Device-Token` 对齐）
+
+当外部供票来自真实电脑时，`X-Device-Token` 载荷内部会携带该实机的系统与硬件特征。若只推送 `token`，网关的 `X-Device-Id` / `X-Channel-Device-Id` / `X-Device-Name` / `X-Client-Platform-Version`、`X-Stainless-OS/Arch` 以及 `/v2/report` 硬件遥测仍会使用模拟派生值。
+
+本网关在**面板推送 API**（`PUT /panel/api/device_token`、`PUT /panel/api/accounts/{uid}/device_token`）、**单文件 / 按号目录 JSON** 以及 **登录环境变量 JSON** 中统一支持以下**全部可选**的实机设备画像覆盖字段（同时兼容顶层平铺字段与嵌套 `"device": {...}` 对象；顶层非零字段优先）：
+
+| 字段 | 覆盖目标 | 格式与校验规则 |
+|---|---|---|
+| `platform` | `X-Client-Platform`、OS 基准与官网网页 UA 平台 | `macos` / `windows`（兼容 `mac`/`darwin`、`win`/`win32`）；省略时可由 `platform_version` 前缀自动反推 |
+| `device_id` | `X-Device-Id`、默认 `X-Channel-Device-Id`、默认 `/v2/report` `machineId` | 8～64 位 `[A-Za-z0-9-]`，网关统一转小写；派生 `machineId` 时按平台规则（macOS 大写 UUID、Windows 小写 UUID） |
+| `channel_device_id` | `X-Channel-Device-Id`（可选单独覆盖） | 8～64 位 `[A-Za-z0-9-]`，留空默认与 `device_id` 相同 |
+| `machine_id` | `/v2/report` `machineId`（可选单独覆盖） | 8～64 位 `[A-Za-z0-9-]`（保留大小写），留空按 `device_id` + 平台自动派生 |
+| `device_name` | `X-Device-Name`（网关出站统一按官方规则 URL 编码） | 填原始主机名（≤ 64 字符，拒绝换行/控制字符） |
+| `platform_version` | `X-Client-Platform-Version` | 支持 `"15.6"` / `"11"` 或带前缀 `"macos/15.6"` / `"windows/11"`；若带前缀且与 `platform` 冲突直接返回 `400` |
+| `arch` | `X-Stainless-Arch`、`/v2/report` `arch` | `arm64` / `x64`（兼容 `aarch64` → `arm64`、`x86_64`/`amd64` → `x64`） |
+| `os_version` | `/v2/report` `osVersion` | 如 macOS Darwin 内核版 `"24.6.0"`、Windows `"10.0.26100"`（≤ 32 字符） |
+| `cpu_model` | `/v2/report` `cpuModel` | 如 `"13th Gen Intel(R) Core(TM) i7-13700K"`、`"Apple M4 Pro"`（≤ 128 字符，拒绝控制字符） |
+| `cpu_cores` | `/v2/report` `cpuCores` | 逻辑线程数，整数 `1`～`256` |
+| `memory_gb` | `/v2/report` `memorySize` | 内存容量（GB），整数 `1`～`2048` |
+
+### 1. 行为边界与回退语义
+
+- **部分覆盖保持同平台连贯**：只传部分字段（如只传 `platform_version: "windows/11"` 与 `device_name`）时，未填的硬件字段会按生效平台自动确定性派生，绝不跨平台混拼（例如不会出现 Windows 配 Apple CPU）。
+- **与外部令牌同生命周期、绝不写脏磁盘**：实机覆盖仅在对应外部 `X-Device-Token` 有效期间生效；一旦推送 TTL 到期、手动 `DELETE` 或命中 `upstream.device_token_max_age` 超期停发，网关立即平滑回退至账号原有持久化 `device_id` 与默认派生画像，不会把运行期推送写进磁盘凭证。
+- **登录落盘策略**：
+  - 发起 `/v2/plugin/auth/state` 时，出站头始终对齐当前命中的实机覆盖；
+  - 落盘 `auths/workbuddy-<uid>.json` 时，**首次新增账号**与**按号独立供票重登**会同步记录该实机 `device_id`，而**已有老号仅命中全局共享推送重登**时保留老号磁盘上原有 `device_id`，避免把多个老号的持久化设备标识洗成同一个。
+- **多号隔离提醒**：单号/单机部署可以在全局推送中附带 `device_id`；若号池包含多个账号，**请勿在全局推送或单文件中填入固定 `device_id`**（网关状态接口也会给出 `hint` 提醒），否则所有账号对外会表现成同一台机器，多号场景请使用**按号推送**或**按号目录**。
+- **脱敏回显**：状态接口绝不返回完整 `device_id` 原文，仅返回脱敏前缀 `device_id_prefix`（如 `11223344…`）与 `device_profile_overridden`、`device_name`、`platform_version`、`arch` 摘要。
+
+### 2. 推送示例（顶层平铺 / 嵌套 `device` 均支持）
+
+```bash
+curl -fsS -X PUT "http://127.0.0.1:7863/panel/api/accounts/<uid>/device_token" \
+  -H "Authorization: Bearer <你的api_key>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "token": "<该账号对应的外部设备令牌>",
+    "ttl_seconds": 600,
+    "platform": "windows",
+    "device_id": "11223344-5566-4777-8888-99aabbccddee",
+    "device_name": "DESKTOP-WORK01",
+    "platform_version": "windows/11",
+    "arch": "x64",
+    "os_version": "10.0.26100",
+    "cpu_model": "13th Gen Intel(R) Core(TM) i7-13700K",
+    "cpu_cores": 24,
+    "memory_gb": 32
+  }'
+```
+
+### 3. 本机标准系统信息只读采集示例（中立脚本）
+
+以下脚本仅调用操作系统内置标准命令读取本机基础软硬件信息并输出 JSON 片段（不触碰任何第三方软件或闭源组件），可与你自己的供票流程合并使用：
+
+**Windows（PowerShell）**：
+
+```powershell
+$reg = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid
+$os  = Get-CimInstance Win32_OperatingSystem
+$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+$cs  = Get-CimInstance Win32_ComputerSystem
+$build = [int]$os.BuildNumber
+$winVer = if ($build -ge 22000) { '11' } else { '10' }
+$arch = switch ($env:PROCESSOR_ARCHITECTURE.ToLower()) { 'arm64' { 'arm64' } default { 'x64' } }
+
+[ordered]@{
+  platform         = 'windows'
+  device_id        = $reg.MachineGuid.ToLower()
+  device_name      = $env:COMPUTERNAME
+  platform_version = "windows/$winVer"
+  arch             = $arch
+  os_version       = $os.Version
+  cpu_model        = $cpu.Name.Trim()
+  cpu_cores        = [int]$cs.NumberOfLogicalProcessors
+  memory_gb        = [int][Math]::Round($cs.TotalPhysicalMemory / 1GB)
+} | ConvertTo-Json
+```
+
+**macOS（zsh / bash）**：
+
+```bash
+UUID=$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/{print tolower($4)}')
+NAME=$(scutil --get ComputerName 2>/dev/null || hostname -s)
+PVER=$(sw_vers -productVersion)
+KVER=$(uname -r)
+ARCH=$(uname -m); [ "$ARCH" = "x86_64" ] && ARCH="x64"
+CPU=$(sysctl -n machdep.cpu.brand_string)
+CORES=$(sysctl -n hw.logicalcpu)
+MEM_GB=$(awk -v b="$(sysctl -n hw.memsize)" 'BEGIN { printf "%d", (b / 1073741824) + 0.5 }')
+
+python3 -c 'import json,sys; print(json.dumps({
+  "platform": "macos",
+  "device_id": sys.argv[1],
+  "device_name": sys.argv[2],
+  "platform_version": "macos/" + sys.argv[3],
+  "arch": sys.argv[4],
+  "os_version": sys.argv[5],
+  "cpu_model": sys.argv[6],
+  "cpu_cores": int(sys.argv[7]),
+  "memory_gb": int(sys.argv[8]),
+}, ensure_ascii=False, indent=2))' "$UUID" "$NAME" "$PVER" "$ARCH" "$KVER" "$CPU" "$CORES" "$MEM_GB"
+```
+
+---
+
+## 五、解析优先级与发送范围
 
 ### 1. 解析优先级（高 → 低）
 
@@ -251,7 +363,7 @@ CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE=/path/to/device_token.txt ./login.sh
 
 ---
 
-## 五、面板自检与常见排查
+## 六、面板自检与常见排查
 
 管理面板提供三处脱敏状态核对入口（全程绝不暴露令牌完整原文）：
 

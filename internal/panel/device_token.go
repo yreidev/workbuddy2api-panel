@@ -20,7 +20,8 @@ const maxDeviceTokenPushBodyBytes = 128 << 10
 type deviceTokenPushReq struct {
 	Token      string `json:"token"`
 	TTLSeconds int    `json:"ttl_seconds"`
-	Platform   string `json:"platform"`
+	upstream.DeviceTokenProfile
+	Device *upstream.DeviceTokenProfile `json:"device,omitempty"`
 }
 
 // deviceTokenStatus 返回当前外部设备令牌（X-Device-Token）的脱敏状态快照，绝不暴露完整正文。
@@ -98,17 +99,21 @@ func (p *Panel) handleDeviceTokenPush(w http.ResponseWriter, r *http.Request, ui
 		writeErr(w, http.StatusBadRequest, "JSON 格式无效")
 		return
 	}
-	platform := strings.TrimSpace(req.Platform)
-	if platform == "" {
-		platform = strings.TrimSpace(r.Header.Get("X-Device-Platform"))
+	profile := req.DeviceTokenProfile
+	if req.Device != nil {
+		profile = upstream.MergeDeviceTokenProfile(*req.Device, req.DeviceTokenProfile)
+	}
+	if strings.TrimSpace(profile.Platform) == "" {
+		profile.Platform = strings.TrimSpace(r.Header.Get("X-Device-Platform"))
 	}
 	ttl := time.Duration(req.TTLSeconds) * time.Second
-	st, err := p.cfg.Upstream.SetPushedDeviceTokenWithPlatform(uid, req.Token, platform, ttl)
+	st, err := p.cfg.Upstream.SetPushedDeviceTokenWithProfile(uid, req.Token, profile, ttl)
 	if err != nil {
 		if errors.Is(err, upstream.ErrDeviceTokenInvalid) ||
 			errors.Is(err, upstream.ErrDeviceTokenUIDInvalid) ||
 			errors.Is(err, upstream.ErrDeviceTokenTTLInvalid) ||
-			errors.Is(err, upstream.ErrDeviceTokenPlatformInvalid) {
+			errors.Is(err, upstream.ErrDeviceTokenPlatformInvalid) ||
+			errors.Is(err, upstream.ErrDeviceTokenProfileInvalid) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}

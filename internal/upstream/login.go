@@ -235,8 +235,8 @@ func (c *Client) loginHeaders(req *http.Request, realm string, kind loginKind, t
 	if ua := c.daemonUserAgent(realmAuth); ua != "" {
 		req.Header.Set("User-Agent", ua)
 	}
-	devTok, devPlat := c.loginDeviceTokenWithMeta(realm, tr.UID)
-	loginPlat := devPlat
+	devTok, devProf, _ := c.loginDeviceTokenWithProfile(realm, tr.UID)
+	loginPlat := devProf.Platform
 	if loginPlat == "" {
 		loginPlat = c.devicePlatformValue()
 	}
@@ -255,9 +255,19 @@ func (c *Client) loginHeaders(req *http.Request, realm string, kind loginKind, t
 		req.Header.Set("X-Custom-Channel-Id", "unknown")
 		if c.attributionClientName() != "SaaS" {
 			devID := loginDeviceID(tr)
+			if devTok != "" && devProf.DeviceID != "" {
+				devID = devProf.DeviceID
+			}
+			chanDevID := devID
+			if devTok != "" && devProf.ChannelDeviceID != "" {
+				chanDevID = devProf.ChannelDeviceID
+			}
 			prof := deviceProfileForSeedPlatform(devID, loginPlat)
+			if devTok != "" {
+				prof = applyProfileOverride(prof, devProf)
+			}
 			req.Header.Set("X-Device-Id", devID)
-			req.Header.Set("X-Channel-Device-Id", devID)
+			req.Header.Set("X-Channel-Device-Id", chanDevID)
 			if name := encodeDeviceNameHeader(prof.DeviceName); name != "" {
 				req.Header.Set("X-Device-Name", name)
 			}
@@ -459,6 +469,15 @@ func (c *Client) LoginAuthStateForAccount(realm, proxy, deviceID, uid string) (L
 	} else {
 		tr.DeviceID = loginDeviceID(tr)
 	}
+	if devTok, devProf, perAccount := c.loginDeviceTokenWithProfile(realm, tr.UID); devTok != "" && devProf.DeviceID != "" {
+		if tr.UID == "" || perAccount {
+			tr.DeviceID = devProf.DeviceID
+			tr.DeviceIDFromGlobalOverride = !perAccount
+		} else {
+			// 老号重登且命中全局共享 device_id：auth/state 实时头仍跟随外部令牌，但保留原账号落盘 device_id。
+			tr.DeviceIDFromGlobalOverride = true
+		}
+	}
 	code, msg, data, status, err := c.loginDo(http.MethodPost,
 		base+"/v2/plugin/auth/state?platform="+platform, realm, loginKindState, LoginToken{}, tr)
 	if err != nil {
@@ -570,6 +589,20 @@ func (c *Client) LoginFetchAccount(realm, state string, tok LoginToken, tr Login
 // LoginDeviceID 返回本次登录链路使用的稳定设备标识，供调用方随账号凭证落盘（device_id）。
 func LoginDeviceID(tr LoginTrace) string {
 	return loginDeviceID(tr)
+}
+
+// LoginDeviceIDForSave 返回登录落盘时应写入账号凭证的 device_id：
+// 已有老号若本次仅命中了全局共享供票覆盖，保留其原有磁盘 device_id（运行时仍跟随实时供票）；
+// 首次添加新号或按号独立供票重登则写入本次登录链路对应的 device_id。
+func LoginDeviceIDForSave(tr LoginTrace, existing bool, prevDeviceID string) string {
+	prev := strings.ToLower(strings.TrimSpace(prevDeviceID))
+	if existing && isValidDeviceID(prev) && tr.DeviceIDFromGlobalOverride {
+		return prev
+	}
+	if id := loginDeviceID(tr); id != "" {
+		return id
+	}
+	return prev
 }
 
 // loginDeviceID 为桌面端 5.13.x 起两域 /v2/plugin/auth/state 生成小写 UUID v4 形状的设备标识

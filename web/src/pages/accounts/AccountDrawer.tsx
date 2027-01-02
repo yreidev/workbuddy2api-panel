@@ -16,7 +16,7 @@ import { acct, del, errorMessage, post } from '../../lib/api'
 import { chargeText } from '../../lib/billing'
 import { copyText } from '../../lib/clipboard'
 import {
-  devicePlatformLabel, deviceTokenBadge, deviceTokenModeLabel, deviceTokenPushCurl, needsDevicePlatformHint,
+  devicePlatformLabel, deviceProfileSummary, deviceTokenBadge, deviceTokenModeLabel, deviceTokenPushCurl, needsDevicePlatformHint,
 } from '../../lib/deviceToken'
 import { ago, dateTime, formatLatency, formatRate, formatTokenCount, fmtTok, isZeroTime, timeMs, untilBeijingDay } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
@@ -444,6 +444,7 @@ function AccountDeviceTokenSection({ a, now }: { a: Account; now: number }) {
 
   const badge = data ? deviceTokenBadge(data, 'account') : null
   const platformText = data ? devicePlatformLabel(data) : ''
+  const profileSummary = data ? deviceProfileSummary(data) : ''
   const showPlatformHint = data ? needsDevicePlatformHint(data) : false
   const issuedMs = timeMs(data?.issued_at)
   const updatedMs = timeMs(data?.updated_at)
@@ -478,6 +479,11 @@ function AccountDeviceTokenSection({ a, now }: { a: Account; now: number }) {
           {platformText && (
             <Row label="设备画像">
               <span className="text-xs">{platformText}</span>
+            </Row>
+          )}
+          {profileSummary && (
+            <Row label="实机覆盖">
+              <span className="break-all font-mono text-xs">{profileSummary}</span>
             </Row>
           )}
           {issuedMs != null && !isZeroTime(data.issued_at) && (

@@ -18,7 +18,10 @@ package upstream
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 )
@@ -28,7 +31,313 @@ const (
 	DevicePlatformMacOS = "macos"
 	// DevicePlatformWindows Windows x64 设备画像（win32 / x64），适配 Windows / Linux Wine 外部供票。
 	DevicePlatformWindows = "windows"
+
+	maxDeviceProfileVersionLen  = 24
+	maxDeviceProfileOSVerLen    = 32
+	maxDeviceProfileCPUModelLen = 128
+	maxDeviceProfileCPUCores    = 256
+	maxDeviceProfileMemoryGB    = 2048
 )
+
+// ErrDeviceTokenProfileInvalid 表示外部设备令牌附带的实机设备画像字段非法（格式、范围或平台冲突）。
+var ErrDeviceTokenProfileInvalid = errors.New("device token profile invalid")
+
+// DeviceTokenProfile 外部 X-Device-Token 可选附带的实机设备画像覆盖项（全部字段均可选）。
+// 仅在对应外部令牌有效时生效；未填字段继续按生效平台确定性派生，绝不跨平台混拼。
+type DeviceTokenProfile struct {
+	Platform        string `json:"platform,omitempty"`          // "macos" 或 "windows"（X-Client-Platform）
+	DeviceID        string `json:"device_id,omitempty"`         // X-Device-Id（8..64 位小写 [a-z0-9-]，输入自动转小写）
+	ChannelDeviceID string `json:"channel_device_id,omitempty"` // 可选覆盖 X-Channel-Device-Id（留空跟随 device_id）
+	MachineID       string `json:"machine_id,omitempty"`        // 可选覆盖 /v2/report machineId（留空按 device_id + 平台派生）
+	DeviceName      string `json:"device_name,omitempty"`       // X-Device-Name 原文（出站经 encodeDeviceNameHeader 编码）
+	PlatformVersion string `json:"platform_version,omitempty"`  // X-Client-Platform-Version（支持 "15.6"/"11" 或 "macos/15.6"/"windows/11"）
+	Arch            string `json:"arch,omitempty"`              // "arm64" 或 "x64"（兼容 aarch64 / x86_64 / amd64）
+	OSVersion       string `json:"os_version,omitempty"`        // /v2/report osVersion（如 macOS "24.6.0"、Windows "10.0.26100"）
+	CPUModel        string `json:"cpu_model,omitempty"`         // /v2/report cpuModel
+	CPUCores        int    `json:"cpu_cores,omitempty"`         // /v2/report cpuCores（1..256）
+	MemoryGB        int    `json:"memory_gb,omitempty"`         // /v2/report memorySize（GB，1..2048）
+}
+
+// HasOverride 报告是否包含除 platform 之外的任意实机设备画像覆盖字段。
+func (p DeviceTokenProfile) HasOverride() bool {
+	return p.DeviceID != "" ||
+		p.ChannelDeviceID != "" ||
+		p.MachineID != "" ||
+		p.DeviceName != "" ||
+		p.PlatformVersion != "" ||
+		p.Arch != "" ||
+		p.OSVersion != "" ||
+		p.CPUModel != "" ||
+		p.CPUCores > 0 ||
+		p.MemoryGB > 0
+}
+
+// HasStableDeviceID 报告是否显式覆盖了设备唯一标识（用于提示全局多号风险）。
+func (p DeviceTokenProfile) HasStableDeviceID() bool {
+	return p.DeviceID != "" || p.ChannelDeviceID != "" || p.MachineID != ""
+}
+
+// MergeDeviceTokenProfile 合并嵌套 device 对象与顶层平铺字段，顶层非零字段优先生效。
+func MergeDeviceTokenProfile(nested, top DeviceTokenProfile) DeviceTokenProfile {
+	out := nested
+	if strings.TrimSpace(top.Platform) != "" {
+		out.Platform = top.Platform
+	}
+	if strings.TrimSpace(top.DeviceID) != "" {
+		out.DeviceID = top.DeviceID
+	}
+	if strings.TrimSpace(top.ChannelDeviceID) != "" {
+		out.ChannelDeviceID = top.ChannelDeviceID
+	}
+	if strings.TrimSpace(top.MachineID) != "" {
+		out.MachineID = top.MachineID
+	}
+	if strings.TrimSpace(top.DeviceName) != "" {
+		out.DeviceName = top.DeviceName
+	}
+	if strings.TrimSpace(top.PlatformVersion) != "" {
+		out.PlatformVersion = top.PlatformVersion
+	}
+	if strings.TrimSpace(top.Arch) != "" {
+		out.Arch = top.Arch
+	}
+	if strings.TrimSpace(top.OSVersion) != "" {
+		out.OSVersion = top.OSVersion
+	}
+	if strings.TrimSpace(top.CPUModel) != "" {
+		out.CPUModel = top.CPUModel
+	}
+	if top.CPUCores != 0 {
+		out.CPUCores = top.CPUCores
+	}
+	if top.MemoryGB != 0 {
+		out.MemoryGB = top.MemoryGB
+	}
+	return out
+}
+
+func hasControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func isValidVersionToken(s string, maxLen int) bool {
+	if s == "" || len(s) > maxLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		ok := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidMachineID(id string) bool {
+	if len(id) < 8 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		ch := id[i]
+		ok := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9') || ch == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// NormalizeDeviceArch 校验并规整 CPU 架构（空串返回 ("", true)；支持 arm64/aarch64 与 x64/x86_64/amd64）。
+func NormalizeDeviceArch(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", true
+	case "arm64", "aarch64":
+		return "arm64", true
+	case "x64", "x86_64", "amd64":
+		return "x64", true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeDeviceTokenProfile 严格校验并规整外部供票附带的实机设备画像覆盖字段，防止请求头注入与跨平台冲突。
+func NormalizeDeviceTokenProfile(in DeviceTokenProfile) (DeviceTokenProfile, error) {
+	var out DeviceTokenProfile
+
+	plat, ok := NormalizeDevicePlatform(in.Platform)
+	if !ok {
+		return DeviceTokenProfile{}, fmt.Errorf("%w: platform 仅允许 macos 或 windows", ErrDeviceTokenPlatformInvalid)
+	}
+	out.Platform = plat
+
+	if rawPV := strings.TrimSpace(in.PlatformVersion); rawPV != "" {
+		if hasControlChar(rawPV) {
+			return DeviceTokenProfile{}, fmt.Errorf("%w: platform_version 不能包含控制字符", ErrDeviceTokenProfileInvalid)
+		}
+		if prefix, ver, hasSlash := strings.Cut(rawPV, "/"); hasSlash {
+			pvPlat, pOK := NormalizeDevicePlatform(prefix)
+			if !pOK || pvPlat == "" {
+				return DeviceTokenProfile{}, fmt.Errorf("%w: platform_version 平台前缀仅允许 macos 或 windows", ErrDeviceTokenProfileInvalid)
+			}
+			if out.Platform != "" && out.Platform != pvPlat {
+				return DeviceTokenProfile{}, fmt.Errorf("%w: platform_version 平台前缀 %q 与 platform %q 不一致", ErrDeviceTokenProfileInvalid, pvPlat, out.Platform)
+			}
+			if out.Platform == "" {
+				out.Platform = pvPlat
+			}
+			if !isValidVersionToken(ver, maxDeviceProfileVersionLen) {
+				return DeviceTokenProfile{}, fmt.Errorf("%w: platform_version 版本段格式非法", ErrDeviceTokenProfileInvalid)
+			}
+			out.PlatformVersion = ver
+		} else {
+			if !isValidVersionToken(rawPV, maxDeviceProfileVersionLen) {
+				return DeviceTokenProfile{}, fmt.Errorf("%w: platform_version 格式非法（仅允许字母、数字、点、连字符与下划线）", ErrDeviceTokenProfileInvalid)
+			}
+			out.PlatformVersion = rawPV
+		}
+	}
+
+	if rawID := strings.TrimSpace(in.DeviceID); rawID != "" {
+		id := strings.ToLower(rawID)
+		if !isValidDeviceID(id) {
+			return DeviceTokenProfile{}, fmt.Errorf("%w: device_id 须为 8～64 位字母、数字或连字符", ErrDeviceTokenProfileInvalid)
+		}
+		out.DeviceID = id
+	}
+
+	if rawChanID := strings.TrimSpace(in.ChannelDeviceID); rawChanID != "" {
+		id := strings.ToLower(rawChanID)
+		if !isValidDeviceID(id) {
+			return DeviceTokenProfile{}, fmt.Errorf("%w: channel_device_id 须为 8～64 位字母、数字或连字符", ErrDeviceTokenProfileInvalid)
+		}
+		out.ChannelDeviceID = id
+	}
+
+	if rawMID := strings.TrimSpace(in.MachineID); rawMID != "" {
+		if !isValidMachineID(rawMID) {
+			return DeviceTokenProfile{}, fmt.Errorf("%w: machine_id 须为 8～64 位字母、数字或连字符", ErrDeviceTokenProfileInvalid)
+		}
+		out.MachineID = rawMID
+	}
+
+	if rawName := strings.TrimSpace(in.DeviceName); rawName != "" {
+		if hasControlChar(rawName) {
+			return DeviceTokenProfile{}, fmt.Errorf("%w: device_name 不能包含换行或控制字符", ErrDeviceTokenProfileInvalid)
+		}
+		if utf8.RuneCountInString(rawName) > maxLoginDeviceNameLn {
+			return DeviceTokenProfile{}, fmt.Errorf("%w: device_name 不能超过 %d 个字符", ErrDeviceTokenProfileInvalid, maxLoginDeviceNameLn)
+		}
+		out.DeviceName = rawName
+	}
+
+	arch, aOK := NormalizeDeviceArch(in.Arch)
+	if !aOK {
+		return DeviceTokenProfile{}, fmt.Errorf("%w: arch 仅允许 arm64 或 x64", ErrDeviceTokenProfileInvalid)
+	}
+	out.Arch = arch
+
+	if rawOSVer := strings.TrimSpace(in.OSVersion); rawOSVer != "" {
+		if !isValidVersionToken(rawOSVer, maxDeviceProfileOSVerLen) {
+			return DeviceTokenProfile{}, fmt.Errorf("%w: os_version 格式非法", ErrDeviceTokenProfileInvalid)
+		}
+		out.OSVersion = rawOSVer
+	}
+
+	if rawCPU := strings.TrimSpace(in.CPUModel); rawCPU != "" {
+		if hasControlChar(rawCPU) {
+			return DeviceTokenProfile{}, fmt.Errorf("%w: cpu_model 不能包含换行或控制字符", ErrDeviceTokenProfileInvalid)
+		}
+		if utf8.RuneCountInString(rawCPU) > maxDeviceProfileCPUModelLen {
+			return DeviceTokenProfile{}, fmt.Errorf("%w: cpu_model 不能超过 %d 个字符", ErrDeviceTokenProfileInvalid, maxDeviceProfileCPUModelLen)
+		}
+		out.CPUModel = rawCPU
+	}
+
+	if in.CPUCores < 0 || in.CPUCores > maxDeviceProfileCPUCores {
+		return DeviceTokenProfile{}, fmt.Errorf("%w: cpu_cores 必须在 1 到 %d 之间", ErrDeviceTokenProfileInvalid, maxDeviceProfileCPUCores)
+	}
+	out.CPUCores = in.CPUCores
+
+	if in.MemoryGB < 0 || in.MemoryGB > maxDeviceProfileMemoryGB {
+		return DeviceTokenProfile{}, fmt.Errorf("%w: memory_gb 必须在 1 到 %d 之间", ErrDeviceTokenProfileInvalid, maxDeviceProfileMemoryGB)
+	}
+	out.MemoryGB = in.MemoryGB
+
+	return out, nil
+}
+
+// maskDeviceIDPrefix 返回脱敏后的设备标识前缀，确保不暴露完整实机 ID。
+func maskDeviceIDPrefix(id string) string {
+	if id == "" {
+		return ""
+	}
+	if len(id) > 12 {
+		return id[:8] + "…"
+	}
+	if len(id) > 4 {
+		return id[:4] + "…"
+	}
+	return "***"
+}
+
+// applyProfileOverride 将外部供票附带的实机画像非空字段叠加到基础派生画像之上。
+func applyProfileOverride(base macDeviceProfile, ov DeviceTokenProfile) macDeviceProfile {
+	if ov.DeviceName != "" {
+		base.DeviceName = ov.DeviceName
+	}
+	if ov.PlatformVersion != "" {
+		base.OSProductVersion = ov.PlatformVersion
+	}
+	if ov.Arch != "" {
+		base.NodeArch = ov.Arch
+	}
+	if ov.OSVersion != "" {
+		base.DarwinRelease = ov.OSVersion
+	}
+	if ov.CPUModel != "" {
+		base.CPUModel = ov.CPUModel
+	}
+	if ov.CPUCores > 0 {
+		base.CPUCores = ov.CPUCores
+	}
+	if ov.MemoryGB > 0 {
+		base.MemoryGB = ov.MemoryGB
+	}
+	return base
+}
+
+func machineIDFromDeviceIDForPlatform(devID, platform string) string {
+	id := strings.ToLower(strings.TrimSpace(devID))
+	if id == "" {
+		return ""
+	}
+	if platform == DevicePlatformWindows {
+		return id
+	}
+	if uuid36Re.MatchString(id) {
+		return strings.ToUpper(id)
+	}
+	return id
+}
+
+// resolvedDeviceIdentity 单次原子解析出的账号生效设备标识与软硬件画像。
+// 同时返回生效的 X-Device-Token 与各项派生/覆盖后的设备字段，保证同一请求内的头与遥测严格同源。
+type resolvedDeviceIdentity struct {
+	Token           string
+	DeviceID        string // X-Device-Id（小写）
+	ChannelDeviceID string // X-Channel-Device-Id（小写，默认等于 DeviceID）
+	MachineID       string // /v2/report machineId（macOS 默认大写 UUID，Windows 默认小写 UUID）
+	Profile         macDeviceProfile
+}
 
 // NormalizeDevicePlatform 校验并规整设备平台取值：
 // 空串返回 ("", true) 表示沿用默认/未声明；支持 macos/mac/darwin 与 windows/win/win32；其余非法返回 false。
@@ -300,18 +609,55 @@ func (c *Client) devicePlatformValue() string {
 }
 
 // effectiveDevicePlatform 解析账号 a 当前生效的设备画像平台：
-// 若该账号命中的外部 X-Device-Token 显式声明了 platform（推送字段或 JSON 文件），自动跟随该平台；
+// 若该账号命中的外部 X-Device-Token 显式声明了 platform（或由 platform_version 推断），自动跟随该平台；
 // 否则回落全局配置 upstream.device_platform（默认 macos）。
 func (c *Client) effectiveDevicePlatform(a *auth.Auth) string {
 	if c != nil {
-		if tok, plat := c.resolveDeviceTokenWithMeta(a); tok != "" && plat != "" {
-			return plat
+		if tok, ov, _ := c.resolveDeviceTokenWithProfile(a); tok != "" && ov.Platform != "" {
+			return ov.Platform
 		}
 	}
 	return c.devicePlatformValue()
 }
 
-// accountDeviceProfile 返回账号 a 在当前客户端配置与供票平台下生效的确定性硬件画像。
-func (c *Client) accountDeviceProfile(a *auth.Auth) macDeviceProfile {
-	return deviceProfileForSeedPlatform(AccountDeviceID(a), c.effectiveDevicePlatform(a))
+// resolveAccountDeviceIdentity 原子解析账号 a 当前生效的外部令牌、设备标识与软硬件画像：
+// 外部令牌有效时按其附带的 DeviceTokenProfile 叠加实机覆盖项；令牌过期、清除或未配置时自动回退至账号既有持久化/派生画像。
+func (c *Client) resolveAccountDeviceIdentity(a *auth.Auth) resolvedDeviceIdentity {
+	var tok string
+	var ov DeviceTokenProfile
+	if c != nil {
+		tok, ov, _ = c.resolveDeviceTokenWithProfile(a)
+	}
+	plat := c.devicePlatformValue()
+	if tok != "" && ov.Platform != "" {
+		plat = ov.Platform
+	}
+	devID := AccountDeviceID(a)
+	if tok != "" && ov.DeviceID != "" {
+		devID = ov.DeviceID
+	}
+	chanDevID := devID
+	if tok != "" && ov.ChannelDeviceID != "" {
+		chanDevID = ov.ChannelDeviceID
+	}
+	var machineID string
+	switch {
+	case tok != "" && ov.MachineID != "":
+		machineID = ov.MachineID
+	case tok != "" && ov.DeviceID != "":
+		machineID = machineIDFromDeviceIDForPlatform(ov.DeviceID, plat)
+	default:
+		machineID = desktopMachineIDForPlatform(a, plat)
+	}
+	prof := deviceProfileForSeedPlatform(devID, plat)
+	if tok != "" {
+		prof = applyProfileOverride(prof, ov)
+	}
+	return resolvedDeviceIdentity{
+		Token:           tok,
+		DeviceID:        devID,
+		ChannelDeviceID: chanDevID,
+		MachineID:       machineID,
+		Profile:         prof,
+	}
 }

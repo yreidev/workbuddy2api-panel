@@ -11,8 +11,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { del, errorMessage, post } from '../../lib/api'
 import { copyText } from '../../lib/clipboard'
 import {
-  DEVICE_TOKEN_DOC_URL, devicePlatformLabel, deviceTokenBadge, deviceTokenModeLabel,
-  deviceTokenPushCurl, needsDevicePlatformHint,
+  DEVICE_TOKEN_DOC_URL, devicePlatformLabel, deviceProfileSummary, deviceTokenBadge,
+  deviceTokenModeLabel, deviceTokenPushCurl, needsDevicePlatformHint,
 } from '../../lib/deviceToken'
 import { ago, dateTime, isZeroTime, timeMs } from '../../lib/format'
 import { toastError } from '../../lib/hooks'
@@ -69,6 +69,7 @@ export function DeviceTokenCard({ active }: { active: boolean }) {
 
   const badge = data ? deviceTokenBadge(data, 'global') : null
   const platformText = data ? devicePlatformLabel(data) : ''
+  const profileSummary = data ? deviceProfileSummary(data) : ''
   const showPlatformHint = data ? needsDevicePlatformHint(data) : false
   const issuedMs = timeMs(data?.issued_at)
   const updatedMs = timeMs(data?.updated_at)
@@ -172,14 +173,19 @@ export function DeviceTokenCard({ active }: { active: boolean }) {
               </div>
             </dl>
 
-            {platformText && (
+            {(platformText || profileSummary) && (
               <div className="flex flex-col gap-1 text-xs text-muted">
-                <p>
-                  当前出站设备画像：<span className="font-medium text-foreground">{platformText}</span>
-                </p>
+                {platformText && (
+                  <p>
+                    当前出站设备画像：<span className="font-medium text-foreground">{platformText}</span>
+                    {profileSummary && (
+                      <span className="ml-2 font-mono text-muted">{profileSummary}</span>
+                    )}
+                  </p>
+                )}
                 {showPlatformHint && (
                   <p>
-                    若外部供票来自 Windows 或 Linux Wine，请在下方「出站请求 → 默认出站设备画像」切为 Windows x64，或在推送请求（JSON <span className="font-mono">platform</span> / 请求头 <span className="font-mono">X-Device-Platform</span>）与 JSON 令牌文件中声明 <span className="font-mono">"platform": "windows"</span>。
+                    若外部供票来自 Windows 或 Linux Wine，请在下方「出站请求 → 默认出站设备画像」切为 Windows x64，或在推送请求（JSON <span className="font-mono">platform</span> / 请求头 <span className="font-mono">X-Device-Platform</span>）与 JSON 令牌文件中声明 <span className="font-mono">"platform": "windows"</span>，亦可一并附带实机 <span className="font-mono">device_id</span> / <span className="font-mono">device_name</span> / <span className="font-mono">platform_version</span> 等覆盖字段。
                   </p>
                 )}
               </div>
@@ -210,7 +216,7 @@ export function DeviceTokenCard({ active }: { active: boolean }) {
             )}
 
             {data.hint && (
-              <Alert status={data.expired ? 'danger' : data.ready ? 'accent' : badge?.color === 'warning' ? 'warning' : 'accent'}>
+              <Alert status={data.expired ? 'danger' : data.hint.includes('设备隔离') ? 'warning' : data.ready ? 'accent' : badge?.color === 'warning' ? 'warning' : 'accent'}>
                 <Alert.Indicator />
                 <Alert.Content>
                   <Alert.Description className="break-words text-xs">{data.hint}</Alert.Description>

@@ -788,8 +788,8 @@ func TestLoginDeviceTokenStrictIsolationAndEnvExpiry(t *testing.T) {
 		t.Fatalf("无 uid 登录应读取 default.txt，got %q", got)
 	}
 	// 2. 已知 UID 命中自身 JSON 文件并带出平台声明。
-	if got, plat := c.loginDeviceTokenWithMeta("cn", "u-fresh"); got != freshV3 || plat != DevicePlatformWindows {
-		t.Fatalf("u-fresh 应命中目录 JSON 与 windows 平台，got (%q, %q)", got, plat)
+	if got, prof, perAcct := c.loginDeviceTokenWithProfile("cn", "u-fresh"); got != freshV3 || prof.Platform != DevicePlatformWindows || !perAcct {
+		t.Fatalf("u-fresh 应命中目录 JSON 与 windows 平台，got (%q, %+v, perAcct=%v)", got, prof, perAcct)
 	}
 	// 3. 已知 UID 在按号目录中缺文件或文件超期：严格返回空，绝不回落 default.txt 或静态全局配置。
 	if got := c.LoginDeviceTokenForRealm("cn", "u-missing"); got != "" {
