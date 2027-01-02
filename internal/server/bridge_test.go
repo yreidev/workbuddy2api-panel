@@ -299,6 +299,69 @@ func TestResponsesStream(t *testing.T) {
 	}
 }
 
+// TestResponsesStreamReasoningOnlyCompleted 长上下文压缩或高思考档位下，上游可能只返回
+// reasoning_content 而无可见正文：
+//   - 带明确终态 finish_reason（stop / length）时，/v1/responses 必须下发标准
+//     response.completed 或 response.incomplete（含 reasoning output 与 usage），
+//     避免 Codex 误判流中断并反复重试；
+//   - 上游未给 finish_reason 直接 [DONE]（思考中途截断）时，保持不伪造 response.completed。
+func TestResponsesStreamReasoningOnlyCompleted(t *testing.T) {
+	t.Run("纯思考加正常stop与usage补发response.completed", func(t *testing.T) {
+		sse := chunk(`{"role":"assistant","reasoning_content":"先梳理上下文"}`, "") + chunk(`{"content":""}`, "stop") + usageTail
+		h, _ := bridgeHandler(t, 200, sse, true)
+		rec := post(h, "/v1/responses", codexBody, "Authorization", "Bearer any")
+		body := rec.Body.String()
+		if rec.Code != 200 {
+			t.Fatalf("code=%d body=%s", rec.Code, body)
+		}
+		for _, want := range []string{
+			"event: response.completed",
+			`"status":"completed"`,
+			`"sequence_number":9`,
+			`"input_tokens":7`,
+			`"type":"reasoning"`,
+			"先梳理上下文",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("缺 %q：%s", want, body)
+			}
+		}
+		if strings.Contains(body, "event: response.failed") || strings.Contains(body, "[DONE]") {
+			t.Errorf("异常输出：%s", body)
+		}
+	})
+
+	t.Run("纯思考因length截断补发response.incomplete", func(t *testing.T) {
+		sse := chunk(`{"role":"assistant","reasoning_content":"压缩摘要中"}`, "") + chunk(`{"content":""}`, "length") + usageTail
+		h, _ := bridgeHandler(t, 200, sse, true)
+		rec := post(h, "/v1/responses", codexBody, "Authorization", "Bearer any")
+		body := rec.Body.String()
+		for _, want := range []string{
+			"event: response.incomplete",
+			`"status":"incomplete"`,
+			`"reason":"max_output_tokens"`,
+			`"input_tokens":7`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("缺 %q：%s", want, body)
+			}
+		}
+		if strings.Contains(body, "event: response.completed") || strings.Contains(body, "event: response.failed") {
+			t.Errorf("length 截断不应发 completed/failed：%s", body)
+		}
+	})
+
+	t.Run("纯思考无finish_reason直接DONE不伪造completed", func(t *testing.T) {
+		sse := chunk(`{"role":"assistant","reasoning_content":"思考中途断掉"}`, "") + "data: [DONE]\n\n"
+		h, _ := bridgeHandler(t, 200, sse, true)
+		rec := post(h, "/v1/responses", codexBody, "Authorization", "Bearer any")
+		body := rec.Body.String()
+		if strings.Contains(body, "event: response.completed") || strings.Contains(body, "event: response.incomplete") {
+			t.Errorf("无 finish_reason 的思考截断不应伪造终态：%s", body)
+		}
+	})
+}
+
 // Codex 的 apply_patch 是自定义工具：出站翻成带 input 字段的函数，回程要还原成 custom_tool_call。
 func TestResponsesCustomToolRoundTrip(t *testing.T) {
 	var sent []byte

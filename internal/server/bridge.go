@@ -473,12 +473,196 @@ type bridgeWriter struct {
 	orig   []byte // 客户端原始请求
 	chat   []byte // 翻译后的聊天请求
 
-	status  int
-	stream  bool
-	line    []byte       // 流式：还没凑满一行的残片
-	buf     bytes.Buffer // 非流式：完整响应体
-	param   any          // 翻译器的跨帧状态
-	stopped bool         // 流式：已写出错误事件，之后的帧不再翻译
+	status   int
+	stream   bool
+	line     []byte       // 流式：还没凑满一行的残片
+	buf      bytes.Buffer // 非流式：完整响应体
+	param    any          // 翻译器的跨帧状态
+	stopped  bool         // 流式：已写出错误事件，之后的帧不再翻译
+	respFall responsesFallbackState
+}
+
+// responsesFallbackState 跟踪 /v1/responses 流式翻译的收尾状态。
+// CLIProxyAPI/v8 的 Responses 翻译器在「仅有 reasoning_content、零可见正文与零工具调用」时
+// 收到 [DONE] 只会关闭 reasoning item 而省略 response.completed / response.incomplete；
+// 当上游明确给出了终态 finish_reason（stop / length / max_tokens / content_filter）时，
+// 由网关补齐对应的终态事件（含已关闭的 output 与 usage），避免 Codex 误判流中断反复重试。
+// 上游未给 finish_reason（思考中途异常截断）时不补，保留原不完整保护语义。
+type responsesFallbackState struct {
+	started      bool
+	terminal     bool
+	responseID   string
+	createdAt    int64
+	maxSeq       int
+	finishReason string
+	usageSeen    bool
+	promptToks   int64
+	compToks     int64
+	totalToks    int64
+	cachedToks   int64
+	reasonToks   int64
+	doneItems    []json.RawMessage
+}
+
+func (s *responsesFallbackState) observeOpenAIChunk(payload []byte) {
+	needFinish := bytes.Contains(payload, []byte(`"finish_reason"`))
+	needUsage := bytes.Contains(payload, []byte(`"usage"`))
+	if !needFinish && !needUsage {
+		return
+	}
+	var chunk struct {
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+		Usage *struct {
+			PromptTokens        int64 `json:"prompt_tokens"`
+			CompletionTokens    int64 `json:"completion_tokens"`
+			TotalTokens         int64 `json:"total_tokens"`
+			PromptTokensDetails *struct {
+				CachedTokens int64 `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
+			CompletionTokensDetails *struct {
+				ReasoningTokens int64 `json:"reasoning_tokens"`
+			} `json:"completion_tokens_details"`
+		} `json:"usage"`
+	}
+	if json.Unmarshal(payload, &chunk) != nil {
+		return
+	}
+	for _, ch := range chunk.Choices {
+		if ch.FinishReason != "" {
+			s.finishReason = ch.FinishReason
+		}
+	}
+	if u := chunk.Usage; u != nil {
+		s.usageSeen = true
+		s.promptToks = u.PromptTokens
+		s.compToks = u.CompletionTokens
+		s.totalToks = u.TotalTokens
+		if u.PromptTokensDetails != nil {
+			s.cachedToks = u.PromptTokensDetails.CachedTokens
+		}
+		if u.CompletionTokensDetails != nil {
+			s.reasonToks = u.CompletionTokensDetails.ReasoningTokens
+		}
+	}
+}
+
+func (s *responsesFallbackState) observeTranslated(out []byte) {
+	var eventName string
+	var data []byte
+	for _, rawLine := range bytes.Split(out, []byte("\n")) {
+		line := bytes.TrimRight(rawLine, "\r")
+		if bytes.HasPrefix(line, []byte("event:")) {
+			eventName = string(bytes.TrimSpace(line[len("event:"):]))
+		} else if bytes.HasPrefix(line, []byte("data:")) {
+			data = bytes.TrimSpace(line[len("data:"):])
+		}
+	}
+	if eventName == "" || len(data) == 0 {
+		return
+	}
+	switch eventName {
+	case "response.completed", "response.incomplete", "response.failed":
+		s.terminal = true
+	}
+	var env struct {
+		SequenceNumber int             `json:"sequence_number"`
+		Item           json.RawMessage `json:"item"`
+		Response       *struct {
+			ID        string `json:"id"`
+			CreatedAt int64  `json:"created_at"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(data, &env) != nil {
+		return
+	}
+	if env.SequenceNumber > s.maxSeq {
+		s.maxSeq = env.SequenceNumber
+	}
+	switch eventName {
+	case "response.created":
+		s.started = true
+		if env.Response != nil {
+			s.responseID = env.Response.ID
+			s.createdAt = env.Response.CreatedAt
+		}
+	case "response.output_item.done":
+		if len(env.Item) > 0 && !bytes.Equal(env.Item, []byte("null")) {
+			cp := make([]byte, len(env.Item))
+			copy(cp, env.Item)
+			s.doneItems = append(s.doneItems, cp)
+		}
+	}
+}
+
+func (s *responsesFallbackState) buildTerminalEvent(model string) []byte {
+	if !s.started || s.terminal || len(s.doneItems) == 0 {
+		return nil
+	}
+	var eventType, status string
+	var incompleteDetails map[string]any
+	switch s.finishReason {
+	case "stop":
+		eventType = "response.completed"
+		status = "completed"
+	case "length", "max_tokens":
+		eventType = "response.incomplete"
+		status = "incomplete"
+		incompleteDetails = map[string]any{"reason": "max_output_tokens"}
+	case "content_filter":
+		eventType = "response.incomplete"
+		status = "incomplete"
+		incompleteDetails = map[string]any{"reason": "content_filter"}
+	default:
+		return nil
+	}
+	resp := map[string]any{
+		"id":         s.responseID,
+		"object":     "response",
+		"created_at": s.createdAt,
+		"status":     status,
+		"background": false,
+		"error":      nil,
+		"output":     s.doneItems,
+	}
+	if model != "" {
+		resp["model"] = model
+	}
+	if incompleteDetails != nil {
+		resp["incomplete_details"] = incompleteDetails
+	}
+	if s.usageSeen {
+		total := s.totalToks
+		if total == 0 {
+			total = s.promptToks + s.compToks
+		}
+		usage := map[string]any{
+			"input_tokens":  s.promptToks,
+			"output_tokens": s.compToks,
+			"total_tokens":  total,
+			"input_tokens_details": map[string]any{
+				"cached_tokens": s.cachedToks,
+			},
+		}
+		if s.reasonToks > 0 {
+			usage["output_tokens_details"] = map[string]any{
+				"reasoning_tokens": s.reasonToks,
+			}
+		}
+		resp["usage"] = usage
+	}
+	s.maxSeq++
+	s.terminal = true
+	raw, err := json.Marshal(map[string]any{
+		"type":            eventType,
+		"sequence_number": s.maxSeq,
+		"response":        resp,
+	})
+	if err != nil {
+		return nil
+	}
+	return []byte("event: " + eventType + "\ndata: " + string(raw) + "\n\n")
 }
 
 func (b *bridgeWriter) Header() http.Header { return b.w.Header() }
@@ -537,7 +721,8 @@ func (b *bridgeWriter) streamLine(line []byte) error {
 		return nil
 	}
 	payload := bytes.TrimSpace(line[len("data:"):])
-	if !bytes.Equal(payload, []byte("[DONE]")) {
+	isDone := bytes.Equal(payload, []byte("[DONE]"))
+	if !isDone {
 		var peek struct {
 			Error json.RawMessage `json:"error"`
 		}
@@ -548,11 +733,24 @@ func (b *bridgeWriter) streamLine(line []byte) error {
 			_, err := b.w.Write(bridgeStreamError(b.format, code, msg))
 			return err
 		}
+		if b.format == sdktranslator.FormatOpenAIResponse {
+			b.respFall.observeOpenAIChunk(payload)
+		}
 	}
 	sseLine := append([]byte("data: "), payload...)
 	for _, out := range translators.TranslateStream(b.ctx, sdktranslator.FormatOpenAI, b.format, b.model, b.orig, b.chat, sseLine, &b.param) {
+		if b.format == sdktranslator.FormatOpenAIResponse {
+			b.respFall.observeTranslated(out)
+		}
 		if _, err := b.w.Write(out); err != nil {
 			return err
+		}
+	}
+	if isDone && b.format == sdktranslator.FormatOpenAIResponse {
+		if term := b.respFall.buildTerminalEvent(b.model); len(term) > 0 {
+			if _, err := b.w.Write(term); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
