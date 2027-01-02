@@ -208,21 +208,57 @@ func validateChat(target string, raw []byte) error {
 						return errors.New("文本内容缺少 text 字符串")
 					}
 				case "image_url":
-					if target != "raccoon:cn" {
+					switch target {
+					case "raccoon:cn":
+						if err := validateImageURLPart(p); err != nil {
+							return err
+						}
+					case "traecode:cn":
+						if !strings.EqualFold(strings.TrimSpace(msg.Role), "user") {
+							return errors.New("Trae Code 通道仅支持在用户消息中传入图片，不支持工具结果或系统/助手消息中的图片")
+						}
+						if err := validateImageURLPart(p); err != nil {
+							return err
+						}
+					default:
 						return errors.New("该平台首期仅支持文本内容，不支持图片或其他多模态内容")
 					}
-					if err := validateImageURLPart(p); err != nil {
-						return err
-					}
 				default:
-					if target == "raccoon:cn" {
+					switch target {
+					case "raccoon:cn":
 						return errors.New("小浣熊通道当前仅支持文本与图片（image_url）内容，不支持其他多模态内容")
+					case "traecode:cn":
+						return errors.New("Trae Code 通道当前仅支持文本与图片（image_url）内容，不支持其他多模态内容")
+					default:
+						return errors.New("该平台首期仅支持文本内容，不支持图片或其他多模态内容")
 					}
-					return errors.New("该平台首期仅支持文本内容，不支持图片或其他多模态内容")
 				}
 			}
 		default:
 			return errors.New("message.content 必须是文本或内容段数组")
+		}
+	}
+	if target == "traecode:cn" {
+		// 前置校验当前轮实际要上传的图片（远程链接、张数、体积与 MIME），避免先选号/刷新或上传半途再报 400；
+		// 更早历史轮的旧图在 V5 中仅作 [图片] 占位，不在此拦停当前轮纯文本请求。
+		lastUser := -1
+		for i, msg := range body.Messages {
+			if strings.EqualFold(strings.TrimSpace(msg.Role), "user") {
+				lastUser = i
+			}
+		}
+		if lastUser >= 0 {
+			start := lastUser
+			for start > 0 && strings.EqualFold(strings.TrimSpace(body.Messages[start-1].Role), "user") {
+				start--
+			}
+			var curURLs []string
+			for i := start; i < len(body.Messages) && strings.EqualFold(strings.TrimSpace(body.Messages[i].Role), "user"); i++ {
+				curURLs = append(curURLs, v5MessageImageURLs(body.Messages[i].Content)...)
+			}
+			if _, err := v5ParseCurrentTurnImages(curURLs); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -404,6 +440,10 @@ func (m *Manager) Execute(ctx context.Context, req Request, emit func(map[string
 		return result, &Error{Status: 503, Code: "provider_not_configured"}
 	}
 	if err := validateChat(req.Target, req.Body); err != nil {
+		var pe *Error
+		if errors.As(err, &pe) && pe.Status != 0 && pe.Code != "" {
+			return result, pe
+		}
 		return result, &Error{Status: 400, Code: "unsupported_content", Message: err.Error()}
 	}
 	if req.MaxRotate <= 0 {

@@ -966,8 +966,17 @@ func TestAvailabilityAndValidateChat(t *testing.T) {
 	if err := ValidateChat("traework:cn", []byte(`{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function"}]}`)); err == nil {
 		t.Fatal("traework:cn 应拒绝客户端工具调用")
 	}
+	if err := ValidateChat("qoder:cn", []byte(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}`)); err == nil {
+		t.Fatal("qoder:cn 应拒绝图片内容")
+	}
+	if err := ValidateChat("traecode:cn", []byte(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]}]}`)); err != nil {
+		t.Fatalf("traecode:cn 应放行合法 base64 用户图片内容: %v", err)
+	}
 	if err := ValidateChat("traecode:cn", []byte(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}`)); err == nil {
-		t.Fatal("新平台应拒绝图片内容")
+		t.Fatal("traecode:cn 应前置拒绝当前轮远程图片 URL")
+	}
+	if err := ValidateChat("traecode:cn", []byte(`{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AA=="}}]}]}`)); err == nil || !strings.Contains(err.Error(), "Trae Code 通道当前仅支持文本与图片") {
+		t.Fatalf("traecode:cn 应拒绝非文本/图片多模态块，got: %v", err)
 	}
 	if err := ValidateChat("traecode:cn", []byte(plainChat)); err != nil {
 		t.Fatalf("合法纯文本对话不应报错: %v", err)

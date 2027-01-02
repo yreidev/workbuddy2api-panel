@@ -190,11 +190,15 @@ func (t *Trae) v5Chat(ctx context.Context, c Credential, model Model, src map[st
 
 	pack := buildV5ToolPack(src)
 	sysText, prompt := buildV5Prompt(src, pack.caps != nil)
+	imageIDs, imgErr := t.v5ResolveImageIDs(ctx, c, v5CurrentTurnImageURLs(src))
+	if imgErr != nil {
+		return imgErr
+	}
 
 	// 仅在尚未输出任何内容且上游尚未受理（!dispatched）时，对普通 4011 同号退避重试 1 次；
 	// 仍 4011 时返回 Retry=true 交给账号池冷却并切号；若已输出或已受理，则绝不重试或换号重放。
 	for retry4011 := 0; retry4011 < 2; retry4011++ {
-		emittedAny, dispatched, err := t.v5RunOnce(ctx, c, model, sysText, prompt, pack, session, emit)
+		emittedAny, dispatched, err := t.v5RunOnce(ctx, c, model, sysText, prompt, imageIDs, pack, session, emit)
 		if errors.Is(err, errV5Plain4011) {
 			if emittedAny || dispatched {
 				return wrapV5Dispatched(&Error{
@@ -225,7 +229,7 @@ func (t *Trae) v5Chat(ctx context.Context, c Credential, model Model, src map[st
 	return nil
 }
 
-func (t *Trae) v5RunOnce(ctx context.Context, c Credential, model Model, sysText, prompt string, pack v5ToolPack, session string, emit func(map[string]any) error) (emittedAny bool, dispatched bool, err error) {
+func (t *Trae) v5RunOnce(ctx context.Context, c Credential, model Model, sysText, prompt string, imageIDs []string, pack v5ToolPack, session string, emit func(map[string]any) error) (emittedAny bool, dispatched bool, err error) {
 	convID := strings.ReplaceAll(uuid.NewString(), "-", "")
 	if len(convID) > 24 {
 		convID = convID[:24]
@@ -251,7 +255,7 @@ func (t *Trae) v5RunOnce(ctx context.Context, c Credential, model Model, sysText
 		}
 		var bodyObj map[string]any
 		if round == 0 || contextID == "" {
-			bodyObj = buildV5FreshBody(model.ID, prompt, pack.caps, sysText, convID, umID, agentRunID)
+			bodyObj = buildV5FreshBody(model.ID, prompt, imageIDs, pack.caps, sysText, convID, umID, agentRunID)
 		} else {
 			dispatched = true
 			bodyObj = buildV5ContBody(contextID, histIDs, umID, convID, agentRunID, pendingResults)
@@ -870,12 +874,16 @@ func v5MessageText(content any) string {
 				sb.WriteString(p)
 			case map[string]any:
 				pt := text(p["type"])
-				if pt == "" || pt == "text" || pt == "input_text" || pt == "output_text" {
+				switch pt {
+				case "", "text", "input_text", "output_text":
 					if s := text(p["text"]); s != "" {
 						sb.WriteString(s)
 					} else {
 						sb.WriteString(text(p["text_content"]))
 					}
+				case "image_url", "image", "input_image":
+					// 历史旧图不重复上传，在 transcript 中以 [图片] 占位；当前轮图片由 image_id 附在 user_message.messages 中。
+					sb.WriteString("[图片]")
 				}
 			}
 		}
@@ -959,7 +967,7 @@ func buildV5Prompt(src map[string]any, hasTools bool) (sysText, prompt string) {
 	return strings.Join(sysParts, "\n\n"), transcript.String()
 }
 
-func buildV5FreshBody(modelID, prompt string, caps map[string]any, sysText, convID, umID, agentRunID string) map[string]any {
+func buildV5FreshBody(modelID, prompt string, imageIDs []string, caps map[string]any, sysText, convID, umID, agentRunID string) map[string]any {
 	agent := map[string]any{
 		"agent_type":  traeV5AgentType,
 		"config_name": modelID,
@@ -981,13 +989,19 @@ func buildV5FreshBody(modelID, prompt string, caps map[string]any, sysText, conv
 			},
 		}
 	}
+	userMessages := []any{
+		map[string]any{"type": "text", "text_content": prompt},
+	}
+	for _, id := range imageIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			userMessages = append(userMessages, map[string]any{"type": "image", "image_id": id})
+		}
+	}
 	return map[string]any{
 		"history_id_list": []any{},
 		"input": map[string]any{
 			"user_message": map[string]any{
-				"messages": []any{
-					map[string]any{"type": "text", "text_content": prompt},
-				},
+				"messages": userMessages,
 			},
 		},
 		"turn": map[string]any{

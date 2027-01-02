@@ -1045,3 +1045,107 @@ func TestQoderQuotaCodesAndModelBlockedHook(t *testing.T) {
 		t.Fatal("被钩子屏蔽的 model-b 不应可执行")
 	}
 }
+
+func TestTraeCodeModelsSupportsImagesAndValidateChat(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/ide/v1/get_detail_param":
+			// 模拟上游真实目录响应（视觉能力位于 display_contact_config 的 multimodal.enable 中）。
+			fmt.Fprint(w, `{"config_info_list":[{"config_name":"Doubao-Seed-Code","display_config":{"display_name":"Doubao-Seed-Code"},"context_window_tokens":{"dev":128000},"display_contact_config":"{\"multimodal\":{\"enable\":true}}"},{"config_name":"GLM-5.2","display_config":{"display_name":"GLM-5.2"},"context_window_tokens":{"dev":128000},"display_contact_config":"{\"multimodal\":{\"enable\":false}}"}]}`)
+		case "/api/remote/v1/models":
+			fmt.Fprint(w, `{"code":0,"data":{"list":[{"function":"solo_work_remote","models":[{"name":"deepseek-v4.1-flash","display_name":"DeepSeek V4.1 Flash","config_source":1}]}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	adapter := &Trae{HTTP: server.Client(), CodeBase: server.URL, WorkBase: server.URL}
+	codeModels, err := adapter.Models(t.Context(), "traecode:cn", Credential{AccessToken: "tok"})
+	if err != nil || len(codeModels) != 2 {
+		t.Fatalf("traecode:cn Models 失败: models=%+v err=%v", codeModels, err)
+	}
+	if codeModels[0].SupportsImages == nil || !*codeModels[0].SupportsImages {
+		t.Fatalf("Doubao-Seed-Code 应透出 SupportsImages=true, got=%v", codeModels[0].SupportsImages)
+	}
+	if codeModels[1].SupportsImages == nil || *codeModels[1].SupportsImages {
+		t.Fatalf("GLM-5.2 应透出 SupportsImages=false, got=%v", codeModels[1].SupportsImages)
+	}
+	if v := traeModelSupportsImages(map[string]any{"display_contact_config": map[string]any{"multimodal": map[string]any{"enable": true}}}); v == nil || !*v {
+		t.Fatalf("对象形式 multimodal.enable=true 应透出 SupportsImages=true, got=%v", v)
+	}
+	if v := traeModelSupportsImages(map[string]any{"display_contact_config": `{"reasoning":{"enable":true}}`}); v != nil {
+		t.Fatalf("缺少 multimodal 字段应返回未知 nil, got=%v", *v)
+	}
+
+	workModels, err := adapter.Models(t.Context(), "traework:cn", Credential{AccessToken: "tok"})
+	if err != nil || len(workModels) != 1 {
+		t.Fatalf("traework:cn Models 失败: models=%+v err=%v", workModels, err)
+	}
+	if workModels[0].SupportsImages != nil {
+		t.Fatalf("traework:cn 不应透出 SupportsImages, got=%v", *workModels[0].SupportsImages)
+	}
+
+	m, _ := testManager(t, "")
+	m.adapters["traecode"] = adapter
+	if _, err := m.Import(t.Context(), AccountInput{
+		Target:     "traecode:cn",
+		Credential: Credential{UID: "tc-img", AccessToken: "tok", ExpiresAt: time.Now().Add(time.Hour).Unix()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	details, errs := m.CatalogDetails(t.Context(), nil, true)
+	if len(errs) != 0 || len(details) != 2 {
+		t.Fatalf("CatalogDetails 失败: details=%+v errs=%v", details, errs)
+	}
+	if details[0]["supports_images"] != true {
+		t.Fatalf("Doubao-Seed-Code CatalogDetails 应透出 supports_images=true: %+v", details[0])
+	}
+	mods, _ := details[0]["modalities"].(map[string][]string)
+	if len(mods["input"]) != 2 || mods["input"][0] != "text" || mods["input"][1] != "image" {
+		t.Fatalf("Doubao-Seed-Code modalities=%v want [text image]", mods)
+	}
+	if details[1]["supports_images"] != nil {
+		t.Fatalf("GLM-5.2（multimodal.enable=false）不应透出 supports_images=true: %+v", details[1])
+	}
+	glmMods, _ := details[1]["modalities"].(map[string][]string)
+	if len(glmMods["input"]) != 1 || glmMods["input"][0] != "text" {
+		t.Fatalf("GLM-5.2 modalities=%v want [text]", glmMods)
+	}
+
+	// validateChat 放行当前轮合法 base64 用户图，放行历史轮远程图；提前拦停当前轮远程图、超 4 张与非 user 角色带图。
+	validCases := []string{
+		`{"messages":[{"role":"user","content":[{"type":"text","text":"识图"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/old.png"}}]},{"role":"assistant","content":"ok"},{"role":"user","content":"后续纯文本"}]}`,
+	}
+	for _, body := range validCases {
+		if err := ValidateChat("traecode:cn", []byte(body)); err != nil {
+			t.Fatalf("traecode:cn ValidateChat 应放行: body=%s err=%v", body, err)
+		}
+	}
+	var pe *Error
+	if err := ValidateChat("traecode:cn", []byte(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}`)); !errors.As(err, &pe) || pe.Code != v5ImageErrRemote {
+		t.Fatalf("当前轮远程图应前置返回 image_remote，got=%v", err)
+	}
+	if err := ValidateChat("traecode:cn", []byte(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}},{"type":"image_url","image_url":{"url":"data:image/png;base64,BB=="}},{"type":"image_url","image_url":{"url":"data:image/png;base64,CC=="}},{"type":"image_url","image_url":{"url":"data:image/png;base64,DD=="}},{"type":"image_url","image_url":{"url":"data:image/png;base64,EE=="}}]}]}`)); !errors.As(err, &pe) || pe.Code != v5ImageErrTooMany {
+		t.Fatalf("当前轮超 4 张应前置返回 image_too_many，got=%v", err)
+	}
+	for _, badRole := range []string{"tool", "assistant", "system"} {
+		body := fmt.Sprintf(`{"messages":[{"role":"user","content":"hi"},{"role":"%s","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]}]}`, badRole)
+		if err := ValidateChat("traecode:cn", []byte(body)); err == nil || !strings.Contains(err.Error(), "仅支持在用户消息中传入图片") {
+			t.Fatalf("traecode:cn 非 user 角色(%s)带图应被拦截，got=%v", badRole, err)
+		}
+	}
+	for _, bad := range []string{
+		`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"file:///etc/passwd"}}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":""}}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png,raw"}}]}]}`,
+	} {
+		if err := ValidateChat("traecode:cn", []byte(bad)); err == nil {
+			t.Fatalf("traecode:cn ValidateChat 应拒绝非法 image_url: %s", bad)
+		}
+	}
+	if err := ValidateChat("traecode:cn", []byte(`{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AA=="}}]}]}`)); err == nil || !strings.Contains(err.Error(), "Trae Code 通道当前仅支持文本与图片") {
+		t.Fatalf("traecode:cn ValidateChat 拒绝非图片多模态文案不符: %v", err)
+	}
+}

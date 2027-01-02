@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -262,7 +263,12 @@ func (h *Handler) planCandidates(ctx context.Context, body []byte, candidates []
 					continue
 				}
 				if err := providers.ValidateChat(target, body); err != nil {
-					noteDenial(http.StatusBadRequest, "unsupported_content", err.Error())
+					var pe *providers.Error
+					if errors.As(err, &pe) && pe.Status != 0 && pe.Code != "" {
+						noteDenial(pe.Status, pe.Code, pe.Error())
+					} else {
+						noteDenial(http.StatusBadRequest, "unsupported_content", err.Error())
+					}
 					continue
 				}
 			} else if h.cfg.Upstream == nil {

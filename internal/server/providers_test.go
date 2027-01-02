@@ -359,6 +359,8 @@ func TestProviderRejectsUnsupportedSourceContent(t *testing.T) {
 			{"Responses工具图片", "/v1/responses", `{"input":[{"type":"function_call_output","call_id":"call","output":[{"type":"input_image","image_url":"https://example.invalid/image.png"}]}]}`},
 			{"Responses工具文件", "/v1/responses", `{"input":[{"type":"function_call_output","call_id":"call","output":[{"type":"input_file","file_id":"file-fixture"}]}]}`},
 		} {
+			// traecode:cn 放行 base64 用户消息图片（Messages图片），而当前轮远程 http(s) 图片（聊天图片 / Responses图片）仍前置 400 image_remote 拦截。
+			userBase64ImageAllowed := target == "traecode:cn" && tc.name == "Messages图片"
 			for _, stream := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/%t", target, tc.name, stream), func(t *testing.T) {
 					body := fmt.Sprintf(`{"model":"model","stream":%t,"max_tokens":100,%s`, stream, strings.TrimPrefix(tc.body, "{"))
@@ -370,6 +372,12 @@ func TestProviderRejectsUnsupportedSourceContent(t *testing.T) {
 					}
 					if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
 						t.Fatal(err)
+					}
+					if userBase64ImageAllowed {
+						if response.Code != 503 || *wbCalls != 0 {
+							t.Fatalf("traecode:cn 合法 base64 用户图片应通过校验进入选号（预期 503）：status=%d wb=%d body=%s", response.Code, *wbCalls, response.Body)
+						}
+						return
 					}
 					if response.Code != 400 || failure.Error.Message == "" || *wbCalls != 0 {
 						t.Fatalf("不支持的内容被丢弃或误转发：status=%d wb=%d body=%s", response.Code, *wbCalls, response.Body)

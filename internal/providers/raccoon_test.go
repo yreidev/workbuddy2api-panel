@@ -883,8 +883,8 @@ func TestRaccoonImageValidationAndChatPassthrough(t *testing.T) {
 		}
 	}
 
-	// 其他多平台仍保持纯文本限制，不放开图片。
-	for _, target := range []string{"traework:cn", "traecode:cn", "qoder:cn", "qoder:global"} {
+	// 其他未开放图片的多平台仍保持纯文本限制（traecode:cn 已另行开放用户消息 base64 image_url）。
+	for _, target := range []string{"traework:cn", "qoder:cn", "qoder:global"} {
 		if err := ValidateChat(target, []byte(validBodies[0])); err == nil {
 			t.Fatalf("%s 不应放行图片请求", target)
 		}

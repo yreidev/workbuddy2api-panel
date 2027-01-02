@@ -233,15 +233,38 @@ func (t *Trae) Models(ctx context.Context, target string, c Credential) ([]Model
 		seen[id] = true
 		ctxObj := object(md["context_window_tokens"])
 		out = append(out, Model{
-			ID:        id,
-			Name:      text(display["display_name"]),
-			Tools:     true,
-			Context:   number(ctxObj["dev"]),
-			MaxOutput: firstPositive(number(md["max_output_tokens"]), number(md["max_tokens"]), number(ctxObj["max_output"])),
-			Native:    md,
+			ID:             id,
+			Name:           text(display["display_name"]),
+			Tools:          true,
+			Context:        number(ctxObj["dev"]),
+			MaxOutput:      firstPositive(number(md["max_output_tokens"]), number(md["max_tokens"]), number(ctxObj["max_output"])),
+			SupportsImages: traeModelSupportsImages(md),
+			Native:         md,
 		})
 	}
 	return out, nil
+}
+
+// traeModelSupportsImages 读取 Trae 模型目录 display_contact_config（JSON 字符串或对象）里的
+// multimodal.enable，对齐 traework2api-android parseModels 的视觉能力字段；缺失时返回 nil（未知）。
+func traeModelSupportsImages(md map[string]any) *bool {
+	contact := object(md["display_contact_config"])
+	if contact == nil {
+		if raw := strings.TrimSpace(text(md["display_contact_config"])); raw != "" {
+			_ = json.Unmarshal([]byte(raw), &contact)
+		}
+	}
+	if contact == nil {
+		return nil
+	}
+	mm := object(contact["multimodal"])
+	if mm == nil {
+		return nil
+	}
+	if v, ok := mm["enable"].(bool); ok {
+		return &v
+	}
+	return nil
 }
 func (t *Trae) Chat(ctx context.Context, target string, c Credential, model Model, raw []byte, session string, emit func(map[string]any) error) error {
 	var src map[string]any

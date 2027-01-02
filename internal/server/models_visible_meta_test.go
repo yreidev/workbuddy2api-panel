@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 	"github.com/yreidev/workbuddy2api-panel/internal/apikeys"
 	"github.com/yreidev/workbuddy2api-panel/internal/auth"
 	"github.com/yreidev/workbuddy2api-panel/internal/livecfg"
@@ -684,6 +685,213 @@ func TestRaccoonToolResultImageAcrossAllThreeProtocols(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s 应被 400 拦截，实际 %d: %s", bad.name, rec.Code, rec.Body)
+		}
+	}
+}
+
+// TestTraeCodeModelsMetaAndBridgeUserImages 验证 Trae Code（traecode:cn）按 multimodal.enable 透出视觉元数据、
+// 三协议入口用户 base64 图片桥接进入选号、当前轮远程图前置返回 400 image_remote、以及工具结果图片（含 OpenAI role=tool）继续被拒绝。
+func TestTraeCodeModelsMetaAndBridgeUserImages(t *testing.T) {
+	pmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/ide/v1/get_detail_param":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"config_info_list": []any{
+					map[string]any{
+						"config_name":    "Doubao-Seed-Code",
+						"display_config": map[string]any{"display_name": "Doubao-Seed-Code"},
+						"context_window_tokens": map[string]any{
+							"dev": 128000,
+						},
+						"display_contact_config": `{"multimodal":{"enable":true}}`,
+					},
+					map[string]any{
+						"config_name":    "GLM-5.2",
+						"display_config": map[string]any{"display_name": "GLM-5.2"},
+						"context_window_tokens": map[string]any{
+							"dev": 128000,
+						},
+						"display_contact_config": `{"multimodal":{"enable":false}}`,
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(pmSrv.Close)
+
+	pmBase, err := url.Parse(pmSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm, err := providers.Open("", &http.Client{Transport: providerTransport{base: pmBase}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pm.Close() })
+	if _, err := pm.Import(t.Context(), providers.AccountInput{
+		Target: "traecode:cn",
+		Name:   "traecode-vision",
+		Credential: providers.Credential{
+			AccessToken: "trae-at",
+			UID:         "tc-img-1",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewHandler(Config{
+		Pool:      testPoolWith(),
+		Providers: pm,
+	})
+
+	// 1. /v1/models 按 multimodal.enable 区分视觉模型与纯文本模型。
+	mRec := httptest.NewRecorder()
+	h.ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if mRec.Code != http.StatusOK {
+		t.Fatalf("/v1/models code=%d body=%s", mRec.Code, mRec.Body)
+	}
+	var mResp struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(mRec.Body.Bytes(), &mResp); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]map[string]any{}
+	for _, item := range mResp.Data {
+		if id, _ := item["id"].(string); id != "" {
+			byID[id] = item
+		}
+	}
+	doubao := byID["traecode:cn:Doubao-Seed-Code"]
+	glm := byID["traecode:cn:GLM-5.2"]
+	if doubao == nil || doubao["supports_images"] != true {
+		t.Fatalf("Doubao-Seed-Code 未正确透出 supports_images=true: %+v", doubao)
+	}
+	meta, _ := doubao["meta"].(map[string]any)
+	if !jsonEqual(meta["input_modalities"], []string{"text", "image"}) {
+		t.Fatalf("Doubao-Seed-Code meta.input_modalities=%v want [text image]", meta["input_modalities"])
+	}
+	if glm == nil || glm["supports_images"] != nil {
+		t.Fatalf("GLM-5.2（multimodal.enable=false）不应透出 supports_images: %+v", glm)
+	}
+	glmMeta, _ := glm["meta"].(map[string]any)
+	if !jsonEqual(glmMeta["input_modalities"], []string{"text"}) {
+		t.Fatalf("GLM-5.2 meta.input_modalities=%v want [text]", glmMeta["input_modalities"])
+	}
+
+	// 2. 三协议用户 base64 图片均桥接为 image_url 并通过 ValidateChat 进入选号（空池返 503）。
+	const dataURL = "data:image/png;base64,iVBORw0KGgo="
+	bridgeCases := []struct {
+		name   string
+		path   string
+		format sdktranslator.Format
+		body   string
+	}{
+		{
+			name: "OpenAI用户图片",
+			path: "/v1/chat/completions",
+			body: `{"model":"traecode:cn:Doubao-Seed-Code","messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image_url","image_url":{"url":"` + dataURL + `"}}]}]}`,
+		},
+		{
+			name:   "Claude用户图片",
+			path:   "/v1/messages",
+			format: sdktranslator.FormatClaude,
+			body:   `{"model":"traecode:cn:Doubao-Seed-Code","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}]}`,
+		},
+		{
+			name:   "Responses用户图片",
+			path:   "/v1/responses",
+			format: sdktranslator.FormatOpenAIResponse,
+			body:   `{"model":"traecode:cn:Doubao-Seed-Code","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"},{"type":"input_image","image_url":"` + dataURL + `"}]}]}`,
+		},
+	}
+	emptyPM, err := providers.Open("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = emptyPM.Close() })
+	hNoAcct := NewHandler(Config{
+		Pool:      testPoolWith(),
+		Providers: emptyPM,
+	})
+
+	for _, tc := range bridgeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			openAIBody := []byte(tc.body)
+			if tc.format != "" {
+				env := translators.TranslateRequestEnvelope(t.Context(), tc.format, sdktranslator.FormatOpenAI, sdktranslator.RequestEnvelope{
+					Format: tc.format, Model: "Doubao-Seed-Code", Body: openAIBody,
+				})
+				if env.Err != nil {
+					t.Fatalf("桥接翻译失败: %v", env.Err)
+				}
+				openAIBody = env.Body
+			}
+			if err := providers.ValidateChat("traecode:cn", openAIBody); err != nil {
+				t.Fatalf("桥接后 ValidateChat 应放行: %v body=%s", err, openAIBody)
+			}
+			rec := post(hNoAcct, tc.path, tc.body)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("HTTP 入口应通过校验进入选号（预期 503），实际 %d: %s", rec.Code, rec.Body)
+			}
+		})
+	}
+
+	// 3. 当前轮远程图片 URL 与非法 file:// URL 均在入站阶段直接 400（无需消耗选号），远程图保留 image_remote 错码。
+	remoteRec := post(hNoAcct, "/v1/chat/completions", `{"model":"traecode:cn:Doubao-Seed-Code","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}`)
+	if remoteRec.Code != http.StatusBadRequest || !strings.Contains(remoteRec.Body.String(), "image_remote") {
+		t.Fatalf("当前轮远程图应前置返回 400 image_remote，实际 %d: %s", remoteRec.Code, remoteRec.Body)
+	}
+	for _, bad := range []struct {
+		name, path, body string
+	}{
+		{
+			name: "OpenAI非法file协议图片",
+			path: "/v1/chat/completions",
+			body: `{"model":"traecode:cn:Doubao-Seed-Code","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"file:///etc/passwd"}}]}]}`,
+		},
+		{
+			name: "Claude非法file协议图片",
+			path: "/v1/messages",
+			body: `{"model":"traecode:cn:Doubao-Seed-Code","max_tokens":64,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"file:///etc/passwd"}}]}]}`,
+		},
+		{
+			name: "Responses非法file协议图片",
+			path: "/v1/responses",
+			body: `{"model":"traecode:cn:Doubao-Seed-Code","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"file:///etc/passwd"}]}]}`,
+		},
+	} {
+		rec := post(h, bad.path, bad.body)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s 应被 400 拦截，实际 %d: %s", bad.name, rec.Code, rec.Body)
+		}
+	}
+
+	// 4. 工具结果图片（含 OpenAI role=tool 直传、Claude tool_result 与 Responses function_call_output）对 traecode:cn 一律 400 拦截。
+	for _, toolImg := range []struct {
+		name, path, body string
+	}{
+		{
+			name: "OpenAI工具结果图片禁止走traecode",
+			path: "/v1/chat/completions",
+			body: `{"model":"traecode:cn:Doubao-Seed-Code","messages":[{"role":"user","content":"看图"},{"role":"tool","tool_call_id":"call_1","content":[{"type":"image_url","image_url":{"url":"` + dataURL + `"}}]}]}`,
+		},
+		{
+			name: "Claude工具结果图片仍禁止走traecode",
+			path: "/v1/messages",
+			body: `{"model":"traecode:cn:Doubao-Seed-Code","max_tokens":64,"messages":[{"role":"user","content":"看图"},{"role":"assistant","content":[{"type":"tool_use","id":"tu_1","name":"Read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}]}]}`,
+		},
+		{
+			name: "Responses工具结果图片仍禁止走traecode",
+			path: "/v1/responses",
+			body: `{"model":"traecode:cn:Doubao-Seed-Code","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"看图"}]},{"type":"function_call","call_id":"fc_1","name":"Read","arguments":"{}"},{"type":"function_call_output","call_id":"fc_1","output":[{"type":"input_image","image_url":"` + dataURL + `"}]}]}`,
+		},
+	} {
+		rec := post(h, toolImg.path, toolImg.body)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s 应被 400 拦截，实际 %d: %s", toolImg.name, rec.Code, rec.Body)
 		}
 	}
 }
