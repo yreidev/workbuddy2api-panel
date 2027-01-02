@@ -41,10 +41,13 @@ func traeAuthHeaders(c Credential) http.Header {
 }
 
 // Trae 分别访问 Work 与 Code，不因工具或错误隐式改变产品通道。
-// 协议依据见 docs/official-client.md；Base 等覆盖值仅供假上游测试注入。
+// 协议依据见 docs/official-client.md；Base、DisableV5 与重试延迟覆盖值仅供假上游测试注入。
 type Trae struct {
 	HTTP                                  *http.Client
 	CodeBase, WorkBase, AuthBase, PayBase string
+	DisableV5                             bool
+	V5InvokeRetryDelay                    time.Duration
+	V5Plain4011RetryDelay                 time.Duration
 }
 
 func (t *Trae) codeBase() string {
@@ -247,6 +250,9 @@ func (t *Trae) Chat(ctx context.Context, target string, c Credential, model Mode
 	}
 	if target == "traework:cn" {
 		return t.workChat(ctx, c, model, src, session, emit)
+	}
+	if target == "traecode:cn" && !t.DisableV5 {
+		return t.v5Chat(ctx, c, model, src, session, emit)
 	}
 	src["model"] = model.ID
 	src["config_name"] = model.ID

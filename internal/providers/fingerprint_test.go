@@ -39,6 +39,10 @@ func TestOfficialClientIdentity(t *testing.T) {
 	if code.Get("User-Agent") != "TraeClient/TTNet Cronet/TTNetVersion:5cd600d7 2026-09-15 QuicVersion:40cc763c 2025-07-01" || code.Get("Accept-Encoding") != "gzip, deflate" || code.Get("X-Ide-Version") != "3.4.44" || code.Get("X-Ide-Version-Code") != "20260212" || code.Get("X-Device-Type") != "linux" || code.Get("X-Machine-Id") != c.MachineID || code.Get("X-Device-Id") != c.DeviceID {
 		t.Fatal("Code 的 TTNet、版本与持久化设备身份不一致")
 	}
+	v5 := v5Headers(c, v5Sealed{Pin: "0102030405060708", At: "1700000000"}, true)
+	if v5.Get("User-Agent") != code.Get("User-Agent") || v5.Get("Accept-Encoding") != "gzip, deflate" || v5.Get("X-Ide-Version") != "3.4.44" || v5.Get("X-Ide-Version-Code") != "20261222" || v5.Get("X-Device-Type") != "linux" || v5.Get("X-OS-Version") != "Linux" || v5.Get("X-Lscbd-Platform") != "linux" || v5.Get("X-Device-Brand") != "" || v5.Get("X-Harness") != "1" || v5.Get("X-Machine-Id") != c.MachineID || v5.Get("X-Device-Id") != c.DeviceID {
+		t.Fatalf("Code V5 的 Linux TTNet 身份不一致: %v", v5)
+	}
 	openapi := qoderAPIHeaders("fixture-access")
 	if openapi.Get("User-Agent") != "qoder/1.2.6" || openapi.Get("Cosy-Version") != "1.2.6" || openapi.Get("Cosy-Clienttype") != "5" || openapi.Get("Cosy-Machineos") != "x86_64_linux" {
 		t.Fatal("Qoder OpenAPI 身份与官方 CLI 1.2.6 对齐值不一致")

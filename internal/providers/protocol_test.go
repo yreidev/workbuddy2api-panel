@@ -63,7 +63,7 @@ func TestTraeCodeToolRoundTrip(t *testing.T) {
 		fmt.Fprint(w, "event: output\ndata: {\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"type\":\"function\",\"function_call\":{\"name\":\"shell\",\"arguments\":\"{\"}},{\"index\":1,\"id\":\"b\",\"type\":\"function\",\"function_call\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}\n\nevent: output\ndata: {\"tool_calls\":[{\"index\":0,\"function_call\":{\"arguments\":\"}\"}}]}\n\nevent: token_usage\ndata: {\"prompt_tokens\":2,\"completion_tokens\":3}\n\nevent: done\ndata: {}\n\n")
 	}))
 	defer server.Close()
-	adapter := &Trae{HTTP: server.Client(), CodeBase: server.URL}
+	adapter := &Trae{HTTP: server.Client(), CodeBase: server.URL, DisableV5: true}
 	var frames []map[string]any
 	err := adapter.Chat(context.Background(), "traecode:cn", Credential{AccessToken: "fixture", MachineID: "machine"}, Model{ID: "model"}, []byte(body), "session", func(frame map[string]any) error { frames = append(frames, frame); return nil })
 	if err != nil || len(frames) != 4 {
@@ -89,7 +89,7 @@ func TestTraeCodeToolChoiceNone(t *testing.T) {
 		fmt.Fprint(w, "event: done\ndata: {}\n\n")
 	}))
 	defer server.Close()
-	adapter := &Trae{HTTP: server.Client(), CodeBase: server.URL}
+	adapter := &Trae{HTTP: server.Client(), CodeBase: server.URL, DisableV5: true}
 	body := `{"messages":[{"role":"user","content":"只回复文本"}],"tools":[{"type":"function","function":{"name":"shell","parameters":{"type":"object"}}}],"functions":[{"name":"legacy"}],"tool_choice":"none"}`
 	if err := adapter.Chat(context.Background(), "traecode:cn", Credential{AccessToken: "fixture"}, Model{ID: "model"}, []byte(body), "session", discardFrame); err != nil {
 		t.Fatal(err)
@@ -745,7 +745,7 @@ func TestTraeCodeRejectsInvalidToolItem(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	m.adapters["traecode"] = &Trae{HTTP: server.Client(), CodeBase: server.URL}
+	m.adapters["traecode"] = &Trae{HTTP: server.Client(), CodeBase: server.URL, DisableV5: true}
 	result, err := m.Execute(t.Context(), Request{Target: "traecode:cn", Model: "model", Body: []byte(plainChat)}, discardFrame)
 	if err == nil || !strings.Contains(err.Error(), "tool_calls[0]") || result.Started || m.running[id].inFlight != 0 || len(m.Usage()) != 1 || m.Usage()[0].Failed != 1 {
 		t.Fatal("异常工具项未正确收尾", result, err)

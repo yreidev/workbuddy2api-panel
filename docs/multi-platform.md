@@ -19,9 +19,9 @@
 
 模型名从账号目录实时读取并缓存 30 分钟；面板「刷新模型」强制更新。没有静态模型列表兜底。目录中的模型能否实际调用、其工具能力及消耗哪类额度，仍需真实账号验收；协议测试通过不代表每个模型均已验收。
 
-TraeWork 走 `solo_work_remote` Work 会话接口，Trae Code 走 `chat_v3` 对话接口。即使两通道共用同一份账号凭证，错误、限额或工具需求也不会使请求自动换到另一个产品。Qoder 国内和国际也不互相回落。Trae 国内版支持每日自动与手动签到；商汤小浣熊（`raccoon:cn`）已按官方 `Raccoon-Office/Box-Agent` 对齐开放 OpenAI 标准 `image_url` 图片输入（支持 `data:image/...;base64,...` 内联图与 `http(s)://` 图片地址，并经 `/v1/messages` 与 `/v1/responses` 自动桥接；单模型视觉能力按目录 `tags` 含 `vision` / 显式能力字段 / 官方视觉模型清单透出，真实账号带图推理尚未在线实测），其余平台（Trae / Qoder）仍仅开放文本输入，不把图片内容静默删掉后发送；全部新平台均不对外暴露平台远程工具，不支持 Qoder 签到或新平台成长任务。
+TraeWork 走 `solo_work_remote` Work 会话接口，Trae Code 目录仍用 `chat_v3`、对话默认走 Trae CN 原生 Agent V5（`POST /api/agent/v5/generate`，`agent_type=solo_agent_remote`）。即使两通道共用同一份账号凭证，错误、限额或工具需求也不会使请求自动换到另一个产品。Qoder 国内和国际也不互相回落。Trae 国内版支持每日自动与手动签到；商汤小浣熊（`raccoon:cn`）已按官方 `Raccoon-Office/Box-Agent` 对齐开放 OpenAI 标准 `image_url` 图片输入（支持 `data:image/...;base64,...` 内联图与 `http(s)://` 图片地址，用户消息与工具结果中的图片均经 `/v1/messages`、`/v1/responses` 与 `/v1/chat/completions` 统一桥接为「`role: "tool"` 纯文本占位 + 紧随 `role: "user"` 携带 `image_url`」的官方形态；单模型视觉能力按目录 `tags` 含 `vision` / 显式能力字段 / 官方视觉模型清单透出，真实账号带图与工具识图推理尚未在线实测），其余平台（Trae / Qoder）仍仅开放文本输入，不把图片内容静默删掉后发送；全部新平台均不对外暴露平台远程工具，不支持 Qoder 签到或新平台成长任务。
 
-文本内容可以使用字符串或纯文本段数组。Qoder 会按顺序合并文本段，保持原有空白，并将同一文本填入消息历史、系统提示词和当前问题上下文；客户端工具结果同样保留。Messages 工具结果中的图片、文档等非文本段会在入口翻译前直接返回 400，避免翻译时丢失后仅发送剩余文字。
+文本内容可以使用字符串或纯文本段数组。Qoder 会按顺序合并文本段，保持原有空白，并将同一文本填入消息历史、系统提示词和当前问题上下文；客户端工具结果同样保留。Trae 与 Qoder 的 Messages／Responses 工具结果中的图片、文档等非文本段会在入口翻译前直接返回 400；商汤小浣熊（`raccoon:cn`）放行合法图片工具结果，但仍对文档／PDF 等其他非文本工具结果返回 400，避免翻译时丢失或降级为原始文本。
 
 ## 添加账号
 

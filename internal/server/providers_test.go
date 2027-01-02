@@ -6,6 +6,10 @@ package server
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -87,10 +91,11 @@ func TestProviderThreeProtocolsAndPermissions(t *testing.T) {
 			fmt.Fprint(w, `{"user_usage_group_by_session":{"session_id":"m","credits_float":0.012345}}`)
 		case "/api/remote/v1/chat_sessions/s/events":
 			fmt.Fprint(w, "event: output\ndata: {\"response\":\"hello\"}\n\nevent: done\ndata: {}\n\n")
-		case "/api/agent/v3/llm_utils_chat":
+		case "/api/agent/v5/generate":
 			chats.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, "event: progress_notice\ndata: \"正在处理请求\"\n\n")
-			fmt.Fprint(w, "event: output\ndata: {\"response\":\"hello\"}\n\nevent: token_usage\ndata: {\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6}\n\nevent: done\ndata: {}\n\n")
+			fmt.Fprint(w, "event: output_text_delta\ndata: {\"delta\":\"hello\"}\n\nevent: token_usage\ndata: {\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6}}\n\nevent: request_completion\ndata: {\"status\":\"completed\",\"finish_reason\":\"end_turn\"}\n\n")
 		case "/algo/api/v2/service/pro/sse/agent_chat_generation":
 			chats.Add(1)
 			encoded, err := io.ReadAll(r.Body)
@@ -1041,8 +1046,9 @@ func TestProviderP2Regressions(t *testing.T) {
 			switch r.URL.Path {
 			case "/api/ide/v1/get_detail_param":
 				fmt.Fprint(w, `{"config_info_list":[{"config_name":"model","display_config":{"display_name":"model"}}]}`)
-			case "/api/agent/v3/llm_utils_chat":
-				fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\nevent: done\ndata: {}\n\n")
+			case "/api/agent/v5/generate":
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "event: output_text_delta\ndata: {\"delta\":\"hi\"}\n\nevent: request_completion\ndata: {\"status\":\"completed\",\"finish_reason\":\"end_turn\"}\n\nevent: done\ndata: {}\n\n")
 			default:
 				http.NotFound(w, r)
 			}
@@ -1162,4 +1168,45 @@ func TestProviderP2Regressions(t *testing.T) {
 			t.Fatalf("WebSearch 路由到新平台未直接回 400 search_not_supported: status=%d body=%s", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+func unsealTraeV5TestRequest(t *testing.T, r *http.Request) map[string]any {
+	t.Helper()
+	const baseKeyHex = "6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955"
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatalf("读取 V5 请求体失败: %v", err)
+	}
+	salt, err := hex.DecodeString(r.Header.Get("X-Request-Pin"))
+	if err != nil || len(salt) != 8 {
+		t.Fatalf("V5 缺少有效 X-Request-Pin: %q (%v)", r.Header.Get("X-Request-Pin"), err)
+	}
+	baseKey, err := hex.DecodeString(baseKeyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 8; i++ {
+		baseKey[i] ^= salt[i]
+	}
+	blob, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(blob) < 28 {
+		t.Fatalf("V5 密文格式无效: len=%d err=%v", len(blob), err)
+	}
+	block, err := aes.NewCipher(baseKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := aead.Open(nil, blob[:12], blob[12:], []byte(r.Header.Get("X-Requested-At")))
+	if err != nil {
+		t.Fatalf("V5 解密失败: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(plain, &out); err != nil {
+		t.Fatalf("V5 明文 JSON 解析失败: %v", err)
+	}
+	return out
 }

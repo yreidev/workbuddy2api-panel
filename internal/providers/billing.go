@@ -21,7 +21,7 @@ type requestMeter struct {
 
 func (m *requestMeter) observe(u map[string]any) error {
 	if !strings.HasPrefix(m.target, "qoder:") && m.target != "traework:cn" {
-		return nil // Trae Code 的 llm_utils_chat 单次扣费字段尚未确认。
+		return nil // Trae Code（V5 与旧 v3）单次扣费字段尚未确认。
 	}
 	if m.target == "traework:cn" {
 		// 仅由 Work 适配器按本条用户消息的 ID 查询并确认。

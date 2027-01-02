@@ -226,13 +226,15 @@ func TestCandidateCrossPlatformPrefixWildcardAndLiveness(t *testing.T) {
 			fmt.Fprint(w, `{"config_info_list":[{"config_name":"Doubao-Seed-Code","display_config":{"display_name":"Doubao-Seed-Code"}},{"config_name":"deepseek-v4.1-flash","display_config":{"display_name":"deepseek-v4.1-flash"}}]}`)
 		case "/api/remote/v1/models":
 			fmt.Fprint(w, `{"code":0,"data":{"list":[{"function":"solo_work_remote","models":[{"name":"deepseek-v4.1-flash","config_source":1,"is_preset":true}]}]}}`)
-		case "/api/agent/v3/llm_utils_chat":
-			raw, _ := io.ReadAll(r.Body)
-			var payload struct {
-				ConfigName string `json:"config_name"`
+		case "/api/agent/v5/generate":
+			payload := unsealTraeV5TestRequest(t, r)
+			if rc, ok := payload["run_context"].(map[string]any); ok {
+				if ag, ok := rc["agent"].(map[string]any); ok {
+					if cfgName, _ := ag["config_name"].(string); cfgName != "" {
+						providerModels.Store("last", cfgName)
+					}
+				}
 			}
-			_ = json.Unmarshal(raw, &payload)
-			providerModels.Store("last", payload.ConfigName)
 			if ch := traeBlock; ch != nil {
 				if entered := traeEntered; entered != nil {
 					select {
@@ -247,7 +249,8 @@ func TestCandidateCrossPlatformPrefixWildcardAndLiveness(t *testing.T) {
 				fmt.Fprint(w, `{"code":500,"message":"trae temporary outage"}`)
 				return
 			}
-			fmt.Fprint(w, "event: output\ndata: {\"response\":\"from-trae\"}\n\nevent: token_usage\ndata: {\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}\n\nevent: done\ndata: {}\n\n")
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: output_text_delta\ndata: {\"delta\":\"from-trae\"}\n\nevent: token_usage\ndata: {\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\nevent: request_completion\ndata: {\"status\":\"completed\",\"finish_reason\":\"end_turn\"}\n\n")
 		default:
 			http.NotFound(w, r)
 		}
@@ -546,10 +549,11 @@ func TestCandidateAntiReplayOnDispatchedAndNonStreamMidFailure(t *testing.T) {
 			fmt.Fprint(w, `{"code":500,"message":"events broken after session created"}`)
 		case "/api/v1/commercial/get_session_usage":
 			fmt.Fprint(w, `{"user_usage_group_by_session":{"session_id":"m-1","credits_float":0.01}}`)
-		case "/api/agent/v3/llm_utils_chat":
+		case "/api/agent/v5/generate":
 			codeCalls.Add(1)
-			// 仅吐出正文片段、缺 done 收尾帧 -> 非流式会报 502 provider_parse
-			fmt.Fprint(w, "event: output\ndata: {\"response\":\"half-done\"}\n\n")
+			// 仅吐出正文片段、缺 request_completion/done 收尾帧 -> 非流式会报 502 provider_parse 且不得回放
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: output_text_delta\ndata: {\"delta\":\"half-done\"}\n\n")
 		default:
 			http.NotFound(w, r)
 		}
@@ -646,14 +650,17 @@ func TestCandidatePureProvidersGroupKeyAndColdCatalogAlias(t *testing.T) {
 		case "/api/ide/v1/get_detail_param":
 			// 路由判定发生在 Execute 拉取此接口之前（冷启动）；Execute 执行时才懒加载目录参数。
 			fmt.Fprint(w, `{"config_info_list":[{"config_name":"Doubao-Seed-Code","display_config":{"display_name":"Doubao-Seed-Code"}},{"config_name":"Backup-Model","display_config":{"display_name":"Backup-Model"}}]}`)
-		case "/api/agent/v3/llm_utils_chat":
-			raw, _ := io.ReadAll(r.Body)
-			var payload struct {
-				ConfigName string `json:"config_name"`
+		case "/api/agent/v5/generate":
+			payload := unsealTraeV5TestRequest(t, r)
+			if rc, ok := payload["run_context"].(map[string]any); ok {
+				if ag, ok := rc["agent"].(map[string]any); ok {
+					if cfgName, _ := ag["config_name"].(string); cfgName != "" {
+						lastConfig.Store(cfgName)
+					}
+				}
 			}
-			_ = json.Unmarshal(raw, &payload)
-			lastConfig.Store(payload.ConfigName)
-			fmt.Fprint(w, "event: output\ndata: {\"response\":\"pure-provider-ok\"}\n\nevent: token_usage\ndata: {\"prompt_tokens\":2,\"completion_tokens\":2,\"total_tokens\":4}\n\nevent: done\ndata: {}\n\n")
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: output_text_delta\ndata: {\"delta\":\"pure-provider-ok\"}\n\nevent: token_usage\ndata: {\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":2,\"total_tokens\":4}}\n\nevent: request_completion\ndata: {\"status\":\"completed\",\"finish_reason\":\"end_turn\"}\n\n")
 		default:
 			http.NotFound(w, r)
 		}

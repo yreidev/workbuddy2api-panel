@@ -56,24 +56,49 @@ func canRetryRouteError(err error) bool {
 }
 
 func request(ctx context.Context, client *http.Client, method, endpoint string, body []byte, headers http.Header) (*http.Response, error) {
-	req, err := upstream.NewBufferedRequest(ctx, method, endpoint, body)
+	resp, raw, err := requestRaw(ctx, client, method, endpoint, body, headers)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var e map[string]any
+		_ = json.Unmarshal(raw, &e)
+		code := safeCode(e["code"])
+		if code == "" {
+			code = http.StatusText(resp.StatusCode)
+		}
+		if reason, ok := detectProviderModelForbidden(e, code); ok {
+			return nil, &Error{Status: http.StatusBadRequest, Code: "model_unavailable", ModelForbidden: true, Message: "当前账号套餐无权使用该模型", InternalReason: reason}
+		}
+		return nil, &Error{Status: resp.StatusCode, Code: code, Retry: resp.StatusCode == 429 || resp.StatusCode >= 500}
+	}
+	return resp, nil
+}
+
+// requestRaw 复用代理重检、禁止重定向、按平台 ClientProfile 解压与空闲超时保护；
+// 非 2xx 时读完并关闭响应体，将原始错误字节交给调用方做协议级业务码分类（如 Trae V5）。
+func requestRaw(ctx context.Context, client *http.Client, method, endpoint string, body []byte, headers http.Header) (*http.Response, []byte, error) {
+	req, err := upstream.NewBufferedRequest(ctx, method, endpoint, body)
+	if err != nil {
+		return nil, nil, err
 	}
 	req.Header = headers.Clone()
 	if len(body) > 0 && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if client == nil {
+		client = http.DefaultClient
 	}
 	// 平台使用自定义令牌头和签名正文，任何重定向均在原站终止。
 	local := *client
 	local.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	// 默认线路的准入与已绑代理的可用性均可在排队期间变化，每次真正发送（包括重送和清理）前重检。
 	if registry, ok := ctx.Value(unboundRouteKey{}).(*proxies.Registry); ok && registry.Settings().RequireBound {
-		return nil, proxyUnavailable("proxy_required")
+		return nil, nil, proxyUnavailable("proxy_required")
 	}
 	if bound, ok := ctx.Value(boundRouteKey{}).(boundRouteCheck); ok && bound.registry != nil {
 		if _, _, usable, code := bound.registry.CheckProxy(bound.proxyID); !usable {
-			return nil, proxyUnavailable(code)
+			return nil, nil, proxyUnavailable(code)
 		}
 	}
 	resp, err := local.Do(req)
@@ -82,11 +107,11 @@ func request(ctx context.Context, client *http.Client, method, endpoint string, 
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err
 		}
-		return nil, fmt.Errorf("平台请求 %s %s%s: %w", method, req.URL.Host, req.URL.Path, err)
+		return nil, nil, fmt.Errorf("平台请求 %s %s%s: %w", method, req.URL.Host, req.URL.Path, err)
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		resp.Body.Close()
-		return nil, &Error{Status: http.StatusBadGateway, Code: "upstream_redirect", Message: "平台端点返回了重定向"}
+		return nil, nil, &Error{Status: http.StatusBadGateway, Code: "upstream_redirect", Message: "平台端点返回了重定向"}
 	}
 	if !resp.Uncompressed {
 		encoding := strings.TrimSpace(strings.Join(resp.Header.Values("Content-Encoding"), ","))
@@ -103,7 +128,7 @@ func request(ctx context.Context, client *http.Client, method, endpoint string, 
 				switch strings.ToLower(strings.TrimSpace(coding)) {
 				case "br":
 					_ = resp.Body.Close()
-					return nil, fmt.Errorf("平台响应 %s%s 使用了 Trae Code 未声明的压缩编码 %q", req.URL.Host, req.URL.Path, strings.TrimSpace(coding))
+					return nil, nil, fmt.Errorf("平台响应 %s%s 使用了 Trae Code 未声明的压缩编码 %q", req.URL.Host, req.URL.Path, strings.TrimSpace(coding))
 				case "gzip", "x-gzip", "deflate":
 				default:
 					decode = false
@@ -118,7 +143,7 @@ func request(ctx context.Context, client *http.Client, method, endpoint string, 
 				body, ok = upstream.DecodeProfileBody(profile, codings[i], body)
 				if !ok {
 					_ = resp.Body.Close()
-					return nil, fmt.Errorf("平台响应 %s%s 使用未支持的压缩编码 %q", req.URL.Host, req.URL.Path, strings.TrimSpace(codings[i]))
+					return nil, nil, fmt.Errorf("平台响应 %s%s 使用未支持的压缩编码 %q", req.URL.Host, req.URL.Path, strings.TrimSpace(codings[i]))
 				}
 			}
 			resp.Body = body
@@ -133,20 +158,11 @@ func request(ctx context.Context, client *http.Client, method, endpoint string, 
 		defer resp.Body.Close()
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		if readErr != nil {
-			return nil, fmt.Errorf("读取平台错误响应: %w", readErr)
+			return nil, nil, fmt.Errorf("读取平台错误响应: %w", readErr)
 		}
-		var e map[string]any
-		_ = json.Unmarshal(raw, &e)
-		code := safeCode(e["code"])
-		if code == "" {
-			code = http.StatusText(resp.StatusCode)
-		}
-		if reason, ok := detectProviderModelForbidden(e, code); ok {
-			return nil, &Error{Status: http.StatusBadRequest, Code: "model_unavailable", ModelForbidden: true, Message: "当前账号套餐无权使用该模型", InternalReason: reason}
-		}
-		return nil, &Error{Status: resp.StatusCode, Code: code, Retry: resp.StatusCode == 429 || resp.StatusCode >= 500}
+		return resp, raw, nil
 	}
-	return resp, nil
+	return resp, nil, nil
 }
 func safeCode(v any) string {
 	s := fmt.Sprint(v)
@@ -311,6 +327,9 @@ func jsonHeaders(token string) http.Header {
 // errSSEDone 由适配器识别平台包络内的完成标记，扫描器收到后立即结束。
 var errSSEDone = errors.New("平台 SSE 已完成")
 
+// errSSEUnexpectedEOF 表示底层流结束时未收到完成标记（如 [DONE] / event: done）。
+var errSSEUnexpectedEOF = errors.New("平台 SSE 提前结束，缺少完成事件")
+
 // scanSSE 按事件边界读取，支持 CRLF、多行 data、最后一帧无空行和完整性检查。
 func scanSSE(ctx context.Context, r io.Reader, fn func(string, map[string]any) error) error {
 	scanner := bufio.NewScanner(r)
@@ -389,7 +408,7 @@ func scanSSE(ctx context.Context, r io.Reader, fn func(string, map[string]any) e
 		return err
 	}
 	if !done {
-		return errors.New("平台 SSE 提前结束，缺少完成事件")
+		return errSSEUnexpectedEOF
 	}
 	return nil
 }

@@ -46,12 +46,13 @@ func TestExecuteBoundProxyFailover(t *testing.T) {
 					}
 					t.Error("线路断开时刷新请求仍到达上游")
 					w.WriteHeader(http.StatusInternalServerError)
-				case "/api/agent/v3/llm_utils_chat":
+				case traeV5GeneratePath:
 					generations.Add(1)
 					if r.Header.Get("X-Uid") != "second" {
 						t.Error("生成用了故障线路上的账号")
 					}
-					fmt.Fprint(w, "event: output\ndata: {\"response\":\"ok\"}\n\nevent: done\ndata: {}\n\n")
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, "event: output_text_delta\ndata: {\"delta\":\"ok\"}\n\nevent: request_completion\ndata: {\"status\":\"completed\",\"finish_reason\":\"end_turn\"}\n\n")
 				default:
 					t.Error("意外请求", r.URL.Path)
 					http.NotFound(w, r)

@@ -93,24 +93,27 @@ func TestProviderLivenessUsesChatLogsUsageAndPersistsResult(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/ide/v1/get_detail_param":
 			fmt.Fprint(w, `{"config_info_list":[{"config_name":"model","display_config":{"display_name":"model"}}]}`)
-		case "/api/agent/v3/llm_utils_chat":
+		case "/api/agent/v5/generate":
 			chats.Add(1)
-			var body struct {
-				MaxTokens int `json:"max_tokens"`
-				Messages  []struct {
-					Content []struct {
-						Text string `json:"text"`
-					} `json:"content"`
-				} `json:"messages"`
+			body := unsealTraeV5TestRequest(t, r)
+			inObj, _ := body["input"].(map[string]any)
+			umObj, _ := inObj["user_message"].(map[string]any)
+			msgs, _ := umObj["messages"].([]any)
+			var promptText string
+			if len(msgs) > 0 {
+				if m0, ok := msgs[0].(map[string]any); ok {
+					promptText, _ = m0["text_content"].(string)
+				}
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.MaxTokens != 16 || len(body.Messages) != 1 || len(body.Messages[0].Content) != 1 || body.Messages[0].Content[0].Text != "hi" {
-				t.Errorf("测活请求未使用短消息: body=%+v err=%v", body, err)
+			if !strings.Contains(promptText, "User: hi") {
+				t.Errorf("测活请求未使用短消息: prompt=%q", promptText)
 			}
 			if fail.Load() {
 				http.Error(w, `{"code":"rate_limit"}`, http.StatusTooManyRequests)
 				return
 			}
-			fmt.Fprint(w, "event: output\ndata: {\"response\":\"hi\"}\n\nevent: token_usage\ndata: {\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6}\n\nevent: done\ndata: {}\n\n")
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: output_text_delta\ndata: {\"delta\":\"hi\"}\n\nevent: token_usage\ndata: {\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6}}\n\nevent: request_completion\ndata: {\"status\":\"completed\",\"finish_reason\":\"end_turn\"}\n\n")
 		default:
 			t.Errorf("测活发出未预期请求: %s", r.URL.Path)
 			http.NotFound(w, r)

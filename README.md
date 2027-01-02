@@ -262,6 +262,7 @@ flowchart LR
 - **同类项目**：
   - [EchoPing07/Qoder-2API-Go](https://github.com/EchoPing07/Qoder-2API-Go)：Qoder COSY 认证与编解码的原始来源，许可见 [NOTICE](internal/providers/cosy/NOTICE)。
   - [autumnsentiment/Trae2api-cn](https://github.com/autumnsentiment/Trae2api-cn) 与 [Magpie plugins](https://github.com/magpie-community/plugins)：TraeWork 产品通道、文本事件和平台授权流程的公开协议分析。
+  - [jiunianyyds/traework2api-android](https://github.com/jiunianyyds/traework2api-android)（MIT）：Trae CN 原生 Agent V5 通道（`agent_type=solo_agent_remote` 规避 4011）、`/api/agent/v5/invoke` 云端工具闭环与加密请求体的协议分析；本仓库据此用 Go 重写并对齐 Linux TTNet 指纹后落地 Trae Code V5 适配。
   - [corrinehu](https://github.com/corrinehu) 的 dsh-workbuddy-connect：企业号拉模型目录必须带齐企业身份的实测（issue #123），企业版模型的支持据此实现（原仓库已删除）。
   - [caigee-cmd/cli2api](https://github.com/caigee-cmd/cli2api)：每个账号各拉一份模型目录、按目录选号的做法，企业号的对话请求头、默认代理线路，以及 Trae／Qoder 协议分析。COSY 编解码与签名代码改写自其 qauth，保留 MIT 许可与来源。
   - [ardeyouxipianyi/workbuddy2api-hub](https://github.com/ardeyouxipianyi/workbuddy2api-hub)：自我介绍句、DeepSeek Harness、OhMyOpenCode 这几类渠道指纹的清洗规则，国际版号成批被 11140 风控时整域暂停的做法（issue #629），以及每段对话记下用过的号、换号时先回到这些号的做法。
