@@ -116,6 +116,10 @@ func (r *Registry) tick(ctx context.Context) {
 		// 下一轮检查才放开。
 		return
 	}
+	r.enrichExits(ctx, jobs, defExit, urls, defProxy)
+	if ctx.Err() != nil {
+		return
+	}
 
 	_ = r.change(func(t *tx) error {
 		now := r.now()
@@ -226,11 +230,15 @@ func (r *Registry) TestNow(ctx context.Context, id string) error {
 		return fmt.Errorf("代理 %s %w", id, ErrNotFound)
 	}
 	j := &job{id: id, url: px.URL, hosts: r.hostsLocked(px, platform[px.ID]), exit: true, tested: r.tester != nil}
-	tester, urls := r.tester, slices.Clone(r.settings.ExitIPURLs)
+	tester, urls, defProxy := r.tester, slices.Clone(r.settings.ExitIPURLs), r.defaultProxy
 	r.mu.Unlock()
 	r.runJobs(ctx, []*job{j}, tester, urls)
 	if err := ctx.Err(); err != nil {
 		return err // 被打断了：结果不算（同 tick）
+	}
+	r.enrichExits(ctx, []*job{j}, nil, urls, defProxy)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return r.change(func(t *tx) error {
 		now := r.now()
@@ -301,12 +309,158 @@ func (r *Registry) applyExitLocked(px *Proxy, e *Exit, now time.Time) {
 	px.Health.Exit = mergeExit(old, e, now)
 }
 
-// mergeExit 这次没查到就保留上次的 IP 和地区，只更新时间和原因。
+// enrichExits 为「拿到公网 IP 但未带归属地」的结果按需补查地区与运营商：
+// 1. 先吸收本批已拿到归属地的结果写入内存缓存；
+// 2. 优先复用同代理未变 IP 的旧归属地与 24h 进程内缓存（零外呼）；
+// 3. 仍缺失的公网 IP 去重后经默认线路（不经目标代理）按单条 /json/<ip> 或批量 /batch 补查；
+// 4. 遇到 429 进入短冷却，任何补查失败都静默保留已拿到的 IP。
+func (r *Registry) enrichExits(ctx context.Context, jobs []*job, defExit *Exit, urls []string, defProxy string) {
+	type targetExit struct {
+		exit        *Exit
+		old         *Exit
+		allowLookup bool
+	}
+	now := r.now()
+	skipDefLookup := urlsIncludeHost(urls, "ip-api.com")
+
+	r.mu.Lock()
+	var targets []targetExit
+	for _, j := range jobs {
+		if j.exitRes == nil || j.exitRes.IP == "" {
+			continue
+		}
+		var old *Exit
+		if px := r.proxyLocked(j.id); px != nil {
+			old = px.Health.Exit
+		}
+		targets = append(targets, targetExit{exit: j.exitRes, old: old, allowLookup: true})
+	}
+	if defExit != nil && defExit.IP != "" {
+		targets = append(targets, targetExit{exit: defExit, old: r.defaultExit, allowLookup: !skipDefLookup})
+	}
+	// 先把本批经代理已拿到归属地的结果写进缓存，同出口 IP 的其他代理可直接零请求复用。
+	for _, t := range targets {
+		if t.exit.Geo() != "" {
+			if ip, ok := isPublicIP(t.exit.IP); ok {
+				r.putGeoCacheLocked(ip, t.exit, now)
+			}
+		}
+	}
+	pending := map[string][]*Exit{}
+	var needIPs []string
+	for _, t := range targets {
+		if t.exit.Geo() != "" {
+			continue
+		}
+		// 同代理 IP 未变且上次已有归属地，直接复用。
+		if t.old != nil && t.old.IP == t.exit.IP && t.old.Geo() != "" {
+			copyGeo(t.exit, t.old)
+			continue
+		}
+		ip, ok := isPublicIP(t.exit.IP)
+		if !ok {
+			continue
+		}
+		if entry, hit := r.getGeoCacheLocked(ip, now); hit {
+			t.exit.Country, t.exit.Region, t.exit.City, t.exit.ISP = entry.country, entry.region, entry.city, entry.isp
+			continue
+		}
+		if !t.allowLookup {
+			continue
+		}
+		if _, exists := pending[ip]; !exists {
+			needIPs = append(needIPs, ip)
+		}
+		pending[ip] = append(pending[ip], t.exit)
+	}
+	lookup := r.geoLookup
+	cooling := now.Before(r.geoCoolUntil)
+	r.mu.Unlock()
+
+	if len(needIPs) == 0 || lookup == nil || cooling {
+		return
+	}
+	geoCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	fetched, rateLimited := lookup(geoCtx, defProxy, needIPs)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now = r.now()
+	if rateLimited {
+		r.geoCoolUntil = now.Add(geoRateCooldown)
+	}
+	for ip, geo := range fetched {
+		if geo.Geo() == "" {
+			continue
+		}
+		r.putGeoCacheLocked(ip, &geo, now)
+		for _, dst := range pending[ip] {
+			copyGeo(dst, &geo)
+		}
+	}
+}
+
+func copyGeo(dst, src *Exit) {
+	dst.Country, dst.Region, dst.City, dst.ISP = src.Country, src.Region, src.City, src.ISP
+}
+
+func (r *Registry) getGeoCacheLocked(ip string, now time.Time) (geoCacheEntry, bool) {
+	if r.geoCache == nil {
+		return geoCacheEntry{}, false
+	}
+	entry, ok := r.geoCache[ip]
+	if !ok {
+		return geoCacheEntry{}, false
+	}
+	if now.Sub(entry.at) >= geoCacheTTL {
+		delete(r.geoCache, ip)
+		return geoCacheEntry{}, false
+	}
+	return entry, true
+}
+
+func (r *Registry) putGeoCacheLocked(ip string, e *Exit, now time.Time) {
+	if r.geoCache == nil {
+		r.geoCache = map[string]geoCacheEntry{}
+	}
+	r.geoCache[ip] = geoCacheEntry{
+		country: e.Country,
+		region:  e.Region,
+		city:    e.City,
+		isp:     e.ISP,
+		at:      now,
+	}
+	if len(r.geoCache) <= geoCacheMax {
+		return
+	}
+	// 先清过期项，仍超上限时删掉最旧条目。
+	var oldestKey string
+	var oldestAt time.Time
+	for k, v := range r.geoCache {
+		if now.Sub(v.at) >= geoCacheTTL {
+			delete(r.geoCache, k)
+			continue
+		}
+		if oldestKey == "" || v.at.Before(oldestAt) {
+			oldestKey, oldestAt = k, v.at
+		}
+	}
+	if len(r.geoCache) > geoCacheMax && oldestKey != "" {
+		delete(r.geoCache, oldestKey)
+	}
+}
+
+// mergeExit 这次没查到就保留上次的 IP 和地区，只更新时间和原因；IP 未变但这次缺地区时保留上次地区。
 func mergeExit(old, e *Exit, now time.Time) *Exit {
 	out := *e
 	out.CheckedAt = now
-	if out.IP == "" && old != nil {
-		out.IP, out.Country, out.Region, out.City, out.ISP, out.Source = old.IP, old.Country, old.Region, old.City, old.ISP, old.Source
+	if old != nil {
+		if out.IP == "" {
+			out.IP, out.Country, out.Region, out.City, out.ISP, out.Source = old.IP, old.Country, old.Region, old.City, old.ISP, old.Source
+		} else if out.IP == old.IP && out.Geo() == "" && old.Geo() != "" {
+			copyGeo(&out, old)
+		}
 	}
 	return &out
 }

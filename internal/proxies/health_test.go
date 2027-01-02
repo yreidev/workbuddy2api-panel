@@ -352,3 +352,112 @@ func TestProbeExplicitPlatformBindings(t *testing.T) {
 		t.Fatalf("混合绑定: %v", got)
 	}
 }
+
+// TestGeoFallbackEnrichmentCacheAndMerge 验证 #64：
+// 1. 经代理拿到公网 IP 但缺地区/运营商时，按默认线路去重批量补查归属地；
+// 2. 24h 进程内缓存与重启持久化预热避免重复外呼；
+// 3. IP 未变且临时补查失败时保留原归属地，IP 变化时不错误沿用旧地区；
+// 4. 遇 429 触发 5 分钟短冷却；defExit 仅在自定义非 ip-api 列表时补查。
+func TestGeoFallbackEnrichmentCacheAndMerge(t *testing.T) {
+	tr := newReg(t)
+	ctx := t.Context()
+	p1 := tr.pool(t, PoolInput{Name: "池"})
+	ids := tr.add(t, p1, "http://p1:1 甲", "http://p2:1 乙", "http://p3:1 丙")
+	tr.SetProbes(tr.test, map[string]string{"cn": "cn.example", "global": "global.example"}, "http://global-def:8080")
+
+	// 甲/乙拿到相同出口 IP（仅 IP 无地区），丙拿到另一个仅 IP；服务器默认出口（内置含 ip-api）也仅 IP。
+	tr.setExitIPOnly("http://p1:1", "203.0.113.10")
+	tr.setExitIPOnly("http://p2:1", "203.0.113.10")
+	tr.setExitIPOnly("http://p3:1", "203.0.113.20")
+	tr.setExitIPOnly("http://global-def:8080", "203.0.113.99")
+	tr.setGeo("203.0.113.10", "日本", "东京都", "东京", "NTT")
+	tr.setGeo("203.0.113.20", "美国", "加利福尼亚", "洛杉矶", "Cogent")
+	tr.setGeo("203.0.113.99", "中国", "上海", "上海", "电信")
+
+	tr.tick(ctx)
+	calls, routes := tr.takeGeoCalls()
+	if len(calls) != 1 || !slices.Equal(calls[0], []string{"203.0.113.10", "203.0.113.20"}) || routes[0] != "http://global-def:8080" {
+		t.Fatalf("应经默认线路批量去重补查（且不重复查内置 defExit）: calls=%v routes=%v", calls, routes)
+	}
+	v := tr.View()
+	if v.Proxies[0].Health.Exit.Geo() != "日本 东京都 东京 · NTT" ||
+		v.Proxies[1].Health.Exit.Geo() != "日本 东京都 东京 · NTT" ||
+		v.Proxies[2].Health.Exit.Geo() != "美国 加利福尼亚 洛杉矶 · Cogent" {
+		t.Fatalf("补查后的归属地不符: %+v %+v %+v", v.Proxies[0].Health.Exit, v.Proxies[1].Health.Exit, v.Proxies[2].Health.Exit)
+	}
+	if v.DefaultExit == nil || v.DefaultExit.IP != "203.0.113.99" || v.DefaultExit.Geo() != "" {
+		t.Fatalf("内置含 ip-api 时 defExit 不应重复走默认线路补查: %+v", v.DefaultExit)
+	}
+
+	// 再加一个同 IP 的新代理并手动点「测试」：命中进程内缓存，零外呼。
+	id4 := tr.add(t, p1, "http://p4:1 丁")[0]
+	tr.setExitIPOnly("http://p4:1", "203.0.113.10")
+	if err := tr.TestNow(ctx, id4); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ = tr.takeGeoCalls()
+	if len(calls) != 0 {
+		t.Fatalf("命中内存缓存不应再次调用 geoLookup: %v", calls)
+	}
+	if got := tr.View().Proxies[3].Health.Exit.Geo(); got != "日本 东京都 东京 · NTT" {
+		t.Fatalf("丁未命中缓存归属地: %q", got)
+	}
+
+	// 自定义纯 IP exit_ip_urls 时，defExit 也会被补查。
+	if _, err := tr.UpdateSettings(Settings{ExitIPURLs: []string{"http://api64.ipify.org?format=json"}}); err != nil {
+		t.Fatal(err)
+	}
+	tr.advance(2 * time.Hour)
+	tr.tick(ctx)
+	calls, _ = tr.takeGeoCalls()
+	if len(calls) != 1 || !slices.Equal(calls[0], []string{"203.0.113.99"}) {
+		t.Fatalf("自定义纯 IP 源时应为 defExit 补查归属地: %v", calls)
+	}
+	if got := tr.View().DefaultExit.Geo(); got != "中国 上海 · 电信" {
+		t.Fatalf("defExit 归属地补查失败: %q", got)
+	}
+
+	// 代理 IP 未变且补查限流/失败时，应保留原归属地；若 IP 变了且补查失败，不应沿用旧地区。
+	tr.advance(25 * time.Hour) // 超过 24h 缓存 TTL
+	tr.fmu.Lock()
+	tr.geoRateLimited = true
+	tr.fmu.Unlock()
+	tr.setExitIPOnly("http://p3:1", "203.0.113.30") // 丙换了新 IP，但 429 查不到
+	if err := tr.TestNow(ctx, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := tr.View().Proxies[0].Health.Exit.Geo(); got != "日本 东京都 东京 · NTT" {
+		t.Fatalf("同 IP 未变时不应清空已有归属地: %q", got)
+	}
+	if err := tr.TestNow(ctx, ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	if got := tr.View().Proxies[2].Health.Exit; got.IP != "203.0.113.30" || got.Geo() != "" {
+		t.Fatalf("新 IP 补查失败不应沿用旧地区: %+v", got)
+	}
+	// 刚触发 429，5 分钟内再次测试新 IP 不应继续打 geoLookup。
+	_, _ = tr.takeGeoCalls()
+	tr.setExitIPOnly("http://p3:1", "203.0.113.31")
+	if err := tr.TestNow(ctx, ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ = tr.takeGeoCalls()
+	if len(calls) != 0 {
+		t.Fatalf("429 冷却期间不应继续外呼 geoLookup: %v", calls)
+	}
+
+	// 重启后重新 Open，24 小时内持久化快照里的归属地应自动预热进缓存。
+	tr.fmu.Lock()
+	tr.clock = time.Now().UTC().Truncate(time.Second)
+	tr.fmu.Unlock()
+	if err := tr.TestNow(ctx, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(tr.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry, hit := reopened.getGeoCacheLocked("203.0.113.10", time.Now()); !hit || entry.country != "日本" || entry.isp != "NTT" {
+		t.Fatalf("重启后未从持久化快照预热 geoCache: hit=%v entry=%+v", hit, entry)
+	}
+}

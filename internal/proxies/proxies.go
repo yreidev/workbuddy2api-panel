@@ -226,9 +226,17 @@ type Registry struct {
 	tester        Tester
 	hosts         map[string]string
 	defaultProxy  string
-	// probe 查出口 IP，测试可换。
-	probe func(ctx context.Context, rawURL string, urls []string) *Exit
-	now   func() time.Time
+	// probe 查出口 IP，geoLookup 按公网 IP 补查归属地，测试可换。
+	probe        func(ctx context.Context, rawURL string, urls []string) *Exit
+	geoLookup    func(ctx context.Context, rawURL string, ips []string) (map[string]Exit, bool)
+	geoCache     map[string]geoCacheEntry
+	geoCoolUntil time.Time
+	now          func() time.Time
+}
+
+type geoCacheEntry struct {
+	country, region, city, isp string
+	at                         time.Time
 }
 
 // Open 读 path（不存在就是空的代理池），给网关用：增删改写回 path。
@@ -247,9 +255,20 @@ func Open(path string) (*Registry, error) {
 	}
 	r.settings = f.Settings.normalized()
 	r.pools, r.proxies, r.defaultExit = f.Pools, f.Proxies, f.DefaultExit
+	now := r.now()
 	for _, px := range r.proxies {
 		if r.poolLocked(px.Pool) == nil {
 			return nil, fmt.Errorf("解析代理池 %s：代理 %s 所在的池 %s 不存在", path, px.Name, px.Pool)
+		}
+		if e := px.Health.Exit; e != nil && e.IP != "" && e.Geo() != "" && now.Sub(e.CheckedAt) < geoCacheTTL {
+			if ip, ok := isPublicIP(e.IP); ok {
+				r.putGeoCacheLocked(ip, e, e.CheckedAt)
+			}
+		}
+	}
+	if e := r.defaultExit; e != nil && e.IP != "" && e.Geo() != "" && now.Sub(e.CheckedAt) < geoCacheTTL {
+		if ip, ok := isPublicIP(e.IP); ok {
+			r.putGeoCacheLocked(ip, e, e.CheckedAt)
 		}
 	}
 	return r, nil
@@ -267,15 +286,17 @@ func OpenReadOnly(path string) (*Registry, error) {
 
 func newRegistry(path string) *Registry {
 	return &Registry{
-		path:     path,
-		settings: Settings{}.normalized(),
-		accounts: map[string]*account{},
-		logins:   map[string]loginHold{},
-		gates:    map[string]string{},
-		due:      map[string]bool{},
-		kick:     make(chan struct{}, 1),
-		probe:    probeExit,
-		now:      time.Now,
+		path:      path,
+		settings:  Settings{}.normalized(),
+		accounts:  map[string]*account{},
+		logins:    map[string]loginHold{},
+		gates:     map[string]string{},
+		due:       map[string]bool{},
+		kick:      make(chan struct{}, 1),
+		probe:     probeExit,
+		geoLookup: lookupExitGeo,
+		geoCache:  map[string]geoCacheEntry{},
+		now:       time.Now,
 	}
 }
 

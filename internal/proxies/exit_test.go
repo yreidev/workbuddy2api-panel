@@ -8,6 +8,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -275,4 +278,119 @@ func TestProbeExitSOCKS5(t *testing.T) {
 			t.Fatalf("错误应带 HTTP 提示: %+v", e)
 		}
 	})
+}
+
+func TestIsPublicIP(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"1.2.3.4", "1.2.3.4", true},
+		{" 203.0.113.5 ", "203.0.113.5", true},
+		{"::ffff:8.8.8.8", "8.8.8.8", true},
+		{"2001:db8::1", "2001:db8::1", true},
+		{"10.0.0.1", "", false},
+		{"172.16.0.1", "", false},
+		{"192.168.1.1", "", false},
+		{"127.0.0.1", "", false},
+		{"100.64.0.1", "", false},
+		{"169.254.1.1", "", false},
+		{"0.0.0.0", "", false},
+		{"::1", "", false},
+		{"fc00::1", "", false},
+		{"fe80::1", "", false},
+		{"not-an-ip", "", false},
+	} {
+		got, ok := isPublicIP(tc.in)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("isPublicIP(%q) = (%q, %v)，期望 (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestLookupExitGeoSingleBatchAndRateLimit(t *testing.T) {
+	var singleCalls, batchCalls atomic.Int32
+	var force429 atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if force429.Load() {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		if r.URL.Query().Get("lang") != "zh-CN" {
+			t.Errorf("缺少 lang=zh-CN: %s", r.URL.RawQuery)
+		}
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/json/"):
+			singleCalls.Add(1)
+			ip := strings.TrimPrefix(r.URL.Path, "/json/")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":     "success",
+				"query":      ip,
+				"country":    "日本",
+				"regionName": "东京都",
+				"city":       "东京",
+				"isp":        "NTT",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/batch":
+			batchCalls.Add(1)
+			var ips []string
+			if err := json.NewDecoder(r.Body).Decode(&ips); err != nil {
+				t.Errorf("解析 batch 请求体失败: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if len(ips) > geoBatchLimit {
+				t.Errorf("单批超过 %d 条: %d", geoBatchLimit, len(ips))
+			}
+			resp := make([]map[string]any, 0, len(ips))
+			for _, ip := range ips {
+				resp = append(resp, map[string]any{
+					"status":  "success",
+					"query":   ip,
+					"country": "新加坡",
+					"city":    "新加坡",
+					"isp":     "ISP-" + ip,
+				})
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	old := builtinGeoBase
+	builtinGeoBase = srv.URL
+	t.Cleanup(func() { builtinGeoBase = old })
+
+	// 1. 私网与非法 IP 不应发起任何网络请求。
+	got, rl := lookupExitGeo(t.Context(), "", []string{"10.0.0.1", "192.168.1.2", "127.0.0.1", "bad"})
+	if len(got) != 0 || rl || singleCalls.Load() != 0 || batchCalls.Load() != 0 {
+		t.Fatalf("私网 IP 不应发起查询: got=%v rl=%v single=%d batch=%d", got, rl, singleCalls.Load(), batchCalls.Load())
+	}
+
+	// 2. 单个公网 IP（含重复和 IPv6）走 GET /json/<ip>?lang=zh-CN。
+	got, rl = lookupExitGeo(t.Context(), "", []string{"2001:db8::1", "2001:db8::1", "192.168.0.1"})
+	v6 := got["2001:db8::1"]
+	if rl || singleCalls.Load() != 1 || batchCalls.Load() != 0 || v6.Geo() != "日本 东京都 东京 · NTT" {
+		t.Fatalf("单 IP 补查异常: got=%+v rl=%v single=%d batch=%d", got, rl, singleCalls.Load(), batchCalls.Load())
+	}
+
+	// 3. 105 个公网 IP 应分 2 批走 POST /batch?lang=zh-CN（100 + 5）。
+	many := make([]string, 0, 105)
+	for i := 1; i <= 105; i++ {
+		many = append(many, fmt.Sprintf("198.51.100.%d", i))
+	}
+	got, rl = lookupExitGeo(t.Context(), "", many)
+	if rl || batchCalls.Load() != 2 || len(got) != 105 || got["198.51.100.1"].Country != "新加坡" || got["198.51.100.105"].ISP != "ISP-198.51.100.105" {
+		t.Fatalf("批量补查异常: len=%d rl=%v batch=%d", len(got), rl, batchCalls.Load())
+	}
+
+	// 4. 上游 HTTP 429 返回 rateLimited=true。
+	force429.Store(true)
+	got, rl = lookupExitGeo(t.Context(), "", []string{"1.2.3.4"})
+	if !rl || len(got) != 0 {
+		t.Fatalf("429 应返回 rateLimited=true: got=%v rl=%v", got, rl)
+	}
 }

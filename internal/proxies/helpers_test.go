@@ -30,6 +30,11 @@ type testReg struct {
 	clock time.Time
 	gates map[string]string
 	exits map[string]*Exit // 代理地址 → 查到的出口（"" = 没绑代理的号）
+	// geoMock / geoCalls 供按 IP 补查归属地测试使用。
+	geoMock        map[string]Exit
+	geoRateLimited bool
+	geoCalls       [][]string
+	geoRoutes      []string
 	// fail 测连通时这些地址不通。
 	fail map[string]bool
 	// tested 测连通测过的（地址 + 入口）。
@@ -43,9 +48,10 @@ func newReg(t *testing.T) *testReg {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := &testReg{Registry: r, dir: dir, clock: t0, gates: map[string]string{}, exits: map[string]*Exit{}, fail: map[string]bool{}}
+	tr := &testReg{Registry: r, dir: dir, clock: t0, gates: map[string]string{}, exits: map[string]*Exit{}, geoMock: map[string]Exit{}, fail: map[string]bool{}}
 	r.now = tr.now
 	r.probe = tr.probeFn
+	r.geoLookup = tr.geoFn
 	r.SetGateHook(func(uid, reason string) {
 		tr.fmu.Lock()
 		defer tr.fmu.Unlock()
@@ -103,6 +109,43 @@ func (tr *testReg) setExit(rawURL, ip string) {
 	tr.fmu.Lock()
 	defer tr.fmu.Unlock()
 	tr.exits[rawURL] = &Exit{IP: ip, Country: "中国", Region: "香港", ISP: "某运营商"}
+}
+
+func (tr *testReg) setExitIPOnly(rawURL, ip string) {
+	tr.fmu.Lock()
+	defer tr.fmu.Unlock()
+	tr.exits[rawURL] = &Exit{IP: ip, Source: "http://api64.ipify.org?format=json"}
+}
+
+func (tr *testReg) setGeo(ip, country, region, city, isp string) {
+	tr.fmu.Lock()
+	defer tr.fmu.Unlock()
+	tr.geoMock[ip] = Exit{IP: ip, Country: country, Region: region, City: city, ISP: isp}
+}
+
+func (tr *testReg) geoFn(_ context.Context, rawURL string, ips []string) (map[string]Exit, bool) {
+	tr.fmu.Lock()
+	defer tr.fmu.Unlock()
+	tr.geoCalls = append(tr.geoCalls, slices.Clone(ips))
+	tr.geoRoutes = append(tr.geoRoutes, rawURL)
+	if tr.geoRateLimited {
+		return nil, true
+	}
+	out := map[string]Exit{}
+	for _, ip := range ips {
+		if g, ok := tr.geoMock[ip]; ok {
+			out[ip] = g
+		}
+	}
+	return out, false
+}
+
+func (tr *testReg) takeGeoCalls() ([][]string, []string) {
+	tr.fmu.Lock()
+	defer tr.fmu.Unlock()
+	calls, routes := tr.geoCalls, tr.geoRoutes
+	tr.geoCalls, tr.geoRoutes = nil, nil
+	return calls, routes
 }
 
 type testErr string

@@ -120,7 +120,7 @@ function SettingsBody({ settings, accounts }: { settings: ProxySettings; account
         {bad ? (
           <FieldError>「{bad}」不对：要写 http:// 或 https:// 开头的完整地址</FieldError>
         ) : (
-          <Description>一行一个，按顺序试，第一个查到的为准；空着用内置的（先 ip-api.com，带地区和运营商；再 ipify，只有 IP）。经代理去查，对方看到的是代理的出口。</Description>
+          <Description>一行一个，按顺序试，第一个查到的为准；空着用内置的（先 ip-api.com，带地区和运营商；再 ipify，只有 IP）。经代理查出口 IP；拿到公网 IP 但缺地区或运营商时，会经默认线路按 IP 补查归属地（带缓存，多代理自动批量查询）。</Description>
         )}
       </TextField>
 
