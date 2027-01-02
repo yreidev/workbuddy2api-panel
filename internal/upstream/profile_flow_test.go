@@ -40,13 +40,11 @@ func TestProfileHTTP2ConcurrentStreamsShareConnection(t *testing.T) {
 					_, _ = io.WriteString(w, "{}")
 				}))
 				srv.EnableHTTP2 = true
+				srv.Config.HTTP2 = &http.HTTP2Config{MaxConcurrentStreams: 2}
 				srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
 					if state == http.StateNew {
 						connections.Add(1)
 					}
-				}
-				if err := http2.ConfigureServer(srv.Config, &http2.Server{MaxConcurrentStreams: 2}); err != nil {
-					t.Fatal(err)
 				}
 				srv.StartTLS()
 				defer srv.Close()
