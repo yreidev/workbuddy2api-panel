@@ -8,6 +8,18 @@
 
 条目按「新增 / 变更 / 弃用 / 移除 / 修复 / 安全」分组。面板的更新提醒读的就是这份文件，发版规则见[发版与版本号](releasing.md)。
 
+## [1.16.3-beta.3] - 2027-01-02
+
+预发布测试版，在 `1.16.3-beta.2` 的基础上补充商汤小浣熊通道工具结果识图支持，并将 Trae Code 对话默认切换至原生 Agent V5 通道以规避旧 v3 接口 `403/4011` 报错。本版包含 Trae Code V5 对话协议切换与 Linux TTNet 请求头对齐，以及小浣熊工具结果图片中继等尚未经本地真实账号在线回归的改动（未确认），按规范先发预发布版供 `prerelease` 通道验证；向下兼容 `1.16.2` 与 `1.16.3-beta.2`，无新增或变更配置项，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.3-beta.3`（`linux/amd64` 与 `linux/arm64`），固定下载链接与 `latest` 仍指向 `1.16.2`；面板将更新通道切至 `prerelease` 后可检测并一键更新本版本。
+
+### 新增
+
+- **商汤小浣熊通道支持工具结果识图并按官方形态中继**：协议桥接入口（`/v1/messages`、`/v1/responses`）对 `raccoon:cn` 放行合法图片工具结果（继续拦截文档／PDF 与非法图片，Trae／Qoder 仍拦截非文本工具结果；多候选路由遇图片工具结果时可自动跳过 Trae／Qoder 落到小浣熊）；小浣熊适配器对齐官方 `Raccoon-Office/Box-Agent` 形态，将 `role: "tool"` 数组中的图片统一中继到紧随其后的 `role: "user"` 消息中并保持并行工具调用顺序（真实小浣熊账号工具识图推理尚未在线实测，未确认，[#58](https://github.com/yreidev/workbuddy2api-panel/issues/58)），详见[多平台上游](multi-platform.md)。
+
+### 变更
+
+- **Trae Code 对话默认切换至原生 Agent V5（`solo_agent_remote`）并对齐 Linux TTNet 指纹**：Trae Code 对话改走 `POST /api/agent/v5/generate`（`agent_type=solo_agent_remote`）与 `/api/agent/v5/invoke` 内部工具闭环，复用公共代理路由重检与 Brotli 保护，请求头对齐本仓库 Linux TTNet 身份与 `3.4.44`/`20261222`（不发送硬编码 Windows 机型头），并补齐多轮闭环权限重检、已受理／已输出防重放与未受理 `4011` 多号池轮换（Linux TTNet 请求头下真实 Trae CN 账号在线回归及除 `Doubao-Seed-Code` 外其他目录模型的全量兼容性尚未在线确认，[#62](https://github.com/yreidev/workbuddy2api-panel/issues/62)），详见[多平台上游](multi-platform.md)与[官方客户端对照](official-client.md#新增平台的协议依据与验收边界)。
+
 ## [1.16.3-beta.2] - 2027-01-01
 
 预发布测试版，在 `1.16.3-beta.1` 的基础上新增国内版限免模型耗尽后消耗积分续用兜底开关与 `6023` 限额识别，开放商汤小浣熊通道图片输入并透出视觉模型能力，并补齐 `12153` 会话吊销阻断的并发与负缓存边界。本版包含新增上游限免授权接口（`/v2/chat/rate-limit/progress` 已于 2027-01-01 在真实国内版个人号只读实测返回 200，端到端 `/v2/chat/rate-limit/authorize` 扣积分与 `6023` 真实报错体尚未在线实测）、小浣熊真实账号带图推理及跨进程令牌采纳等尚未多环境在线回归的改动（未确认），按规范先发预发布版供 `prerelease` 通道验证；向下兼容 `1.16.2` 与 `1.16.3-beta.1`，新增可选配置 `pool.free_quota_credit_fallback` 默认关闭，原有账号凭证、密钥与日志数据原样保留。Docker 镜像仅推送完整版本标签 `1.16.3-beta.2`（`linux/amd64` 与 `linux/arm64`），固定下载链接与 `latest` 仍指向 `1.16.2`；面板将更新通道切至 `prerelease` 后可检测并一键更新本版本。
